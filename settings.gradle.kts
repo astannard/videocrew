@@ -24,3 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "VideoProdPro"
 include(":app")
+include(":shared")
+include(":wear")

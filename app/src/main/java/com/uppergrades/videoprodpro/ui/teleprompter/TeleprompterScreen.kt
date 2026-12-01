@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -133,6 +134,7 @@ fun TeleprompterScreen(
     val availableMics by viewModel.availableMics.collectAsStateWithLifecycle()
     val selectedMic by viewModel.selectedMic.collectAsStateWithLifecycle()
     val audioLevel by viewModel.audioLevel.collectAsStateWithLifecycle()
+    val isWatchConnected by viewModel.isWatchConnected.collectAsStateWithLifecycle()
 
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showMicSheet by remember { mutableStateOf(false) }
@@ -203,6 +205,19 @@ fun TeleprompterScreen(
     LaunchedEffect(hasCameraPermission, settings.mirrorFrontRecording, lifecycleOwner) {
         if (hasCameraPermission) {
             viewModel.bindCamera(lifecycleOwner, settings.mirrorFrontRecording)
+        }
+    }
+
+    // Report active scene to the connected Wear OS companion watch
+    LaunchedEffect(scene?.id) {
+        scene?.let { viewModel.setActiveScene(it) }
+    }
+
+    // Execute remote record / reshoot / discard-and-reshoot commands from Wear OS
+    LaunchedEffect(scene?.id) {
+        viewModel.wearCommands.collect { command ->
+            val currentScene = viewModel.scenes.value.find { it.id == sceneId } ?: return@collect
+            viewModel.handleWearCommand(currentScene, command)
         }
     }
 
@@ -413,6 +428,25 @@ fun TeleprompterScreen(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                     )
+                }
+            }
+
+            // Connected Wear OS Watch remote badge
+            if (isWatchConnected) {
+                Surface(
+                    shape = CircleShape,
+                    color = StudioTertiary.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.7f)),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Watch,
+                            contentDescription = "Wear OS watch remote connected",
+                            tint = StudioTertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 

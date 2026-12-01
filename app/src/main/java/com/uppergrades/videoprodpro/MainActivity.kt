@@ -9,13 +9,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.uppergrades.videoprodpro.shared.WearCommand
 import com.uppergrades.videoprodpro.ui.scenes.SceneListScreen
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
 import com.uppergrades.videoprodpro.ui.takes.SceneTakesScreen
@@ -55,6 +59,60 @@ private object Routes {
 private fun VideoProdProNavHost() {
     val navController = rememberNavController()
     val scenesViewModel: ScenesViewModel = viewModel()
+    val context = LocalContext.current
+    val phoneWearSyncManager = remember(context) {
+        (context.applicationContext as VideoProdProApp).container.phoneWearSyncManager
+    }
+
+    // Auto-open or switch scenes in the phone Teleprompter when commanded from Wear OS
+    LaunchedEffect(phoneWearSyncManager) {
+        phoneWearSyncManager.wearCommands.collect { command ->
+            val allScenes = scenesViewModel.scenes.value
+            if (allScenes.isEmpty()) return@collect
+
+            val currentRoute = navController.currentBackStackEntry?.destination?.route
+            val currentSceneId = navController.currentBackStackEntry
+                ?.arguments
+                ?.getString("sceneId")
+                ?: phoneWearSyncManager.currentActiveSceneId()
+
+            fun openTeleprompterScene(targetId: String) {
+                if (currentRoute == Routes.TELEPROMPTER && currentSceneId == targetId) return
+                navController.navigate(Routes.teleprompter(targetId)) {
+                    if (currentRoute == Routes.TELEPROMPTER) {
+                        popUpTo(Routes.TELEPROMPTER) { inclusive = true }
+                    }
+                    launchSingleTop = true
+                }
+            }
+
+            when (command) {
+                is WearCommand.SelectScene -> {
+                    if (allScenes.any { it.id == command.sceneId }) {
+                        openTeleprompterScene(command.sceneId)
+                    }
+                }
+                WearCommand.NextScene -> {
+                    val idx = allScenes.indexOfFirst { it.id == currentSceneId }
+                    val nextIdx = if (idx >= 0) (idx + 1).coerceAtMost(allScenes.lastIndex) else 0
+                    openTeleprompterScene(allScenes[nextIdx].id)
+                }
+                WearCommand.PrevScene -> {
+                    val idx = allScenes.indexOfFirst { it.id == currentSceneId }
+                    val prevIdx = if (idx > 0) idx - 1 else 0
+                    openTeleprompterScene(allScenes[prevIdx].id)
+                }
+                WearCommand.RecordToggle -> {
+                    if (currentRoute != Routes.TELEPROMPTER) {
+                        val targetId = currentSceneId?.takeIf { id -> allScenes.any { it.id == id } }
+                            ?: allScenes.first().id
+                        openTeleprompterScene(targetId)
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
 
     NavHost(
         navController = navController,
