@@ -40,13 +40,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BluetoothAudio
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.HeadsetMic
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -55,9 +61,13 @@ import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material.icons.filled.WavingHand
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -94,6 +104,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -104,12 +115,15 @@ import com.uppergrades.videoprodpro.camera.AudioInputOption
 import com.uppergrades.videoprodpro.camera.MicConnectionType
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.TakeFileNameGenerator
+import com.uppergrades.videoprodpro.shared.DirectionCueClassifier
+import com.uppergrades.videoprodpro.shared.DirectionCueKind
 import com.uppergrades.videoprodpro.ui.takes.formatDuration
 import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioRecordRed
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
+import com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -553,17 +567,28 @@ fun TeleprompterScreen(
                     }
                 }
                 if (scene?.startDirections?.isNotEmpty() == true) {
+                    val startText = scene.startDirections.joinToString(" • ")
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = DirectionStartAmber.copy(alpha = 0.92f),
                     ) {
-                        Text(
-                            text = "UP NEXT: ${scene.startDirections.joinToString(" • ")}",
-                            color = Color.Black,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DirectionCueIcons(
+                                message = startText,
+                                tint = Color.Black,
+                                iconSize = 18.dp,
+                            )
+                            Text(
+                                text = "UP NEXT: $startText",
+                                color = Color.Black,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                 }
                 Surface(
@@ -615,6 +640,7 @@ fun TeleprompterScreen(
 
             // Pre-recording framing / start direction reminder (hidden once rolling starts)
             if (!uiState.isRecording && !uiState.isCountingDown && scene?.startDirections?.isNotEmpty() == true) {
+                val startText = scene.startDirections.joinToString(" • ")
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xCC161B26),
@@ -624,16 +650,15 @@ fun TeleprompterScreen(
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Flag,
-                            contentDescription = null,
-                            tint = DirectionStartAmber,
-                            modifier = Modifier.size(16.dp),
+                        DirectionCueBadge(
+                            message = startText,
+                            accent = DirectionStartAmber,
+                            compact = true,
                         )
                         Text(
-                            text = scene.startDirections.joinToString(" • "),
+                            text = startText,
                             color = Color.White,
                             style = MaterialTheme.typography.bodySmall,
                             maxLines = 3,
@@ -890,15 +915,14 @@ private fun DirectionTopBanner(banner: ActiveDirectionBanner) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(
-                imageVector = Icons.Default.Flag,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(24.dp),
+            DirectionCueBadge(
+                message = banner.message,
+                accent = accent,
+                compact = false,
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -913,6 +937,195 @@ private fun DirectionTopBanner(banner: ActiveDirectionBanner) {
                     color = Color.White,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectionCueBadge(
+    message: String,
+    accent: Color,
+    compact: Boolean = false,
+) {
+    Surface(
+        shape = RoundedCornerShape(if (compact) 10.dp else 14.dp),
+        color = accent.copy(alpha = 0.18f),
+        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.65f)),
+    ) {
+        Box(
+            modifier = Modifier.padding(
+                horizontal = if (compact) 8.dp else 10.dp,
+                vertical = if (compact) 6.dp else 8.dp,
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
+            DirectionCueIcons(
+                message = message,
+                tint = accent,
+                iconSize = if (compact) 18.dp else 24.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DirectionCueIcons(
+    message: String,
+    tint: Color,
+    iconSize: androidx.compose.ui.unit.Dp,
+) {
+    val cue = remember(message) { DirectionCueClassifier.classify(message) }
+    val faceIcon = if (cue.isSmiling) Icons.Default.Mood else Icons.Default.Face
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        when (cue.kind) {
+            DirectionCueKind.LOOK_LEFT -> {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Look left",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+                Icon(
+                    imageVector = faceIcon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.LOOK_RIGHT -> {
+                Icon(
+                    imageVector = faceIcon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = "Look right",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.LOOK_UP -> {
+                Icon(
+                    imageVector = Icons.Default.ArrowUpward,
+                    contentDescription = "Look up",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+                Icon(
+                    imageVector = faceIcon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.LOOK_DOWN -> {
+                Icon(
+                    imageVector = faceIcon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+                Icon(
+                    imageVector = Icons.Default.ArrowDownward,
+                    contentDescription = "Look down",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.LOOK_CAMERA -> {
+                Icon(
+                    imageVector = faceIcon,
+                    contentDescription = "Look into camera",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+                Icon(
+                    imageVector = Icons.Default.CenterFocusStrong,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize * 0.85f),
+                )
+            }
+            DirectionCueKind.SMILE -> {
+                Icon(
+                    imageVector = Icons.Default.Mood,
+                    contentDescription = "Smile",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.GESTURE -> {
+                Icon(
+                    imageVector = Icons.Default.WavingHand,
+                    contentDescription = "Gesture",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.NOD -> {
+                Icon(
+                    imageVector = faceIcon,
+                    contentDescription = "Nod",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+                Icon(
+                    imageVector = Icons.Default.SwapVert,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize * 0.85f),
+                )
+            }
+            DirectionCueKind.LEAN_IN -> {
+                Icon(
+                    imageVector = Icons.Default.ZoomIn,
+                    contentDescription = "Lean in",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+                Icon(
+                    imageVector = faceIcon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.STEP_BACK -> {
+                Icon(
+                    imageVector = faceIcon,
+                    contentDescription = "Step back",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+                Icon(
+                    imageVector = Icons.Default.ZoomOut,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.HOLD_PAUSE -> {
+                Icon(
+                    imageVector = Icons.Default.Timer,
+                    contentDescription = "Hold or pause",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
+                )
+            }
+            DirectionCueKind.GENERIC -> {
+                Icon(
+                    imageVector = Icons.Default.Flag,
+                    contentDescription = "Direction",
+                    tint = tint,
+                    modifier = Modifier.size(iconSize),
                 )
             }
         }
@@ -1221,4 +1434,260 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Preview(
+    name = "Phone Teleprompter - Direction Banner",
+    device = "spec:width=411dp,height=915dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun TeleprompterDirectionBannerPreview() {
+    VideoProdProTheme {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFF1E2430),
+                            Color(0xFF283040),
+                            Color(0xFF151922),
+                        ),
+                    ),
+                ),
+        ) {
+            // Teleprompter scrim & script positioned beneath the front camera lens
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.58f)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.72f),
+                                Color.Black.copy(alpha = 0.45f),
+                                Color.Transparent,
+                            ),
+                        ),
+                    )
+                    .padding(top = 152.dp, start = 20.dp, end = 20.dp, bottom = 16.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .height(2.dp)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                )
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Spacer(Modifier.height(24.dp))
+                    Text(
+                        text = "Hey everyone, welcome back to the studio! Today we are testing out a brand new way to shoot clean, confident talking-head videos without memorizing a single paragraph.\n\nNotice how the script sits right beneath the selfie camera lens, keeping your eye line natural from start to finish.",
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        lineHeight = 36.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            // Top HUD Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(top = 36.dp, start = 8.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f)) {
+                    IconButton(onClick = {}, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = Color.White)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(StudioRecordRed),
+                        )
+                        Text(
+                            text = "00:18",
+                            color = StudioRecordRed,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Scene 1 - Intro",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "Take 2",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = StudioTertiary.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.7f)),
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Watch,
+                            contentDescription = null,
+                            tint = StudioTertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                MicHudPill(
+                    selectedMic = AudioInputOption(
+                        deviceId = 1,
+                        name = "DJI Mic 2",
+                        connectionType = MicConnectionType.USB,
+                        isExternal = true,
+                        isDjiLikely = true,
+                    ),
+                    audioLevel = 0.62f,
+                    onClick = {},
+                )
+            }
+
+            // Active Non-Scrolling Direction Banner at TOP right beneath the camera lens
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 86.dp, start = 16.dp, end = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DirectionTopBanner(
+                    banner = ActiveDirectionBanner(
+                        type = DirectionBannerType.END,
+                        message = "Look right and hold a relaxed smile for 2 seconds",
+                    ),
+                )
+            }
+
+            // Bottom Control Deck with pre-recording START direction preview + controls
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.85f),
+                                Color.Black.copy(alpha = 0.95f),
+                            ),
+                        ),
+                    )
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                DirectionTopBanner(
+                    banner = ActiveDirectionBanner(
+                        type = DirectionBannerType.START,
+                        message = "Look left off-camera, then turn and smile into the lens",
+                    ),
+                )
+                DirectionTopBanner(
+                    banner = ActiveDirectionBanner(
+                        type = DirectionBannerType.CUE,
+                        message = "Gesture slightly toward the camera",
+                    ),
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Speed,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Slider(
+                        value = 90f,
+                        onValueChange = {},
+                        valueRange = 15f..260f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "1.0x",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    Icon(Icons.Default.Replay, contentDescription = null, tint = Color.White)
+                    Icon(Icons.Default.Pause, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                    Surface(
+                        shape = CircleShape,
+                        color = StudioRecordRed.copy(alpha = 0.25f),
+                        border = BorderStroke(3.dp, StudioRecordRed),
+                        modifier = Modifier.size(72.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Stop,
+                                contentDescription = null,
+                                tint = StudioRecordRed,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        }
+                    }
+                    Surface(shape = RoundedCornerShape(16.dp), color = Color.White.copy(alpha = 0.12f)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.Timer, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text("3s", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    Surface(shape = RoundedCornerShape(16.dp), color = Color.White.copy(alpha = 0.12f)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.Movie, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text("1", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

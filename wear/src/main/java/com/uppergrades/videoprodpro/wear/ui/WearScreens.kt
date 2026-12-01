@@ -18,15 +18,25 @@ import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.PhonelinkSetup
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.WavingHand
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -83,6 +93,8 @@ import androidx.wear.compose.material3.onehandedgesture.oneHandedGesture
 import androidx.wear.compose.material3.onehandedgesture.rememberOneHandedGestureConfiguration
 import androidx.wear.compose.navigation3.rememberSwipeDismissableSceneStrategy
 import androidx.wear.compose.ui.tooling.preview.WearPreviewDevices
+import com.uppergrades.videoprodpro.shared.DirectionCueClassifier
+import com.uppergrades.videoprodpro.shared.DirectionCueKind
 import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
@@ -634,6 +646,7 @@ fun WatchPromptScreen(
             }
 
             if (scene != null && scene.startDirections.isNotEmpty()) {
+                val startText = scene.startDirections.joinToString(" • ")
                 item(key = "start_directions") {
                     OutlinedCard(
                         transformation = SurfaceTransformation(transformationSpec),
@@ -646,11 +659,9 @@ fun WatchPromptScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Flag,
-                                contentDescription = "Start framing cue",
+                            WearDirectionCueIcons(
+                                message = startText,
                                 tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(CompactButtonDefaults.SmallIconSize),
                             )
                             Text(
                                 text = "START",
@@ -659,7 +670,7 @@ fun WatchPromptScreen(
                             )
                         }
                         Text(
-                            text = scene.startDirections.joinToString(" • "),
+                            text = startText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -705,6 +716,7 @@ fun WatchPromptScreen(
             }
 
             if (scene != null && scene.endDirections.isNotEmpty()) {
+                val endText = scene.endDirections.joinToString(" • ")
                 item(key = "end_directions") {
                     OutlinedCard(
                         transformation = SurfaceTransformation(transformationSpec),
@@ -713,13 +725,22 @@ fun WatchPromptScreen(
                             .transformedHeight(this, transformationSpec)
                             .minimumVerticalContentPadding(CardDefaults.minimumVerticalListContentPadding),
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            WearDirectionCueIcons(
+                                message = endText,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "END",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         Text(
-                            text = "END",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(
-                            text = scene.endDirections.joinToString(" • "),
+                            text = endText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -1001,6 +1022,60 @@ fun WatchTakeCompleteScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WearDirectionCueIcons(
+    message: String,
+    tint: androidx.compose.ui.graphics.Color,
+) {
+    val cue = remember(message) { DirectionCueClassifier.classify(message) }
+    val faceIcon = if (cue.isSmiling) Icons.Default.Mood else Icons.Default.Face
+    val iconSize = CompactButtonDefaults.SmallIconSize
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        when (cue.kind) {
+            DirectionCueKind.LOOK_LEFT -> {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Look left", tint = tint, modifier = Modifier.size(iconSize))
+                Icon(faceIcon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+            }
+            DirectionCueKind.LOOK_RIGHT -> {
+                Icon(faceIcon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Look right", tint = tint, modifier = Modifier.size(iconSize))
+            }
+            DirectionCueKind.LOOK_UP -> {
+                Icon(Icons.Default.ArrowUpward, contentDescription = "Look up", tint = tint, modifier = Modifier.size(iconSize))
+                Icon(faceIcon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+            }
+            DirectionCueKind.LOOK_DOWN -> {
+                Icon(faceIcon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+                Icon(Icons.Default.ArrowDownward, contentDescription = "Look down", tint = tint, modifier = Modifier.size(iconSize))
+            }
+            DirectionCueKind.LOOK_CAMERA -> {
+                Icon(faceIcon, contentDescription = "Look at camera", tint = tint, modifier = Modifier.size(iconSize))
+                Icon(Icons.Default.CenterFocusStrong, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+            }
+            DirectionCueKind.SMILE -> Icon(Icons.Default.Mood, contentDescription = "Smile", tint = tint, modifier = Modifier.size(iconSize))
+            DirectionCueKind.GESTURE -> Icon(Icons.Default.WavingHand, contentDescription = "Gesture", tint = tint, modifier = Modifier.size(iconSize))
+            DirectionCueKind.NOD -> {
+                Icon(faceIcon, contentDescription = "Nod", tint = tint, modifier = Modifier.size(iconSize))
+                Icon(Icons.Default.SwapVert, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+            }
+            DirectionCueKind.LEAN_IN -> {
+                Icon(Icons.Default.ZoomIn, contentDescription = "Lean in", tint = tint, modifier = Modifier.size(iconSize))
+                Icon(faceIcon, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+            }
+            DirectionCueKind.STEP_BACK -> {
+                Icon(faceIcon, contentDescription = "Step back", tint = tint, modifier = Modifier.size(iconSize))
+                Icon(Icons.Default.ZoomOut, contentDescription = null, tint = tint, modifier = Modifier.size(iconSize))
+            }
+            DirectionCueKind.HOLD_PAUSE -> Icon(Icons.Default.Timer, contentDescription = "Hold", tint = tint, modifier = Modifier.size(iconSize))
+            DirectionCueKind.GENERIC -> Icon(Icons.Default.Flag, contentDescription = "Direction", tint = tint, modifier = Modifier.size(iconSize))
         }
     }
 }
