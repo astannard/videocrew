@@ -8,7 +8,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.teleprompterDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -24,6 +26,17 @@ class PreferencesRepository(private val context: Context) {
         val DIRECTION_DISPLAY_SECONDS = floatPreferencesKey("direction_display_seconds")
         val OVERLAY_OPACITY = floatPreferencesKey("overlay_opacity")
         val MIRROR_FRONT = booleanPreferencesKey("mirror_front_recording")
+        val TARGET_WORDS_PER_MINUTE = intPreferencesKey("target_words_per_minute")
+        val TARGET_SECONDS_PER_CUT = floatPreferencesKey("target_seconds_per_cut")
+        val SYNC_SCROLL_TO_WPM = booleanPreferencesKey("sync_scroll_to_wpm")
+        val AUTO_STOP_ON_SILENCE = booleanPreferencesKey("auto_stop_on_silence")
+        val SILENCE_STOP_SECONDS = floatPreferencesKey("silence_stop_seconds")
+        val DEFAULT_SKIN_REDNESS_REDUCTION = floatPreferencesKey("default_skin_redness_reduction")
+        val DEFAULT_COLOR_WARMTH = floatPreferencesKey("default_color_warmth")
+        val DEFAULT_MATCH_AUDIO_LOUDNESS = booleanPreferencesKey("default_match_audio_loudness")
+        val DEFAULT_WIND_FILTER_ENABLED = booleanPreferencesKey("default_wind_filter_enabled")
+        val DEFAULT_MUSIC_VOLUME = floatPreferencesKey("default_music_volume")
+        val DEFAULT_BURN_CAPTIONS = booleanPreferencesKey("default_burn_captions")
     }
 
     val settings: Flow<TeleprompterSettings> = context.teleprompterDataStore.data.map { prefs ->
@@ -34,8 +47,36 @@ class PreferencesRepository(private val context: Context) {
             directionDisplaySeconds = prefs[Keys.DIRECTION_DISPLAY_SECONDS] ?: 3.0f,
             overlayOpacity = prefs[Keys.OVERLAY_OPACITY] ?: 0.45f,
             mirrorFrontRecording = prefs[Keys.MIRROR_FRONT] ?: true,
+            targetWordsPerMinute = (prefs[Keys.TARGET_WORDS_PER_MINUTE]
+                ?: TeleprompterSettings.DEFAULT_TARGET_WPM)
+                .coerceIn(TeleprompterSettings.MIN_TARGET_WPM, TeleprompterSettings.MAX_TARGET_WPM),
+            targetSecondsPerCut = (prefs[Keys.TARGET_SECONDS_PER_CUT]
+                ?: TeleprompterSettings.DEFAULT_TARGET_SECONDS_PER_CUT)
+                .coerceIn(
+                    TeleprompterSettings.MIN_TARGET_SECONDS_PER_CUT,
+                    TeleprompterSettings.MAX_TARGET_SECONDS_PER_CUT,
+                ),
+            syncScrollToWpm = prefs[Keys.SYNC_SCROLL_TO_WPM] ?: true,
+            autoStopOnSilence = prefs[Keys.AUTO_STOP_ON_SILENCE] ?: true,
+            silenceStopSeconds = (prefs[Keys.SILENCE_STOP_SECONDS]
+                ?: TeleprompterSettings.DEFAULT_SILENCE_STOP_SECONDS)
+                .coerceIn(
+                    TeleprompterSettings.MIN_SILENCE_STOP_SECONDS,
+                    TeleprompterSettings.MAX_SILENCE_STOP_SECONDS,
+                ),
+            defaultSkinRednessReduction = (prefs[Keys.DEFAULT_SKIN_REDNESS_REDUCTION] ?: 0f)
+                .coerceIn(0f, 1f),
+            defaultColorWarmth = (prefs[Keys.DEFAULT_COLOR_WARMTH] ?: 0f)
+                .coerceIn(-1f, 1f),
+            defaultMatchAudioLoudness = prefs[Keys.DEFAULT_MATCH_AUDIO_LOUDNESS] ?: true,
+            defaultWindFilterEnabled = prefs[Keys.DEFAULT_WIND_FILTER_ENABLED] ?: false,
+            defaultMusicVolume = (prefs[Keys.DEFAULT_MUSIC_VOLUME] ?: 0.25f)
+                .coerceIn(0.05f, 0.8f),
+            defaultBurnCaptions = prefs[Keys.DEFAULT_BURN_CAPTIONS] ?: false,
         )
     }
+
+    suspend fun getSettings(): TeleprompterSettings = settings.first()
 
     suspend fun updateScrollSpeed(speedPxPerSec: Float) {
         context.teleprompterDataStore.edit { it[Keys.SCROLL_SPEED] = speedPxPerSec.coerceIn(15f, 260f) }
@@ -59,5 +100,64 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun updateMirrorFrontRecording(mirror: Boolean) {
         context.teleprompterDataStore.edit { it[Keys.MIRROR_FRONT] = mirror }
+    }
+
+    suspend fun updateTargetWordsPerMinute(wpm: Int) {
+        val clamped = wpm.coerceIn(
+            TeleprompterSettings.MIN_TARGET_WPM,
+            TeleprompterSettings.MAX_TARGET_WPM,
+        )
+        context.teleprompterDataStore.edit { it[Keys.TARGET_WORDS_PER_MINUTE] = clamped }
+    }
+
+    suspend fun updateTargetSecondsPerCut(seconds: Float) {
+        val clamped = seconds.coerceIn(
+            TeleprompterSettings.MIN_TARGET_SECONDS_PER_CUT,
+            TeleprompterSettings.MAX_TARGET_SECONDS_PER_CUT,
+        )
+        val rounded = (clamped * 10f).roundToInt() / 10f
+        context.teleprompterDataStore.edit { it[Keys.TARGET_SECONDS_PER_CUT] = rounded }
+    }
+
+    suspend fun updateSyncScrollToWpm(sync: Boolean) {
+        context.teleprompterDataStore.edit { it[Keys.SYNC_SCROLL_TO_WPM] = sync }
+    }
+
+    suspend fun updateAutoStopOnSilence(enabled: Boolean) {
+        context.teleprompterDataStore.edit { it[Keys.AUTO_STOP_ON_SILENCE] = enabled }
+    }
+
+    suspend fun updateSilenceStopSeconds(seconds: Float) {
+        val clamped = seconds.coerceIn(
+            TeleprompterSettings.MIN_SILENCE_STOP_SECONDS,
+            TeleprompterSettings.MAX_SILENCE_STOP_SECONDS,
+        )
+        val rounded = (clamped * 10f).roundToInt() / 10f
+        context.teleprompterDataStore.edit { it[Keys.SILENCE_STOP_SECONDS] = rounded }
+    }
+
+    suspend fun updateAssemblyColorGrade(skinRednessReduction: Float, warmth: Float) {
+        context.teleprompterDataStore.edit {
+            it[Keys.DEFAULT_SKIN_REDNESS_REDUCTION] = skinRednessReduction.coerceIn(0f, 1f)
+            it[Keys.DEFAULT_COLOR_WARMTH] = warmth.coerceIn(-1f, 1f)
+        }
+    }
+
+    suspend fun updateAssemblyAudioAndCaptionPrefs(
+        matchAudioLoudness: Boolean,
+        windFilterEnabled: Boolean,
+        musicVolume: Float,
+        burnCaptions: Boolean,
+    ) {
+        context.teleprompterDataStore.edit {
+            it[Keys.DEFAULT_MATCH_AUDIO_LOUDNESS] = matchAudioLoudness
+            it[Keys.DEFAULT_WIND_FILTER_ENABLED] = windFilterEnabled
+            it[Keys.DEFAULT_MUSIC_VOLUME] = musicVolume.coerceIn(0.05f, 0.8f)
+            it[Keys.DEFAULT_BURN_CAPTIONS] = burnCaptions
+        }
+    }
+
+    suspend fun resetToDefaults() {
+        context.teleprompterDataStore.edit { it.clear() }
     }
 }

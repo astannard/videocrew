@@ -52,6 +52,8 @@ class WearRemoteViewModel(
     private val _uiState = MutableStateFlow(WearUiState())
     val uiState: StateFlow<WearUiState> = _uiState.asStateFlow()
 
+    val previewFrameBytes: StateFlow<ByteArray?> = gateway.previewFrameBytes
+
     init {
         gateway.start()
         viewModelScope.launch {
@@ -169,6 +171,18 @@ class WearRemoteViewModel(
 
     fun requestSync() {
         sendCommand(WearCommand.RequestSync)
+    }
+
+    fun startPreview() {
+        sendCommand(WearCommand.StartPreview)
+    }
+
+    fun stopPreview() {
+        sendCommand(WearCommand.StopPreview)
+    }
+
+    fun flipCamera() {
+        sendCommand(WearCommand.FlipCamera)
     }
 
     private fun sendCommand(command: WearCommand) {

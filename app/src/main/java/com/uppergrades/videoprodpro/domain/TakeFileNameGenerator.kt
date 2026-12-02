@@ -22,12 +22,23 @@ object TakeFileNameGenerator {
         return (existingTakes.maxOfOrNull { it.takeNumber } ?: 0) + 1
     }
 
+    fun sanitizeBaseFileName(rawFileName: String): String {
+        val withoutPath = rawFileName.replace('\\', '/').substringAfterLast('/')
+        val withoutExt = withoutPath.replace(Regex("""\.(mp4|mov|mkv|webm)$""", RegexOption.IGNORE_CASE), "")
+        return sanitizeTitle(withoutExt)
+    }
+
     fun generateFileName(
         sceneTitle: String,
         takeNumber: Int,
         existingFileNames: Set<String> = emptySet(),
+        targetFileName: String? = null,
     ): String {
-        val base = sanitizeTitle(sceneTitle)
+        val base = if (!targetFileName.isNullOrBlank()) {
+            sanitizeBaseFileName(targetFileName)
+        } else {
+            sanitizeTitle(sceneTitle)
+        }
         val normalizedExisting = existingFileNames.map { it.lowercase() }.toSet()
 
         var candidateTake = takeNumber.coerceAtLeast(1)

@@ -32,12 +32,16 @@ class PhoneWearSyncManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val dataClient by lazy { Wearable.getDataClient(context) }
     private val capabilityClient by lazy { Wearable.getCapabilityClient(context) }
+    private val nodeClient by lazy { Wearable.getNodeClient(context) }
 
     private val _wearCommands = MutableSharedFlow<WearCommand>(extraBufferCapacity = 12)
     val wearCommands: SharedFlow<WearCommand> = _wearCommands.asSharedFlow()
 
     private val _isWatchConnected = MutableStateFlow(false)
     val isWatchConnected: StateFlow<Boolean> = _isWatchConnected.asStateFlow()
+
+    @Volatile
+    private var watchNodeIds: List<String> = emptyList()
 
     @Volatile
     private var latestScenes: List<Scene> = emptyList()
@@ -47,6 +51,10 @@ class PhoneWearSyncManager(private val context: Context) {
 
     @Volatile
     private var lastRecordingPushMs: Long = 0L
+
+    @Volatile
+    var isPreviewRequestedByWatch: Boolean = false
+        private set
 
     private val capabilityListener = CapabilityClient.OnCapabilityChangedListener { info ->
         updateWatchConnection(info)
@@ -62,11 +70,20 @@ class PhoneWearSyncManager(private val context: Context) {
     }
 
     fun onIncomingCommand(command: WearCommand) {
-        if (command is WearCommand.RequestSync) {
-            pushFullSyncNow()
-            return
+        when (command) {
+            WearCommand.RequestSync -> {
+                pushFullSyncNow()
+                return
+            }
+            WearCommand.StartPreview -> isPreviewRequestedByWatch = true
+            WearCommand.StopPreview -> isPreviewRequestedByWatch = false
+            else -> Unit
         }
         _wearCommands.tryEmit(command)
+    }
+
+    fun clearPreviewRequest() {
+        isPreviewRequestedByWatch = false
     }
 
     fun syncScenes(scenes: List<Scene>) {
@@ -81,7 +98,9 @@ class PhoneWearSyncManager(private val context: Context) {
         val phaseChanged = state.phase != latestState.phase ||
             state.activeSceneId != latestState.activeSceneId ||
             state.countdownRemaining != latestState.countdownRemaining ||
-            state.lastSavedTakeId != latestState.lastSavedTakeId
+            state.lastSavedTakeId != latestState.lastSavedTakeId ||
+            state.isFrontCamera != latestState.isFrontCamera ||
+            state.isPreviewStreaming != latestState.isPreviewStreaming
 
         val stamped = state.copy(updatedAtEpochMs = now)
         latestState = stamped
@@ -99,6 +118,19 @@ class PhoneWearSyncManager(private val context: Context) {
     }
 
     fun currentActiveSceneId(): String? = latestState.activeSceneId
+
+    suspend fun resolveWatchNodeId(): String? {
+        watchNodeIds.firstOrNull()?.let { return it }
+        refreshWatchConnection()
+        watchNodeIds.firstOrNull()?.let { return it }
+        val connected = runCatching { nodeClient.connectedNodes.await() }.getOrDefault(emptyList())
+        val fallback = connected.sortedByDescending { it.isNearby }.map { it.id }
+        if (fallback.isNotEmpty()) {
+            watchNodeIds = fallback
+            _isWatchConnected.value = true
+        }
+        return fallback.firstOrNull()
+    }
 
     fun pushFullSyncNow() {
         scope.launch {
@@ -119,7 +151,9 @@ class PhoneWearSyncManager(private val context: Context) {
     }
 
     private fun updateWatchConnection(info: CapabilityInfo) {
-        _isWatchConnected.value = info.nodes.any { it.isNearby } || info.nodes.isNotEmpty()
+        val sorted = info.nodes.sortedByDescending { it.isNearby }.map { it.id }
+        watchNodeIds = sorted
+        _isWatchConnected.value = sorted.isNotEmpty()
     }
 
     private suspend fun pushScenesInternal(scenes: List<Scene>) {

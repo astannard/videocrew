@@ -1,0 +1,723 @@
+package com.uppergrades.videoprodpro.ui.script
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.uppergrades.videoprodpro.data.Scene
+import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.domain.ScriptReadSegment
+import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
+import com.uppergrades.videoprodpro.ui.scenes.SceneEditorDialog
+import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
+import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
+import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
+import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
+import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SceneScriptScreen(
+    focusSceneId: String?,
+    viewModel: ScenesViewModel,
+    onBack: () -> Unit,
+    onFilmScene: (String) -> Unit,
+    onOpenSceneTakes: (String) -> Unit,
+) {
+    val allScenes by viewModel.scenes.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val scriptGroup = remember(allScenes, focusSceneId) {
+        ScriptReaderFormatter.resolveSceneGroup(allScenes, focusSceneId)
+    }
+
+    var showDirections by remember { mutableStateOf(true) }
+    var largeText by remember { mutableStateOf(false) }
+    var editingScene by remember { mutableStateOf<Scene?>(null) }
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+
+    // Always open at the top of the script so the header and Shot 1 are immediately visible.
+    LaunchedEffect(focusSceneId) {
+        listState.scrollToItem(0)
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.messages.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = scriptGroup.title,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${scriptGroup.shots.size} ${if (scriptGroup.shots.size == 1) "shot" else "shots"} • Shot-by-Shot Script",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+            )
+        },
+        bottomBar = {
+            val nextShot = scriptGroup.nextFilmShot
+            if (nextShot != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (scriptGroup.filmedShotCount == 0) {
+                                    "Ready to start"
+                                } else if (scriptGroup.filmedShotCount < scriptGroup.shots.size) {
+                                    "Next unfilmed shot"
+                                } else {
+                                    "All shots filmed"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = nextShot.shotNumber?.let { "Shot $it: ${nextShot.title}" } ?: nextShot.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Button(
+                            onClick = { onFilmScene(nextShot.id) },
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (scriptGroup.filmedShotCount == 0) {
+                                    "Film Shot 1"
+                                } else {
+                                    "Film Next"
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
+        if (scriptGroup.shots.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "No script available to read",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            return@Scaffold
+        }
+
+        val totalEstimatedSec = remember(scriptGroup.shots, settings.targetWordsPerMinute) {
+            scriptGroup.shots.sumOf { shot ->
+                settings.estimatedDurationSeconds(shot.wordCount, shot.targetWpmOverride).toDouble()
+            }.roundToInt()
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item(key = "script_summary_header") {
+                val jumpIndex = scriptGroup.focusedShotIndex?.takeIf { it > 0 }
+                val jumpLabel = jumpIndex?.let { idx ->
+                    val shot = scriptGroup.shots.getOrNull(idx)
+                    shot?.shotNumber?.let { "Jump to Shot $it" } ?: "Jump to Shot ${idx + 1}"
+                }
+                ScriptSummaryHeader(
+                    topic = scriptGroup.topic,
+                    shotCount = scriptGroup.shots.size,
+                    filmedCount = scriptGroup.filmedShotCount,
+                    totalWords = scriptGroup.totalWords,
+                    estimatedSeconds = totalEstimatedSec,
+                    showDirections = showDirections,
+                    largeText = largeText,
+                    jumpToShotLabel = jumpLabel,
+                    onJumpToShot = jumpIndex?.let { idx ->
+                        {
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(idx + 1)
+                            }
+                        }
+                    },
+                    onToggleDirections = { showDirections = !showDirections },
+                    onToggleLargeText = { largeText = !largeText },
+                )
+            }
+
+            itemsIndexed(scriptGroup.shots, key = { _, shot -> shot.id }) { index, shot ->
+                val isFocused = focusSceneId != null && shot.id == focusSceneId && scriptGroup.shots.size > 1
+                ShotScriptCard(
+                    shot = shot,
+                    index = index,
+                    totalShots = scriptGroup.shots.size,
+                    settings = settings,
+                    showDirections = showDirections,
+                    largeText = largeText,
+                    isHighlighted = isFocused,
+                    onFilm = { onFilmScene(shot.id) },
+                    onOpenTakes = { onOpenSceneTakes(shot.id) },
+                    onEdit = { editingScene = shot },
+                )
+            }
+        }
+    }
+
+    editingScene?.let { shot ->
+        SceneEditorDialog(
+            initialTitle = shot.title,
+            initialScript = shot.rawScript,
+            dialogTitle = "Edit Shot Script",
+            onDismiss = { editingScene = null },
+            onSave = { title, script ->
+                viewModel.updateScene(shot.id, title, script)
+                editingScene = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun ScriptSummaryHeader(
+    topic: String?,
+    shotCount: Int,
+    filmedCount: Int,
+    totalWords: Int,
+    estimatedSeconds: Int,
+    showDirections: Boolean,
+    largeText: Boolean,
+    jumpToShotLabel: String? = null,
+    onJumpToShot: (() -> Unit)? = null,
+    onToggleDirections: () -> Unit,
+    onToggleLargeText: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!topic.isNullOrBlank()) {
+                Text(
+                    text = topic,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Text(
+                text = "$filmedCount / $shotCount filmed • $totalWords words • ~${formatEstimatedTime(estimatedSeconds)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = showDirections,
+                    onClick = onToggleDirections,
+                    label = {
+                        Text(if (showDirections) "Directions On" else "Spoken Only")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (showDirections) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
+                FilterChip(
+                    selected = largeText,
+                    onClick = onToggleLargeText,
+                    label = {
+                        Text(if (largeText) "Large Text" else "Standard Text")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.FormatSize,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
+                if (jumpToShotLabel != null && onJumpToShot != null) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onJumpToShot,
+                        label = { Text(jumpToShotLabel) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShotScriptCard(
+    shot: Scene,
+    index: Int,
+    totalShots: Int,
+    settings: TeleprompterSettings,
+    showDirections: Boolean,
+    largeText: Boolean,
+    isHighlighted: Boolean,
+    onFilm: () -> Unit,
+    onOpenTakes: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    val estimatedSec = remember(shot.wordCount, shot.targetWpmOverride, settings.targetWordsPerMinute) {
+        settings.estimatedDurationSeconds(shot.wordCount, shot.targetWpmOverride).roundToInt().coerceAtLeast(1)
+    }
+    val inlineSegments = remember(shot.spokenScript, shot.timelineActions) {
+        ScriptReaderFormatter.buildInlineSegments(shot.spokenScript, shot.timelineActions)
+    }
+
+    val spokenFontSize = if (largeText) 22.sp else 17.sp
+    val spokenLineHeight = if (largeText) 31.sp else 25.sp
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = if (isHighlighted) 2.dp else 1.dp,
+            color = if (isHighlighted) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            },
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Shot header: Shot number + Title + Filmed status
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (shot.takes.isNotEmpty()) {
+                        StudioTertiary.copy(alpha = 0.18f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (shot.takes.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Filmed",
+                                tint = StudioTertiary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = if (shot.shotNumber != null && shot.totalShotsInScene != null) {
+                                "SHOT ${shot.shotNumber}/${shot.totalShotsInScene}"
+                            } else if (totalShots > 1) {
+                                "SHOT ${index + 1}/$totalShots"
+                            } else {
+                                "SCENE"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (shot.takes.isNotEmpty()) {
+                                StudioTertiary
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
+                        )
+                    }
+                }
+
+                Text(
+                    text = shot.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Edit shot script",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Compact technical specs row
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (shot.wordCount > 0) {
+                    MetaChip("~${estimatedSec}s • ${shot.wordCount}w")
+                }
+                shot.initialZoomRatio?.let { zoom ->
+                    MetaChip(
+                        label = "${formatZoomLabel(zoom)} zoom",
+                        accent = StudioTertiary,
+                        showZoomIcon = true,
+                    )
+                }
+                shot.initialCameraFront?.let { isFront ->
+                    MetaChip(if (isFront) "Front cam" else "Back cam")
+                }
+                if (shot.endHoldSeconds > 0f) {
+                    MetaChip(
+                        label = "Hold ${String.format(Locale.US, "%.1fs", shot.endHoldSeconds)}",
+                        accent = DirectionEndCyan,
+                    )
+                }
+            }
+
+            // START / Entry directions (full, untruncated)
+            if (showDirections && shot.startDirections.isNotEmpty()) {
+                DirectionCalloutBlock(
+                    tag = "START",
+                    lines = shot.startDirections,
+                    accentColor = DirectionStartAmber,
+                )
+            }
+
+            // Spoken script (full, untruncated, with optional inline cues)
+            if (shot.spokenScript.isBlank() && inlineSegments.isEmpty()) {
+                Text(
+                    text = "(No spoken lines — visual / B-roll shot)",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (!showDirections) {
+                Text(
+                    text = shot.spokenScript.trim(),
+                    fontSize = spokenFontSize,
+                    lineHeight = spokenLineHeight,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    inlineSegments.forEach { segment ->
+                        when (segment) {
+                            is ScriptReadSegment.SpokenText -> {
+                                Text(
+                                    text = segment.text,
+                                    fontSize = spokenFontSize,
+                                    lineHeight = spokenLineHeight,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            is ScriptReadSegment.InlineCue -> {
+                                InlineCueBanner(
+                                    label = segment.label,
+                                    isZoom = segment.isZoom,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // END / Exit directions (full, untruncated)
+            if (showDirections && shot.endDirections.isNotEmpty()) {
+                DirectionCalloutBlock(
+                    tag = "END / EXIT",
+                    lines = shot.endDirections,
+                    accentColor = DirectionEndCyan,
+                )
+            }
+
+            // Quick per-shot actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (shot.takes.isNotEmpty()) {
+                    TextButton(onClick = onOpenTakes) {
+                        Icon(
+                            imageVector = Icons.Default.Movie,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("${shot.takes.size} ${if (shot.takes.size == 1) "Take" else "Takes"}")
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                FilledTonalButton(
+                    onClick = onFilm,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Videocam,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (shot.takes.isEmpty()) "Film Shot" else "Reshoot")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectionCalloutBlock(
+    tag: String,
+    lines: List<String>,
+    accentColor: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = accentColor.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .background(accentColor),
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = tag,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor,
+                )
+                lines.forEach { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineCueBanner(
+    label: String,
+    isZoom: Boolean,
+) {
+    val accent = if (isZoom) StudioTertiary else DirectionCueViolet
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = accent.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (isZoom) {
+                Icon(
+                    imageVector = Icons.Default.ZoomIn,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = if (isZoom) "AUTO-ZOOM: $label" else "CUE: $label",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetaChip(
+    label: String,
+    accent: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    showZoomIcon: Boolean = false,
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = accent.copy(alpha = 0.12f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            if (showZoomIcon) {
+                Icon(
+                    imageVector = Icons.Default.ZoomIn,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+private fun formatZoomLabel(zoom: Float): String {
+    val rounded = (zoom * 100f).roundToInt() / 100f
+    return if (rounded * 10f == (rounded * 10f).roundToInt().toFloat()) {
+        String.format(Locale.US, "%.1fx", rounded)
+    } else {
+        String.format(Locale.US, "%.2fx", rounded)
+    }
+}
+
+private fun formatEstimatedTime(totalSeconds: Int): String {
+    if (totalSeconds < 60) return "${totalSeconds}s"
+    val mins = totalSeconds / 60
+    val secs = totalSeconds % 60
+    return if (secs == 0) "${mins}m" else "${mins}m ${secs}s"
+}

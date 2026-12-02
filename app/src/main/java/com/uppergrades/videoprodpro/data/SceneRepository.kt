@@ -18,8 +18,12 @@ import kotlinx.serialization.json.Json
 class SceneRepository(
     context: Context,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val transitionCatalogProvider: () -> TransitionCatalog? = {
+        runCatching { TransitionCatalog.loadFromAssets(context) }.getOrNull()
+    },
 ) {
     private val dbFile = File(context.filesDir, "scenes_db.json")
+    private val transitionCatalog: TransitionCatalog? by lazy { transitionCatalogProvider() }
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
@@ -38,13 +42,22 @@ class SceneRepository(
                     val decoded = json.decodeFromString<ScenesDatabase>(dbFile.readText())
                     decoded.scenes
                         .map { scene ->
-                            val reparsed = ScriptMarkupParser.parse(scene.rawScript)
+                            val reparsed = ScriptMarkupParser.parse(scene.rawScript, transitionCatalog)
                             // Prune takes whose backing files no longer exist and refresh parsed script
                             scene.copy(
                                 spokenScript = reparsed.spokenScript,
+                                topic = reparsed.topic,
+                                targetFileName = reparsed.targetFileName,
+                                initialCameraFront = reparsed.initialCameraFront,
+                                initialZoomRatio = reparsed.initialZoomRatio,
+                                targetWpmOverride = reparsed.targetWpmOverride,
+                                startHoldSeconds = reparsed.startHoldSeconds,
+                                endHoldSeconds = reparsed.endHoldSeconds,
+                                preserveSilence = scene.preserveSilence || reparsed.preserveSilence,
                                 startDirections = reparsed.startDirections,
                                 endDirections = reparsed.endDirections,
                                 cueMarkers = reparsed.cueMarkers,
+                                timelineActions = reparsed.timelineActions,
                                 takes = scene.takes.filter { File(it.filePath).exists() },
                             )
                         }
@@ -56,21 +69,54 @@ class SceneRepository(
     }
 
     suspend fun createScene(title: String, rawScript: String): Scene {
-        val parsed = ScriptMarkupParser.parse(rawScript)
+        val parsed = ScriptMarkupParser.parse(rawScript, transitionCatalog)
         val resolvedTitle = title.trim().ifBlank { parsed.title ?: "Untitled Scene" }
         val newScene = Scene(
             id = UUID.randomUUID().toString(),
             title = resolvedTitle,
             rawScript = rawScript,
             spokenScript = parsed.spokenScript,
+            topic = parsed.topic,
+            targetFileName = parsed.targetFileName,
+            initialCameraFront = parsed.initialCameraFront,
+            initialZoomRatio = parsed.initialZoomRatio,
+            targetWpmOverride = parsed.targetWpmOverride,
+            startHoldSeconds = parsed.startHoldSeconds,
+            endHoldSeconds = parsed.endHoldSeconds,
+            preserveSilence = parsed.preserveSilence,
             startDirections = parsed.startDirections,
             endDirections = parsed.endDirections,
             cueMarkers = parsed.cueMarkers,
+            timelineActions = parsed.timelineActions,
             sortOrder = (_scenes.value.maxOfOrNull { it.sortOrder } ?: -1) + 1,
             createdAtEpochMs = System.currentTimeMillis(),
         )
         mutateAndPersist { current -> current + newScene }
         return newScene
+    }
+
+    suspend fun createScenesFromInput(title: String, rawScript: String): List<Scene> {
+        val multiShots = ScriptMarkupParser.parseMultiShot(
+            rawInput = rawScript,
+            fallbackSceneTitle = title.trim().ifBlank { null },
+            transitionCatalog = transitionCatalog,
+        )
+        if (multiShots.isNotEmpty()) {
+            val drafts = multiShots.map { shot ->
+                ImportedSceneDraft(
+                    title = shot.displayTitle,
+                    rawScript = shot.standaloneRawScript,
+                    parsedScript = shot.parsedScript,
+                    sourceFileName = "manual",
+                    parentSceneTitle = shot.parentSceneTitle,
+                    shotId = shot.shotId,
+                    shotNumber = shot.shotNumber,
+                    totalShotsInScene = shot.totalShots,
+                )
+            }
+            return addImportedScenes(drafts)
+        }
+        return listOf(createScene(title, rawScript))
     }
 
     suspend fun addImportedScenes(drafts: List<ImportedSceneDraft>): List<Scene> {
@@ -80,16 +126,30 @@ class SceneRepository(
             var nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
             val now = System.currentTimeMillis()
             created = drafts.mapIndexed { index, draft ->
+                val p = draft.parsedScript
                 Scene(
                     id = UUID.randomUUID().toString(),
                     title = draft.title,
                     rawScript = draft.rawScript,
-                    spokenScript = draft.parsedScript.spokenScript,
-                    startDirections = draft.parsedScript.startDirections,
-                    endDirections = draft.parsedScript.endDirections,
-                    cueMarkers = draft.parsedScript.cueMarkers,
+                    spokenScript = p.spokenScript,
+                    topic = p.topic,
+                    targetFileName = p.targetFileName,
+                    initialCameraFront = p.initialCameraFront,
+                    initialZoomRatio = p.initialZoomRatio,
+                    targetWpmOverride = p.targetWpmOverride,
+                    startHoldSeconds = p.startHoldSeconds,
+                    endHoldSeconds = p.endHoldSeconds,
+                    preserveSilence = p.preserveSilence,
+                    startDirections = p.startDirections,
+                    endDirections = p.endDirections,
+                    cueMarkers = p.cueMarkers,
+                    timelineActions = p.timelineActions,
                     sortOrder = nextOrder++,
                     createdAtEpochMs = now + index,
+                    parentSceneTitle = draft.parentSceneTitle,
+                    shotId = draft.shotId,
+                    shotNumber = draft.shotNumber,
+                    totalShotsInScene = draft.totalShotsInScene,
                 )
             }
             current + created
@@ -98,7 +158,7 @@ class SceneRepository(
     }
 
     suspend fun updateScene(sceneId: String, title: String, rawScript: String) {
-        val parsed = ScriptMarkupParser.parse(rawScript)
+        val parsed = ScriptMarkupParser.parse(rawScript, transitionCatalog)
         val resolvedTitle = title.trim().ifBlank { parsed.title ?: "Untitled Scene" }
         mutateAndPersist { current ->
             current.map { scene ->
@@ -107,9 +167,18 @@ class SceneRepository(
                         title = resolvedTitle,
                         rawScript = rawScript,
                         spokenScript = parsed.spokenScript,
+                        topic = parsed.topic,
+                        targetFileName = parsed.targetFileName,
+                        initialCameraFront = parsed.initialCameraFront,
+                        initialZoomRatio = parsed.initialZoomRatio,
+                        targetWpmOverride = parsed.targetWpmOverride,
+                        startHoldSeconds = parsed.startHoldSeconds,
+                        endHoldSeconds = parsed.endHoldSeconds,
+                        preserveSilence = parsed.preserveSilence,
                         startDirections = parsed.startDirections,
                         endDirections = parsed.endDirections,
                         cueMarkers = parsed.cueMarkers,
+                        timelineActions = parsed.timelineActions,
                     )
                 } else {
                     scene
@@ -118,13 +187,35 @@ class SceneRepository(
         }
     }
 
+    suspend fun updatePreserveSilenceFlags(flagsBySceneId: Map<String, Boolean>) {
+        if (flagsBySceneId.isEmpty()) return
+        mutateAndPersist { current ->
+            current.map { scene ->
+                val updated = flagsBySceneId[scene.id]
+                if (updated != null && updated != scene.preserveSilence) {
+                    scene.copy(preserveSilence = updated)
+                } else {
+                    scene
+                }
+            }
+        }
+    }
+
     suspend fun deleteScene(sceneId: String) {
+        deleteScenes(listOf(sceneId))
+    }
+
+    suspend fun deleteScenes(sceneIds: List<String>) {
+        if (sceneIds.isEmpty()) return
+        val idSet = sceneIds.toSet()
         val filesToDelete = mutableListOf<File>()
         mutateAndPersist { current ->
-            current.find { it.id == sceneId }?.takes?.forEach { take ->
-                filesToDelete.add(File(take.filePath))
+            current.filter { it.id in idSet }.forEach { scene ->
+                scene.takes.forEach { take ->
+                    filesToDelete.add(File(take.filePath))
+                }
             }
-            current.filterNot { it.id == sceneId }
+            current.filterNot { it.id in idSet }
                 .mapIndexed { idx, scene -> scene.copy(sortOrder = idx) }
         }
         withContext(ioDispatcher) {
@@ -184,6 +275,23 @@ class SceneRepository(
                             } else {
                                 take
                             }
+                        },
+                    )
+                } else {
+                    scene
+                }
+            }
+        }
+    }
+
+    suspend fun toggleFavoriteTake(sceneId: String, takeId: String) {
+        mutateAndPersist { current ->
+            current.map { scene ->
+                if (scene.id == sceneId) {
+                    val alreadyFavorite = scene.takes.find { it.id == takeId }?.isFavorite == true
+                    scene.copy(
+                        takes = scene.takes.map { take ->
+                            take.copy(isFavorite = if (alreadyFavorite) false else take.id == takeId)
                         },
                     )
                 } else {

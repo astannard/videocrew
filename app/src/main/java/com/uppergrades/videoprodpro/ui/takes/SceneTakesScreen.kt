@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +28,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -36,6 +37,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -103,9 +106,24 @@ fun SceneTakesScreen(
     viewModel: ScenesViewModel,
     onBack: () -> Unit,
     onFilmScene: (String) -> Unit,
+    onFilmNextScene: (String) -> Unit = {},
+    onOpenSceneScript: (String) -> Unit = {},
 ) {
     val scenes by viewModel.scenes.collectAsStateWithLifecycle()
-    val scene = scenes.find { it.id == sceneId }
+    val sceneIndex = scenes.indexOfFirst { it.id == sceneId }
+    val scene = scenes.getOrNull(sceneIndex)
+    val nextScene = scenes.getOrNull(sceneIndex + 1)
+    val nextActionLabel = remember(scene, nextScene) {
+        if (nextScene == null) {
+            null
+        } else if (scene?.parentSceneTitle != null && nextScene.parentSceneTitle == scene.parentSceneTitle) {
+            "Next Shot"
+        } else if (nextScene.shotNumber != null) {
+            "Next Shot"
+        } else {
+            "Next Scene"
+        }
+    }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -137,6 +155,12 @@ fun SceneTakesScreen(
                 },
                 actions = {
                     if (scene != null) {
+                        IconButton(onClick = { onOpenSceneScript(scene.id) }) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = "Read full scene script shot by shot",
+                            )
+                        }
                         IconButton(onClick = { showEditDialog = true }) {
                             Icon(Icons.Default.Edit, contentDescription = "Edit scene script")
                         }
@@ -170,7 +194,10 @@ fun SceneTakesScreen(
             item {
                 SceneSummaryHeader(
                     scene = scene,
+                    nextActionLabel = nextActionLabel,
+                    nextSceneTitle = nextScene?.title,
                     onFilm = { onFilmScene(scene.id) },
+                    onNextScene = nextScene?.let { next -> { onFilmNextScene(next.id) } },
                     onExportAll = { viewModel.exportAllTakesToPhotos(scene) },
                     onShareAll = {
                         viewModel.takeStorageManager.createMultiShareIntent(scene.takes)?.let { intent ->
@@ -219,6 +246,7 @@ fun SceneTakesScreen(
                     TakeCard(
                         take = take,
                         onPlay = { previewTake = take },
+                        onToggleFavorite = { viewModel.toggleFavoriteTake(scene.id, take.id) },
                         onExport = { viewModel.exportTakeToPhotos(scene.id, take) },
                         onShare = {
                             viewModel.takeStorageManager.createShareIntent(take)?.let { intent ->
@@ -235,7 +263,14 @@ fun SceneTakesScreen(
     previewTake?.let { take ->
         TakePlayerDialog(
             take = take,
+            nextActionLabel = nextActionLabel,
             onDismiss = { previewTake = null },
+            onNextScene = nextScene?.let { next ->
+                {
+                    previewTake = null
+                    onFilmNextScene(next.id)
+                }
+            },
             onExport = {
                 if (scene != null) {
                     viewModel.exportTakeToPhotos(scene.id, take)
@@ -292,7 +327,10 @@ fun SceneTakesScreen(
 @Composable
 private fun SceneSummaryHeader(
     scene: Scene,
+    nextActionLabel: String?,
+    nextSceneTitle: String?,
     onFilm: () -> Unit,
+    onNextScene: (() -> Unit)?,
     onExportAll: () -> Unit,
     onShareAll: () -> Unit,
 ) {
@@ -312,13 +350,13 @@ private fun SceneSummaryHeader(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     scene.startDirections.forEach {
-                        DirectionBadge("START: $it", DirectionStartAmber)
+                        DirectionBadge("START: $it", DirectionStartAmber, maxLines = 4)
                     }
                     scene.cueMarkers.forEach {
-                        DirectionBadge("CUE: ${it.text}", DirectionCueViolet)
+                        DirectionBadge("CUE: ${it.text}", DirectionCueViolet, maxLines = 4)
                     }
                     scene.endDirections.forEach {
-                        DirectionBadge("END: $it", DirectionEndCyan)
+                        DirectionBadge("END: $it", DirectionEndCyan, maxLines = 4)
                     }
                 }
             }
@@ -326,24 +364,63 @@ private fun SceneSummaryHeader(
             Text(
                 text = scene.spokenScript.ifBlank { "(No spoken text)" },
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 4,
-                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface,
             )
 
-            Button(
-                onClick = onFilm,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(Icons.Default.Videocam, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (scene.takes.isEmpty()) {
-                        "Film Scene"
-                    } else {
-                        "Film Next Take (Take ${scene.takes.maxOf { it.takeNumber } + 1})"
-                    },
-                )
+            if (onNextScene != null && nextActionLabel != null && scene.takes.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onFilm,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            Icons.Default.Videocam,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Reshoot", maxLines = 1)
+                    }
+                    Button(
+                        onClick = onNextScene,
+                        modifier = Modifier.weight(1.25f),
+                    ) {
+                        Text(nextActionLabel, maxLines = 1)
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                nextSceneTitle?.let { nextTitle ->
+                    Text(
+                        text = "Up next: $nextTitle",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onFilm,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.Videocam, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (scene.takes.isEmpty()) {
+                            "Film Scene"
+                        } else {
+                            "Film Next Take (Take ${scene.takes.maxOf { it.takeNumber } + 1})"
+                        },
+                    )
+                }
             }
 
             if (scene.takes.isNotEmpty()) {
@@ -385,6 +462,7 @@ private fun SceneSummaryHeader(
 private fun TakeCard(
     take: Take,
     onPlay: () -> Unit,
+    onToggleFavorite: () -> Unit,
     onExport: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
@@ -400,7 +478,14 @@ private fun TakeCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        border = BorderStroke(
+            width = if (take.isFavorite) 1.5.dp else 1.dp,
+            color = if (take.isFavorite) {
+                DirectionStartAmber.copy(alpha = 0.85f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            },
+        ),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -442,6 +527,32 @@ private fun TakeCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    if (take.isFavorite) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = DirectionStartAmber.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, DirectionStartAmber.copy(alpha = 0.65f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Star,
+                                    contentDescription = null,
+                                    tint = DirectionStartAmber,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "Best Take • Used in Assemble",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = DirectionStartAmber,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = take.displayName,
                         style = MaterialTheme.typography.titleSmall,
@@ -480,12 +591,21 @@ private fun TakeCard(
                     }
                 }
 
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Delete take",
-                        tint = MaterialTheme.colorScheme.error,
-                    )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IconButton(onClick = onToggleFavorite) {
+                        Icon(
+                            imageVector = if (take.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = if (take.isFavorite) "Unstar best take" else "Star as best take for assembly",
+                            tint = if (take.isFavorite) DirectionStartAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete take",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
 
@@ -526,7 +646,9 @@ private fun TakeCard(
 @Composable
 private fun TakePlayerDialog(
     take: Take,
+    nextActionLabel: String? = null,
     onDismiss: () -> Unit,
+    onNextScene: (() -> Unit)? = null,
     onExport: () -> Unit,
     onShare: () -> Unit,
 ) {
@@ -589,33 +711,50 @@ private fun TakePlayerDialog(
                                 useController = true
                             }
                         },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .aspectRatio(9f / 16f, matchHeightConstraintsFirst = true),
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
 
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    FilledTonalButton(
-                        onClick = onExport,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("To Photos")
+                    if (onNextScene != null && nextActionLabel != null) {
+                        Button(
+                            onClick = onNextScene,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(nextActionLabel, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
-                    Button(
-                        onClick = onShare,
-                        modifier = Modifier.weight(1f),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Share")
+                        FilledTonalButton(
+                            onClick = onExport,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("To Photos")
+                        }
+                        FilledTonalButton(
+                            onClick = onShare,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share")
+                        }
                     }
                 }
             }

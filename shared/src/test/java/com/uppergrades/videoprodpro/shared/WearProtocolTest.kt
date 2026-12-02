@@ -74,7 +74,31 @@ class WearProtocolTest {
             WearProtocolCodec.commandFromMessage(WearPaths.CMD_REQUEST_SYNC, null),
         ).isEqualTo(WearCommand.RequestSync)
         assertThat(
+            WearProtocolCodec.commandFromMessage(WearPaths.CMD_START_PREVIEW, null),
+        ).isEqualTo(WearCommand.StartPreview)
+        assertThat(
+            WearProtocolCodec.commandFromMessage(WearPaths.CMD_STOP_PREVIEW, null),
+        ).isEqualTo(WearCommand.StopPreview)
+        assertThat(
+            WearProtocolCodec.commandFromMessage(WearPaths.CMD_FLIP_CAMERA, null),
+        ).isEqualTo(WearCommand.FlipCamera)
+        assertThat(
             WearProtocolCodec.commandFromMessage("/unknown", null),
         ).isNull()
+    }
+
+    @Test
+    fun previewStreamFraming_roundTripsMultipleFrames() {
+        val frame1 = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02, 0x03)
+        val frame2 = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x0A, 0x0B)
+        val out = java.io.ByteArrayOutputStream()
+
+        PreviewStreamFraming.writeFrame(out, frame1)
+        PreviewStreamFraming.writeFrame(out, frame2)
+
+        val input = java.io.ByteArrayInputStream(out.toByteArray())
+        assertThat(PreviewStreamFraming.readFrame(input)).isEqualTo(frame1)
+        assertThat(PreviewStreamFraming.readFrame(input)).isEqualTo(frame2)
+        assertThat(PreviewStreamFraming.readFrame(input)).isNull()
     }
 }

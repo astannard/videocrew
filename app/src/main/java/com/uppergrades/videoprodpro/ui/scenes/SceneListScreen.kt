@@ -1,12 +1,14 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,48 +16,83 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,16 +100,44 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import com.uppergrades.videoprodpro.camera.AssembledVideoResult
+import com.uppergrades.videoprodpro.data.IntroClip
+import com.uppergrades.videoprodpro.data.MusicTrack
+import com.uppergrades.videoprodpro.data.OutroClip
 import com.uppergrades.videoprodpro.data.Scene
+import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.domain.SceneListEntry
+import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
+import com.uppergrades.videoprodpro.domain.ShotColorCorrection
+import com.uppergrades.videoprodpro.domain.SkinToneColorLut
+import com.uppergrades.videoprodpro.domain.VideoColorGrade
+import com.uppergrades.videoprodpro.ui.takes.formatDuration
 import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
+import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,15 +145,26 @@ fun SceneListScreen(
     viewModel: ScenesViewModel,
     onFilmScene: (String) -> Unit,
     onOpenSceneTakes: (String) -> Unit,
+    onOpenMultiShotScene: (String) -> Unit = {},
+    onOpenSceneScript: (String) -> Unit = {},
+    onOpenAllScripts: () -> Unit = {},
+    onOpenSettings: () -> Unit,
 ) {
     val scenes by viewModel.scenes.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
+    val topLevelEntries = remember(scenes) {
+        ScriptReaderFormatter.buildTopLevelEntries(scenes)
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
     var editingScene by remember { mutableStateOf<Scene?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showMarkupHelp by remember { mutableStateOf(false) }
     var scenePendingDelete by remember { mutableStateOf<Scene?>(null) }
+    var groupPendingDelete by remember { mutableStateOf<SceneListEntry.MultiShotScene?>(null) }
     var showClearAllDialog by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
 
     val zipPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -121,11 +197,17 @@ fun SceneListScreen(
                         Text(
                             text = "VideoProdPro",
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${scenes.size} ${if (scenes.size == 1) "scene" else "scenes"}",
+                            text = "${topLevelEntries.size} ${if (topLevelEntries.size == 1) "scene" else "scenes"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 },
@@ -133,46 +215,118 @@ fun SceneListScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
                 actions = {
-                    IconButton(
-                        onClick = {
-                            zipPicker.launch(
-                                arrayOf(
-                                    "application/zip",
-                                    "application/x-zip-compressed",
-                                    "application/octet-stream",
-                                    "*/*",
-                                ),
-                            )
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.FolderZip,
-                            contentDescription = "Import ZIP of scripts",
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            singleTextPicker.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
-                        },
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Description,
-                            contentDescription = "Import single text or markdown file",
-                        )
-                    }
-                    IconButton(onClick = { showMarkupHelp = true }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                            contentDescription = "Script markup guide",
-                        )
-                    }
                     if (scenes.isNotEmpty()) {
-                        IconButton(onClick = { showClearAllDialog = true }) {
+                        IconButton(onClick = onOpenAllScripts) {
                             Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Clear all scenes",
-                                tint = MaterialTheme.colorScheme.error,
+                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                contentDescription = "Read full script shot by shot",
                             )
+                        }
+                    }
+                    IconButton(onClick = onOpenSettings) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "App settings",
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More actions",
+                            )
+                        }
+                        val filmedCountTotal = scenes.count { it.takes.isNotEmpty() }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Import Script (.md / .txt)") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Description, contentDescription = null)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    singleTextPicker.launch(
+                                        arrayOf("text/*", "application/octet-stream", "*/*"),
+                                    )
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import Scripts ZIP") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.FolderZip, contentDescription = null)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    zipPicker.launch(
+                                        arrayOf(
+                                            "application/zip",
+                                            "application/x-zip-compressed",
+                                            "application/octet-stream",
+                                            "*/*",
+                                        ),
+                                    )
+                                },
+                            )
+                            if (filmedCountTotal > 0) {
+                                DropdownMenuItem(
+                                    text = { Text("Assemble All Filmed Shots") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.MovieCreation,
+                                            contentDescription = null,
+                                            tint = StudioTertiary,
+                                        )
+                                    },
+                                    enabled = assemblyUiState !is SceneAssemblyUiState.InProgress,
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val title = scenes.firstNotNullOfOrNull { it.parentSceneTitle }
+                                            ?: scenes.first().title
+                                        viewModel.openAssemblyOptions(
+                                            sceneGroupTitle = title,
+                                            scenesToAssemble = scenes,
+                                        )
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Markup Guide (VPML)") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.HelpOutline,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showMarkupHelp = true
+                                },
+                            )
+                            if (scenes.isNotEmpty()) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "Clear All Scenes",
+                                            color = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showClearAllDialog = true
+                                    },
+                                )
+                            }
                         }
                     }
                 },
@@ -216,18 +370,43 @@ fun SceneListScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                itemsIndexed(scenes, key = { _, scene -> scene.id }) { index, scene ->
-                    SceneCard(
-                        scene = scene,
-                        index = index,
-                        totalCount = scenes.size,
-                        onFilm = { onFilmScene(scene.id) },
-                        onOpenTakes = { onOpenSceneTakes(scene.id) },
-                        onEdit = { editingScene = scene },
-                        onDelete = { scenePendingDelete = scene },
-                        onMoveUp = { viewModel.moveScene(scene.id, moveUp = true) },
-                        onMoveDown = { viewModel.moveScene(scene.id, moveUp = false) },
-                    )
+                itemsIndexed(topLevelEntries, key = { _, entry -> entry.stableKey }) { entryIndex, entry ->
+                    when (entry) {
+                        is SceneListEntry.MultiShotScene -> {
+                            MultiShotSceneCard(
+                                entry = entry,
+                                settings = settings,
+                                isAssembling = assemblyUiState is SceneAssemblyUiState.InProgress,
+                                onOpenShots = { onOpenMultiShotScene(entry.firstShotId) },
+                                onReadScript = { onOpenSceneScript(entry.firstShotId) },
+                                onAssemble = {
+                                    viewModel.openAssemblyOptions(
+                                        sceneGroupTitle = entry.title,
+                                        scenesToAssemble = entry.shots,
+                                    )
+                                },
+                                onDelete = { groupPendingDelete = entry },
+                            )
+                        }
+                        is SceneListEntry.SingleScene -> {
+                            val scene = entry.scene
+                            SceneCard(
+                                scene = scene,
+                                settings = settings,
+                                index = entryIndex,
+                                totalCount = topLevelEntries.size,
+                                canMoveUp = entry.flatIndex > 0,
+                                canMoveDown = entry.flatIndex < scenes.lastIndex,
+                                onFilm = { onFilmScene(scene.id) },
+                                onOpenTakes = { onOpenSceneTakes(scene.id) },
+                                onReadScript = { onOpenSceneScript(scene.id) },
+                                onEdit = { editingScene = scene },
+                                onDelete = { scenePendingDelete = scene },
+                                onMoveUp = { viewModel.moveScene(scene.id, moveUp = true) },
+                                onMoveDown = { viewModel.moveScene(scene.id, moveUp = false) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -287,13 +466,41 @@ fun SceneListScreen(
         )
     }
 
+    groupPendingDelete?.let { group ->
+        AlertDialog(
+            onDismissRequest = { groupPendingDelete = null },
+            title = { Text("Delete multi-shot scene?") },
+            text = {
+                Text(
+                    "Delete \"${group.title}\" (${group.shots.size} shots, ${group.totalTakes} take(s))? " +
+                        "Videos already exported to Photos will remain in your Photos library.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteSceneGroup(group.title, group.shots.map { it.id })
+                        groupPendingDelete = null
+                    },
+                ) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { groupPendingDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (showClearAllDialog) {
         AlertDialog(
             onDismissRequest = { showClearAllDialog = false },
             title = { Text("Clear all scenes?") },
             text = {
                 Text(
-                    "Remove all ${scenes.size} scenes and any takes that haven't been exported to Photos?",
+                    "Remove all ${topLevelEntries.size} scene(s) (${scenes.size} total items) and any takes that haven't been exported to Photos?",
                 )
             },
             confirmButton = {
@@ -317,21 +524,1625 @@ fun SceneListScreen(
     if (showMarkupHelp) {
         MarkupGuideDialog(onDismiss = { showMarkupHelp = false })
     }
+
+    SceneAssemblyDialogs(
+        assemblyUiState = assemblyUiState,
+        viewModel = viewModel,
+    )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SceneCard(
+internal fun SceneAssemblyDialogs(
+    assemblyUiState: SceneAssemblyUiState,
+    viewModel: ScenesViewModel,
+) {
+    val context = LocalContext.current
+    val intros by viewModel.intros.collectAsStateWithLifecycle()
+    val outros by viewModel.outros.collectAsStateWithLifecycle()
+    val musicTracks by viewModel.musicTracks.collectAsStateWithLifecycle()
+    when (val state = assemblyUiState) {
+        is SceneAssemblyUiState.Configuring -> {
+            AssembleOptionsDialog(
+                state = state,
+                intros = intros,
+                outros = outros,
+                musicTracks = musicTracks,
+                onToggleGlobalAutoCrop = { viewModel.toggleGlobalAutoCrop() },
+                onToggleMatchColorAcrossShots = { viewModel.toggleMatchColorAcrossShots() },
+                onUpdateSkinRedness = { viewModel.updateAssemblySkinRedness(it) },
+                onUpdateWarmth = { viewModel.updateAssemblyWarmth(it) },
+                onResetColorGrade = { viewModel.resetAssemblyColorGrade() },
+                onUpdateShotTrim = { id, startMs, endMs ->
+                    viewModel.updateShotCustomTrim(id, startMs, endMs)
+                },
+                onResetShotTrim = { viewModel.resetShotTrimToAuto(it) },
+                onSelectPreviewShot = { viewModel.selectAssemblyPreviewShot(it) },
+                onSelectIntro = { viewModel.selectAssemblyIntro(it) },
+                onImportIntro = { viewModel.importIntroUri(it) },
+                onDeleteIntro = { viewModel.deleteIntro(it) },
+                onSelectOutro = { viewModel.selectAssemblyOutro(it) },
+                onImportOutro = { viewModel.importOutroUri(it) },
+                onDeleteOutro = { viewModel.deleteOutro(it) },
+                onSelectMusic = { viewModel.selectAssemblyMusic(it) },
+                onImportMusic = { viewModel.importMusicUri(it) },
+                onDeleteMusic = { viewModel.deleteMusic(it) },
+                onUpdateMusicVolume = { viewModel.updateAssemblyMusicVolume(it) },
+                onToggleMatchAudioLoudness = { viewModel.toggleMatchAudioLoudness() },
+                onToggleWindFilter = { viewModel.toggleWindFilter() },
+                onToggleBurnCaptions = { viewModel.toggleBurnCaptions() },
+                onToggleShotIncluded = { viewModel.toggleShotIncluded(it) },
+                onToggleShotPreserveSilence = { viewModel.toggleShotPreserveSilence(it) },
+                onDismiss = { viewModel.dismissAssemblyOptions() },
+                onConfirm = { viewModel.confirmAssemblyFromOptions() },
+            )
+        }
+        is SceneAssemblyUiState.InProgress -> {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Assembling Video") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = state.sceneTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        LinearProgressIndicator(
+                            progress = { state.progressFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = state.stage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { viewModel.cancelAssembly() }) {
+                        Text("Cancel")
+                    }
+                },
+            )
+        }
+        is SceneAssemblyUiState.Completed -> {
+            AssembledVideoDialog(
+                result = state.result,
+                isExportedToPhotos = state.isExportedToPhotos,
+                onDismiss = { viewModel.dismissAssembledVideo() },
+                onExportToPhotos = { viewModel.exportAssembledVideoToPhotos(state.result) },
+                onShare = {
+                    viewModel.takeStorageManager.createShareIntentForFile(
+                        file = File(state.result.filePath),
+                        displayName = state.result.displayName,
+                    )?.let { intent ->
+                        context.startActivity(intent)
+                    }
+                },
+                onShareSrt = state.result.srtFilePath?.let { srtPath ->
+                    {
+                        viewModel.takeStorageManager.createShareIntentForFile(
+                            file = File(srtPath),
+                            displayName = state.result.srtDisplayName ?: "subtitles.srt",
+                            mimeType = "application/x-subrip",
+                        )?.let { intent ->
+                            context.startActivity(intent)
+                        }
+                    }
+                },
+            )
+        }
+        SceneAssemblyUiState.Idle -> Unit
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun AssembleOptionsDialog(
+    state: SceneAssemblyUiState.Configuring,
+    intros: List<IntroClip>,
+    outros: List<OutroClip>,
+    musicTracks: List<MusicTrack>,
+    onToggleGlobalAutoCrop: () -> Unit,
+    onToggleMatchColorAcrossShots: () -> Unit,
+    onUpdateSkinRedness: (Float) -> Unit,
+    onUpdateWarmth: (Float) -> Unit,
+    onResetColorGrade: () -> Unit,
+    onUpdateShotTrim: (String, Long, Long) -> Unit,
+    onResetShotTrim: (String) -> Unit,
+    onSelectPreviewShot: (String) -> Unit,
+    onSelectIntro: (String?) -> Unit,
+    onImportIntro: (Uri) -> Unit,
+    onDeleteIntro: (String) -> Unit,
+    onSelectOutro: (String?) -> Unit,
+    onImportOutro: (Uri) -> Unit,
+    onDeleteOutro: (String) -> Unit,
+    onSelectMusic: (String?) -> Unit,
+    onImportMusic: (Uri) -> Unit,
+    onDeleteMusic: (String) -> Unit,
+    onUpdateMusicVolume: (Float) -> Unit,
+    onToggleMatchAudioLoudness: () -> Unit,
+    onToggleWindFilter: () -> Unit,
+    onToggleBurnCaptions: () -> Unit,
+    onToggleShotIncluded: (String) -> Unit,
+    onToggleShotPreserveSilence: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val context = LocalContext.current
+    val includedCount = state.shots.count { it.included }
+    val previewShot = remember(state.shots, state.previewSceneId) {
+        state.shots.firstOrNull { it.sceneId == state.previewSceneId }
+            ?: state.shots.firstOrNull { it.included }
+            ?: state.shots.firstOrNull()
+    }
+    val selectedIntro = remember(intros, state.selectedIntroId) {
+        intros.firstOrNull { it.id == state.selectedIntroId }
+    }
+    val previewIntro = remember(intros, state.previewIntroId) {
+        intros.firstOrNull { it.id == state.previewIntroId }
+    }
+    val selectedOutro = remember(outros, state.selectedOutroId) {
+        outros.firstOrNull { it.id == state.selectedOutroId }
+    }
+    val previewOutro = remember(outros, state.previewOutroId) {
+        outros.firstOrNull { it.id == state.previewOutroId }
+    }
+    val selectedMusic = remember(musicTracks, state.selectedMusicId) {
+        musicTracks.firstOrNull { it.id == state.selectedMusicId }
+    }
+    val isPreviewingBrandedClip = previewIntro != null || previewOutro != null
+    val activePreviewPath = previewIntro?.filePath ?: previewOutro?.filePath ?: previewShot?.filePath
+
+    var introPendingDelete by remember { mutableStateOf<IntroClip?>(null) }
+    var outroPendingDelete by remember { mutableStateOf<OutroClip?>(null) }
+    var musicPendingDelete by remember { mutableStateOf<MusicTrack?>(null) }
+
+    val introPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) onImportIntro(uri)
+    }
+    val outroPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) onImportOutro(uri)
+    }
+    val musicPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) onImportMusic(uri)
+    }
+
+    val colorGrade = remember(state.skinRednessReduction, state.warmth) {
+        VideoColorGrade(
+            skinRednessReduction = state.skinRednessReduction,
+            warmth = state.warmth,
+        )
+    }
+
+    val activeShotCorrection = remember(
+        state.matchColorAcrossShots,
+        state.shotColorCorrections,
+        previewShot?.sceneId,
+    ) {
+        if (state.matchColorAcrossShots && previewShot != null) {
+            state.shotColorCorrections[previewShot.sceneId] ?: ShotColorCorrection.IDENTITY
+        } else {
+            ShotColorCorrection.IDENTITY
+        }
+    }
+    val hasActiveColorTransform = !isPreviewingBrandedClip &&
+        (!colorGrade.isIdentity || !activeShotCorrection.isIdentity)
+
+    var showOriginal by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isMuted by remember { mutableStateOf(true) }
+
+    val previewPlayer = remember {
+        ExoPlayer.Builder(context).build().apply {
+            repeatMode = Player.REPEAT_MODE_ALL
+            volume = 0f
+            // Must be called before prepare() to initialize Media3's GPU VideoFrameProcessor
+            setVideoEffects(emptyList())
+        }
+    }
+
+    DisposableEffect(previewPlayer) {
+        onDispose { previewPlayer.release() }
+    }
+
+    LaunchedEffect(activePreviewPath) {
+        val path = activePreviewPath ?: return@LaunchedEffect
+        previewPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+        previewPlayer.prepare()
+        previewPlayer.playWhenReady = isPlaying
+    }
+
+    LaunchedEffect(isPlaying) {
+        previewPlayer.playWhenReady = isPlaying
+    }
+
+    LaunchedEffect(isMuted) {
+        previewPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    // Quantize slider drags to 2% steps so GPU LUT updates feel instant without texture churn
+    val quantizedRedness = (state.skinRednessReduction * 50f).roundToInt() / 50f
+    val quantizedWarmth = (state.warmth * 50f).roundToInt() / 50f
+    LaunchedEffect(quantizedRedness, quantizedWarmth, activeShotCorrection, showOriginal, isPreviewingBrandedClip) {
+        val lutEffect = if (isPreviewingBrandedClip || showOriginal) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                SkinToneColorLut.createMedia3Effect(
+                    grade = VideoColorGrade(
+                        skinRednessReduction = quantizedRedness,
+                        warmth = quantizedWarmth,
+                    ),
+                    shotCorrection = activeShotCorrection,
+                    lutSize = SkinToneColorLut.PREVIEW_LUT_SIZE,
+                )
+            }
+        }
+        previewPlayer.setVideoEffects(if (lutEffect != null) listOf(lutEffect) else emptyList())
+        // Force immediate redraw when paused on a reference frame
+        if (!previewPlayer.isPlaying && previewPlayer.playbackState == Player.STATE_READY) {
+            previewPlayer.seekTo(previewPlayer.currentPosition)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Assemble Scene Video",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = state.sceneTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                // Live GPU Preview Box
+                if (activePreviewPath != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(205.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black),
+                    ) {
+                        AndroidView(
+                            factory = { ctx ->
+                                PlayerView(ctx).apply {
+                                    this.player = previewPlayer
+                                    useController = false
+                                }
+                            },
+                            update = { view -> view.player = previewPlayer },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+
+                        // Preview clip badge
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.62f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp),
+                        ) {
+                            val badgeText = when {
+                                previewIntro != null -> "Preview: Intro · ${previewIntro.name}"
+                                previewOutro != null -> "Preview: Outro · ${previewOutro.name}"
+                                else -> {
+                                    val labelPrefix = previewShot?.shotNumber?.let { "Shot $it · " } ?: ""
+                                    "Preview: $labelPrefix${previewShot?.title.orEmpty()}"
+                                }
+                            }
+                            Text(
+                                text = badgeText,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+
+                        // Before / After compare toggle
+                        if (hasActiveColorTransform) {
+                            Surface(
+                                color = if (showOriginal) {
+                                    DirectionStartAmber.copy(alpha = 0.88f)
+                                } else {
+                                    StudioTertiary.copy(alpha = 0.88f)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .clickable { showOriginal = !showOriginal },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Compare,
+                                        contentDescription = null,
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = if (showOriginal) "Original" else "Graded",
+                                        color = Color.Black,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Play/Pause + Mute controls (freeze a frame to tune skin tone)
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.62f),
+                                shape = CircleShape,
+                            ) {
+                                IconButton(
+                                    onClick = { isPlaying = !isPlaying },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause preview" else "Play preview",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.62f),
+                                shape = CircleShape,
+                            ) {
+                                IconButton(
+                                    onClick = { isMuted = !isMuted },
+                                    modifier = Modifier.size(34.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isMuted) {
+                                            Icons.AutoMirrored.Filled.VolumeOff
+                                        } else {
+                                            Icons.AutoMirrored.Filled.VolumeUp
+                                        },
+                                        contentDescription = if (isMuted) "Unmute preview" else "Mute preview",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Live Per-Shot Start/End Trim Nudge Bar (scrubs preview live as handles drag)
+                if (!isPreviewingBrandedClip && previewShot != null && previewShot.durationMs > 300L) {
+                    val totalDurF = previewShot.durationMs.toFloat()
+                    val startMs = if (state.autoCropSilence || previewShot.hasCustomTrim) {
+                        previewShot.effectiveTrimStartMs
+                    } else {
+                        0L
+                    }
+                    val endMs = if (state.autoCropSilence || previewShot.hasCustomTrim) {
+                        previewShot.effectiveTrimEndMs
+                    } else {
+                        previewShot.durationMs
+                    }
+                    val keptMs = (endMs - startMs).coerceAtLeast(0L)
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "Trim: %.1fs – %.1fs (%.1fs kept)%s",
+                                    startMs / 1000f,
+                                    endMs / 1000f,
+                                    keptMs / 1000f,
+                                    if (state.isAnalyzingTrims) " • detecting…" else "",
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (previewShot.hasCustomTrim) {
+                                    DirectionStartAmber
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (previewShot.hasCustomTrim) {
+                                Text(
+                                    text = "Reset Auto",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clickable {
+                                        onResetShotTrim(previewShot.sceneId)
+                                    },
+                                )
+                            }
+                        }
+                        RangeSlider(
+                            value = startMs.toFloat().coerceIn(0f, totalDurF)..endMs.toFloat().coerceIn(0f, totalDurF),
+                            onValueChange = { range ->
+                                val newStart = range.start.toLong()
+                                val newEnd = range.endInclusive.toLong()
+                                // Live scrub whichever handle moved so user can frame exact word/pose
+                                val seekTarget = if (abs(newStart - startMs) >= abs(newEnd - endMs)) {
+                                    newStart
+                                } else {
+                                    newEnd
+                                }
+                                previewPlayer.seekTo(seekTarget)
+                                onUpdateShotTrim(previewShot.sceneId, newStart, newEnd)
+                            },
+                            valueRange = 0f..totalDurF,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp),
+                        )
+                    }
+                }
+
+                // Scrollable controls & shots list
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Color & Skin Tone Correction Card
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Skin Tone & Color",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                if (!colorGrade.isIdentity) {
+                                    TextButton(
+                                        onClick = {
+                                            showOriginal = false
+                                            onResetColorGrade()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Reset", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+
+                            if (state.shots.size >= 2) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Match color across shots",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = if (state.isAnalyzingShotColors) {
+                                                "Analyzing shot white balance & brightness…"
+                                            } else {
+                                                "Evens out camera white balance & exposure differences between cuts."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = state.matchColorAcrossShots,
+                                        onCheckedChange = {
+                                            showOriginal = false
+                                            onToggleMatchColorAcrossShots()
+                                        },
+                                    )
+                                }
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                )
+                            }
+
+                            // Skin Redness Reduction
+                            val rednessPct = (state.skinRednessReduction * 100f).roundToInt()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Skin redness reduction",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = if (rednessPct == 0) "Off" else "$rednessPct%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (rednessPct > 0) StudioTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+
+                            val presets = listOf(
+                                "Off" to VideoColorGrade.PRESET_OFF,
+                                "Subtle" to VideoColorGrade.PRESET_SUBTLE,
+                                "Medium" to VideoColorGrade.PRESET_MEDIUM,
+                                "Strong" to VideoColorGrade.PRESET_STRONG,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                presets.forEach { (label, presetVal) ->
+                                    val isSelected = abs(state.skinRednessReduction - presetVal) < 0.03f
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = {
+                                            showOriginal = false
+                                            onUpdateSkinRedness(presetVal)
+                                        },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+
+                            Slider(
+                                value = state.skinRednessReduction,
+                                onValueChange = {
+                                    showOriginal = false
+                                    onUpdateSkinRedness(it)
+                                },
+                                valueRange = 0f..1f,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            // Warmth / Coolness Tint
+                            val warmthPct = (state.warmth * 100f).roundToInt()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Warmth / Coolness",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = when {
+                                        warmthPct == 0 -> "Neutral"
+                                        warmthPct > 0 -> "Warmer +$warmthPct%"
+                                        else -> "Cooler $warmthPct%"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = when {
+                                        warmthPct > 0 -> DirectionStartAmber
+                                        warmthPct < 0 -> DirectionEndCyan
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+
+                            Slider(
+                                value = state.warmth,
+                                onValueChange = {
+                                    showOriginal = false
+                                    onUpdateWarmth(it)
+                                },
+                                valueRange = -1f..1f,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Cooler",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = DirectionEndCyan.copy(alpha = 0.85f),
+                                )
+                                Text(
+                                    text = "Neutral",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "Warmer",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = DirectionStartAmber.copy(alpha = 0.85f),
+                                )
+                            }
+                        }
+                    }
+
+                    // Global Auto-Crop Silence Toggle
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-crop silence",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Trims dead air before & after speech. Tap \"Keep full\" on any shot for silent scene-setting footage.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = state.autoCropSilence,
+                                onCheckedChange = { onToggleGlobalAutoCrop() },
+                            )
+                        }
+                    }
+
+                    // Audio Polish & Background Music Card
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GraphicEq,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Audio Polish & Music",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Match audio loudness",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Balances quiet & loud shots to -16 dBFS with soft limiter and 30ms click-free cuts.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.matchAudioLoudness,
+                                    onCheckedChange = { onToggleMatchAudioLoudness() },
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Outdoor wind filter (85 Hz)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Cuts low-frequency wind rumble & mic handling thumps while keeping voice crisp.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.windFilterEnabled,
+                                    onCheckedChange = { onToggleWindFilter() },
+                                )
+                            }
+
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LibraryMusic,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Background Music (auto-ducks under speech)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { musicPicker.launch(arrayOf("audio/*")) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Upload", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                FilterChip(
+                                    selected = state.selectedMusicId == null,
+                                    onClick = { onSelectMusic(null) },
+                                    label = { Text("None", style = MaterialTheme.typography.labelSmall) },
+                                )
+                                musicTracks.forEach { track ->
+                                    val isSelected = state.selectedMusicId == track.id
+                                    val durSuffix = if (track.durationMs > 0L) " · ${formatDuration(track.durationMs)}" else ""
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { onSelectMusic(track.id) },
+                                        label = {
+                                            Text(
+                                                text = "${track.name}$durSuffix",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Remove music ${track.name}",
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { musicPendingDelete = track },
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = StudioTertiary.copy(alpha = 0.22f),
+                                            selectedLabelColor = StudioTertiary,
+                                            selectedTrailingIconColor = StudioTertiary,
+                                        ),
+                                    )
+                                }
+                            }
+
+                            if (selectedMusic != null) {
+                                val volPct = (state.musicVolume * 100f).roundToInt()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Music bed level",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "$volPct%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StudioTertiary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                Slider(
+                                    value = state.musicVolume,
+                                    onValueChange = onUpdateMusicVolume,
+                                    valueRange = 0.05f..0.60f,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+
+                    // Subtitles & Burned-In Captions Card
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Subtitles,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Burn captions into video",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Renders crisp lower-third subtitles directly onto the video. A companion .srt file is always generated too.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = state.burnCaptions,
+                                onCheckedChange = { onToggleBurnCaptions() },
+                            )
+                        }
+                    }
+
+                    // Intro Clip Picker Card (defaults to None; supports multiple saved intros)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Movie,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Intro Clip",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { introPicker.launch(arrayOf("video/*")) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Upload", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                FilterChip(
+                                    selected = state.selectedIntroId == null,
+                                    onClick = { onSelectIntro(null) },
+                                    label = { Text("None", style = MaterialTheme.typography.labelSmall) },
+                                )
+                                intros.forEach { intro ->
+                                    val isSelected = state.selectedIntroId == intro.id
+                                    val durationSuffix = if (intro.durationMs > 0L) {
+                                        " · ${formatDuration(intro.durationMs)}"
+                                    } else {
+                                        ""
+                                    }
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { onSelectIntro(intro.id) },
+                                        label = {
+                                            Text(
+                                                text = "${intro.name}$durationSuffix",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Remove intro ${intro.name}",
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { introPendingDelete = intro },
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = StudioTertiary.copy(alpha = 0.22f),
+                                            selectedLabelColor = StudioTertiary,
+                                            selectedTrailingIconColor = StudioTertiary,
+                                        ),
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = if (intros.isEmpty()) {
+                                    "Upload one or more intro clips to optionally prepend full-length at the start."
+                                } else {
+                                    "Defaults to None. Prepended full-length at the start without cropping or color grading."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    // Outro Clip Picker Card (defaults to None; supports multiple saved outros)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Movie,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Outro Clip",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { outroPicker.launch(arrayOf("video/*")) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Upload", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                FilterChip(
+                                    selected = state.selectedOutroId == null,
+                                    onClick = { onSelectOutro(null) },
+                                    label = {
+                                        Text(
+                                            text = "None",
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    },
+                                )
+                                outros.forEach { outro ->
+                                    val isSelected = state.selectedOutroId == outro.id
+                                    val durationSuffix = if (outro.durationMs > 0L) {
+                                        " · ${formatDuration(outro.durationMs)}"
+                                    } else {
+                                        ""
+                                    }
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { onSelectOutro(outro.id) },
+                                        label = {
+                                            Text(
+                                                text = "${outro.name}$durationSuffix",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Remove outro ${outro.name}",
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { outroPendingDelete = outro },
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = StudioTertiary.copy(alpha = 0.22f),
+                                            selectedLabelColor = StudioTertiary,
+                                            selectedTrailingIconColor = StudioTertiary,
+                                        ),
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = if (outros.isEmpty()) {
+                                    "Upload one or more outro clips to optionally append full-length at the end with original brand colors."
+                                } else {
+                                    "Defaults to None. Appended full-length at the end without cropping or color grading."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    // Shot Selection & Per-Shot Silence Control
+                    Text(
+                        text = "Shots (${includedCount}/${state.shots.size} included) • Tap a shot to preview & trim",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.shots.forEachIndexed { idx, shot ->
+                            val keepFull = !state.autoCropSilence || shot.preserveSilence
+                            val isPreviewed = !isPreviewingBrandedClip && previewShot?.sceneId == shot.sceneId
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (shot.included) {
+                                    MaterialTheme.colorScheme.surface
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                },
+                                border = BorderStroke(
+                                    width = if (isPreviewed) 1.5.dp else 1.dp,
+                                    color = if (isPreviewed) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectPreviewShot(shot.sceneId) },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Checkbox(
+                                        checked = shot.included,
+                                        onCheckedChange = { onToggleShotIncluded(shot.sceneId) },
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        val prefix = shot.shotNumber?.let { "Shot $it · " } ?: "${idx + 1}. "
+                                        Text(
+                                            text = "$prefix${shot.title}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = if (shot.included) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                        val metaParts = buildList {
+                                            add(if (shot.isFavoriteTake) "★ Take ${shot.takeNumber}" else "Take ${shot.takeNumber}")
+                                            if (shot.durationMs > 0L) add(formatDuration(shot.durationMs))
+                                            if (shot.hasCustomTrim) add("Custom trim")
+                                            if (shot.wordCount == 0) add("No script (silent)")
+                                            else if (shot.startHoldSeconds > 0f) {
+                                                add(String.format(Locale.US, "+%.1fs lead-in", shot.startHoldSeconds))
+                                            }
+                                        }
+                                        if (metaParts.isNotEmpty()) {
+                                            Text(
+                                                text = metaParts.joinToString(" • "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (shot.isFavoriteTake) {
+                                                    DirectionStartAmber
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    FilterChip(
+                                        selected = keepFull,
+                                        enabled = shot.included && state.autoCropSilence,
+                                        onClick = { onToggleShotPreserveSilence(shot.sceneId) },
+                                        label = {
+                                            Text(
+                                                text = if (keepFull) "Keep full" else "Auto-crop",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = if (keepFull) {
+                                                    Icons.AutoMirrored.Filled.VolumeOff
+                                                } else {
+                                                    Icons.Default.ContentCut
+                                                },
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = DirectionEndCyan.copy(alpha = 0.22f),
+                                            selectedLabelColor = DirectionEndCyan,
+                                            selectedLeadingIconColor = DirectionEndCyan,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom sticky action bar
+                HorizontalDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = onConfirm,
+                        enabled = includedCount > 0,
+                        modifier = Modifier.weight(1.4f),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MovieCreation,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        val extras = buildList {
+                            if (selectedIntro != null) add("Intro")
+                            if (selectedOutro != null) add("Outro")
+                        }
+                        val label = if (extras.isNotEmpty()) {
+                            "Assemble ($includedCount + ${extras.joinToString("+")})"
+                        } else {
+                            "Assemble ($includedCount)"
+                        }
+                        Text(
+                            text = label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    introPendingDelete?.let { intro ->
+        AlertDialog(
+            onDismissRequest = { introPendingDelete = null },
+            title = { Text("Remove intro clip?") },
+            text = { Text("Remove \"${intro.name}\" from your saved intro clips?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteIntro(intro.id)
+                        introPendingDelete = null
+                    },
+                ) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { introPendingDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    outroPendingDelete?.let { outro ->
+        AlertDialog(
+            onDismissRequest = { outroPendingDelete = null },
+            title = { Text("Remove outro clip?") },
+            text = {
+                Text("Remove \"${outro.name}\" from your saved outro clips?")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteOutro(outro.id)
+                        outroPendingDelete = null
+                    },
+                ) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { outroPendingDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    musicPendingDelete?.let { track ->
+        AlertDialog(
+            onDismissRequest = { musicPendingDelete = null },
+            title = { Text("Remove music track?") },
+            text = { Text("Remove \"${track.name}\" from your saved music library?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteMusic(track.id)
+                        musicPendingDelete = null
+                    },
+                ) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { musicPendingDelete = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun MultiShotSceneCard(
+    entry: SceneListEntry.MultiShotScene,
+    settings: TeleprompterSettings,
+    isAssembling: Boolean,
+    onOpenShots: () -> Unit,
+    onReadScript: () -> Unit,
+    onAssemble: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val totalEstimatedSec = remember(entry.shots, settings.targetWordsPerMinute) {
+        entry.shots.sumOf { shot ->
+            settings.estimatedDurationSeconds(shot.wordCount, shot.targetWpmOverride).toDouble()
+        }.roundToInt().coerceAtLeast(1)
+    }
+    val filmedCount = entry.filmedCount
+    val totalShots = entry.shots.size
+    val allFilmed = filmedCount == totalShots && totalShots > 0
+    val progress = if (totalShots > 0) filmedCount.toFloat() / totalShots.toFloat() else 0f
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onOpenShots() },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = 1.5.dp,
+            color = if (allFilmed) {
+                StudioTertiary.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            },
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (allFilmed) {
+                        StudioTertiary.copy(alpha = 0.2f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
+                ) {
+                    Text(
+                        text = "$totalShots SHOTS",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (allFilmed) {
+                            StudioTertiary
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entry.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    entry.topic?.let { topic ->
+                        Text(
+                            text = topic,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Delete multi-shot scene",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val mins = totalEstimatedSec / 60
+                val secs = totalEstimatedSec % 60
+                val durationLabel = if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
+                Text(
+                    text = "$filmedCount / $totalShots shots filmed • ~$durationLabel • ${entry.totalWords} words",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (allFilmed) StudioTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium,
+                )
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = if (allFilmed) StudioTertiary else MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = onReadScript,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Script", maxLines = 1)
+                }
+                Button(
+                    onClick = onOpenShots,
+                    modifier = Modifier.weight(1.15f),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ViewList,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open Shots", maxLines = 1)
+                }
+                if (filmedCount > 0) {
+                    FilledTonalButton(
+                        onClick = onAssemble,
+                        enabled = !isAssembling,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MovieCreation,
+                            contentDescription = "Assemble scene video",
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SceneCard(
     scene: Scene,
+    settings: TeleprompterSettings,
     index: Int,
     totalCount: Int,
+    canMoveUp: Boolean = index > 0,
+    canMoveDown: Boolean = index < totalCount - 1,
     onFilm: () -> Unit,
     onOpenTakes: () -> Unit,
+    onReadScript: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
 ) {
+    val estimatedSec = remember(scene.wordCount, scene.targetWpmOverride, settings.targetWordsPerMinute) {
+        settings.estimatedDurationSeconds(scene.wordCount, scene.targetWpmOverride)
+    }
+    var scriptExpanded by remember(scene.id) { mutableStateOf(false) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -345,26 +2156,48 @@ private fun SceneCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = if (scene.shotNumber != null) {
+                        StudioTertiary.copy(alpha = 0.2f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
                 ) {
                     Text(
-                        text = "#${index + 1}",
+                        text = if (scene.shotNumber != null && scene.totalShotsInScene != null) {
+                            "SHOT ${scene.shotNumber}/${scene.totalShotsInScene}"
+                        } else {
+                            "#${index + 1}"
+                        },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = if (scene.shotNumber != null) {
+                            StudioTertiary
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = scene.title,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (index > 0) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = scene.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    scene.topic?.let { topic ->
+                        Text(
+                            text = topic,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (canMoveUp) {
                     IconButton(onClick = onMoveUp, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Default.ArrowUpward,
@@ -373,7 +2206,7 @@ private fun SceneCard(
                         )
                     }
                 }
-                if (index < totalCount - 1) {
+                if (canMoveDown) {
                     IconButton(onClick = onMoveDown, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Default.ArrowDownward,
@@ -381,6 +2214,13 @@ private fun SceneCard(
                             modifier = Modifier.size(18.dp),
                         )
                     }
+                }
+                IconButton(onClick = onReadScript, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.MenuBook,
+                        contentDescription = "Read script",
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
                 IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
                     Icon(
@@ -399,6 +2239,54 @@ private fun SceneCard(
                 }
             }
 
+            if (scene.wordCount > 0 || scene.targetFileName != null || scene.hasAutomatedZoom) {
+                Spacer(Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (scene.wordCount > 0) {
+                        val secRounded = estimatedSec.roundToInt().coerceAtLeast(1)
+                        DirectionBadge(
+                            label = "~${secRounded}s • ${scene.wordCount} words",
+                            accentColor = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    if (scene.hasAutomatedZoom) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = StudioTertiary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ZoomIn,
+                                    contentDescription = null,
+                                    tint = StudioTertiary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "Auto-Zoom",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioTertiary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    scene.targetFileName?.let { fileName ->
+                        DirectionBadge(
+                            label = fileName,
+                            accentColor = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                }
+            }
+
             if (scene.startDirections.isNotEmpty() || scene.endDirections.isNotEmpty() || scene.cueMarkers.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 FlowRow(
@@ -406,25 +2294,58 @@ private fun SceneCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     scene.startDirections.forEach { dir ->
-                        DirectionBadge(label = "START: $dir", accentColor = DirectionStartAmber)
+                        DirectionBadge(
+                            label = "START: $dir",
+                            accentColor = DirectionStartAmber,
+                            maxLines = if (scriptExpanded) 4 else 1,
+                        )
                     }
                     scene.cueMarkers.forEach { cue ->
-                        DirectionBadge(label = "CUE: ${cue.text}", accentColor = DirectionCueViolet)
+                        DirectionBadge(
+                            label = "CUE: ${cue.text}",
+                            accentColor = DirectionCueViolet,
+                            maxLines = if (scriptExpanded) 4 else 1,
+                        )
                     }
                     scene.endDirections.forEach { dir ->
-                        DirectionBadge(label = "END: $dir", accentColor = DirectionEndCyan)
+                        DirectionBadge(
+                            label = "END: $dir",
+                            accentColor = DirectionEndCyan,
+                            maxLines = if (scriptExpanded) 4 else 1,
+                        )
                     }
                 }
             }
 
             Spacer(Modifier.height(10.dp))
-            Text(
-                text = scene.spokenScript.ifBlank { "(No spoken script text)" },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
+            var isScriptOverflowing by remember(scene.id, scene.spokenScript) { mutableStateOf(false) }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { scriptExpanded = !scriptExpanded },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = scene.spokenScript.ifBlank { "(No spoken script text)" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (scriptExpanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result ->
+                        if (!scriptExpanded) {
+                            isScriptOverflowing = result.hasVisualOverflow
+                        }
+                    },
+                )
+                if (isScriptOverflowing || scriptExpanded) {
+                    Text(
+                        text = if (scriptExpanded) "Show less" else "Tap to read full shot",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
 
             Spacer(Modifier.height(14.dp))
             Row(
@@ -468,7 +2389,11 @@ private fun SceneCard(
 }
 
 @Composable
-fun DirectionBadge(label: String, accentColor: Color) {
+fun DirectionBadge(
+    label: String,
+    accentColor: Color,
+    maxLines: Int = 1,
+) {
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = accentColor.copy(alpha = 0.16f),
@@ -479,7 +2404,7 @@ fun DirectionBadge(label: String, accentColor: Color) {
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelSmall,
             color = accentColor,
-            maxLines = 1,
+            maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -546,7 +2471,6 @@ private fun EmptyScenesState(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SceneEditorDialog(
     initialTitle: String,
@@ -581,21 +2505,27 @@ fun SceneEditorDialog(
                 ) {
                     AssistChip(
                         onClick = {
-                            script = "[START: Look left, then face camera]\n$script"
+                            script = "<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script"
                         },
-                        label = { Text("+ [START]") },
+                        label = { Text("+ <dir>") },
                     )
                     AssistChip(
                         onClick = {
-                            script = "$script\n[CUE: Pause and smile]\n"
+                            script = "$script\n<punch-in to=\"1.5x\" />\n"
                         },
-                        label = { Text("+ [CUE]") },
+                        label = { Text("+ <punch-in />") },
                     )
                     AssistChip(
                         onClick = {
-                            script = "$script\n[END: Look right and hold]"
+                            script = "$script\n<look-off dir=\"left\" />\n"
                         },
-                        label = { Text("+ [END]") },
+                        label = { Text("+ <look-off />") },
+                    )
+                    AssistChip(
+                        onClick = {
+                            script = "$script\n<hold sec=\"0.5\" end=\"true\" />"
+                        },
+                        label = { Text("+ <hold />") },
                     )
                 }
                 OutlinedTextField(
@@ -633,14 +2563,14 @@ fun SceneEditorDialog(
 fun MarkupGuideDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Script & Direction Markup") },
+        title = { Text("Video Markup Guide (VPML v1.1)") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Stage directions are stripped from the scrolling teleprompter text and shown in a banner at the top of the screen near the selfie camera lens.",
+                    text = "A single VPML file can hold one scene subdivided into sequential <shot> blocks. Each shot has its own camera/zoom preset, START/END banners, inline cues, and sequential output filename.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Surface(
@@ -649,16 +2579,22 @@ fun MarkupGuideDialog(onDismiss: () -> Unit) {
                 ) {
                     Text(
                         text = """
-                            # Intro Hook
-                            [START: Look left, then turn to camera]
+                            ---
+                            title: Parent Intro
+                            output: parent-intro.mp4
+                            camera: front
+                            ---
+                            <shot id="1" title="Hook" zoom="1.0x">
+                              <dir when="start" tone="warm">Direct to camera</dir>
+                              If your child is revising CS...
+                              <look-off role="exit" dir="left" />
+                            </shot>
 
-                            Welcome back everyone! Today we are testing...
-
-                            [CUE: Point down toward product]
-
-                            Here is why this setup saves hours...
-
-                            [END: Look right and hold smile]
+                            <shot id="2" title="Reassurance" zoom="1.5x">
+                              <look-off role="entry" dir="left" />
+                              You don't need to know Python...
+                              <hold sec="0.5" end="true" />
+                            </shot>
                         """.trimIndent(),
                         modifier = Modifier.padding(12.dp),
                         fontFamily = FontFamily.Monospace,
@@ -666,10 +2602,13 @@ fun MarkupGuideDialog(onDismiss: () -> Unit) {
                     )
                 }
                 Text(
-                    text = "Also supported:\n" +
-                        "• HTML comments: <!-- START: ... -->, <!-- END: ... -->\n" +
-                        "• YAML frontmatter: start: ..., end: ..., title: ...\n" +
-                        "• ZIP files: Include numbered .md or .txt files (e.g. 01_intro.md, 02_demo.txt) for automatic ordering.",
+                    text = "Supported tags & formats:\n" +
+                        "• Multi-Shot: <shot id=\"1\" title=\"Hook\" zoom=\"1.0x\" camera=\"front\">...</shot>\n" +
+                        "• Silent / Establishing Shots: add silence=\"keep\" on <shot> (or silence: keep in frontmatter), or <hold when=\"start\" sec=\"2.0\" /> to keep an opening beat.\n" +
+                        "• Auto-Zoom: <punch-in to=\"1.5x\" />, <pull-back to=\"1.0x\" />, <zoom to=\"1.4x\" over=\"1.5s\" />\n" +
+                        "• Transitions: <look-off dir=\"left\" />, <angle-30 />, <nod-cut />, <step-in />, <hand-wipe />, <whip-pan /> & more\n" +
+                        "• Directions & Holds: <dir when=\"start|cue|end\" tone=\"...\">...</dir>, <hold sec=\"0.5\" end=\"true\" />\n" +
+                        "• Legacy scripts: === TITLE ===, Topic:, Target Video File:, [START:], [CUE:], [END:], and [STAGE DIRECTIONS] work automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -681,4 +2620,237 @@ fun MarkupGuideDialog(onDismiss: () -> Unit) {
             }
         },
     )
+}
+
+@Composable
+private fun AssembledVideoDialog(
+    result: AssembledVideoResult,
+    isExportedToPhotos: Boolean,
+    onDismiss: () -> Unit,
+    onExportToPhotos: () -> Unit,
+    onShare: () -> Unit,
+    onShareSrt: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val player = remember(result.filePath) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(result.filePath))))
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    DisposableEffect(player) {
+        onDispose { player.release() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color.Black,
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = result.sceneTitle,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val subtitleParts = buildList {
+                            add("${result.clipCount} ${if (result.clipCount == 1) "clip" else "clips"}")
+                            add(formatDuration(result.totalDurationMs))
+                            if (result.trimmedSilenceMs > 0L) {
+                                add("${String.format(Locale.US, "%.1fs", result.trimmedSilenceMs / 1000f)} cropped")
+                            }
+                            if (result.matchedColorAcrossShots) add("Color matched")
+                            result.colorGrade.summaryLabel()?.let { add(it) }
+                            if (result.matchedAudioLoudness) add("Audio balanced")
+                            if (result.windFilterApplied) add("Wind 85 Hz")
+                            if (result.burnedCaptions) add("Burned captions")
+                            result.introName?.let { add("Intro: $it") }
+                            result.outroName?.let { add("Outro: $it") }
+                            result.musicName?.let { add("Music: $it") }
+                        }
+                        Text(
+                            text = subtitleParts.joinToString(" • "),
+                            color = Color(0xFFBDBDBD),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close preview",
+                            tint = Color.White,
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                this.player = player
+                                useController = true
+                            }
+                        },
+                        update = { view -> view.player = player },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                Surface(
+                    color = Color(0xFF14171D),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    var showCropDetails by remember { mutableStateOf(false) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = result.displayName,
+                                color = Color(0xFF9EA6B4),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (result.clipSummaries.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { showCropDetails = !showCropDetails },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = if (showCropDetails) "Hide crop details" else "Crop details",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                    Icon(
+                                        imageVector = if (showCropDetails) {
+                                            Icons.Default.ExpandMore
+                                        } else {
+                                            Icons.Default.ExpandLess
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (showCropDetails && result.clipSummaries.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 140.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                result.clipSummaries.forEachIndexed { idx, summary ->
+                                    val detail = if (summary.keptFullClip) {
+                                        "Full clip kept (${formatDuration(summary.keptDurationMs)})"
+                                    } else {
+                                        String.format(
+                                            Locale.US,
+                                            "%s kept • -%.1fs start / -%.1fs end",
+                                            formatDuration(summary.keptDurationMs),
+                                            summary.trimmedStartMs / 1000f,
+                                            summary.trimmedEndMs / 1000f,
+                                        )
+                                    }
+                                    Text(
+                                        text = "${idx + 1}. ${summary.title}: $detail",
+                                        color = Color(0xFFB8C0CE),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = onExportToPhotos,
+                                enabled = !isExportedToPhotos,
+                                modifier = Modifier.weight(1.25f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isExportedToPhotos) {
+                                        Icons.Default.CheckCircle
+                                    } else {
+                                        Icons.Default.PhotoLibrary
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (isExportedToPhotos) StudioTertiary else Color.Unspecified,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isExportedToPhotos) "Saved" else "Save Video",
+                                    maxLines = 1,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onShare,
+                                modifier = Modifier.weight(0.95f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Share", maxLines = 1)
+                            }
+                            if (onShareSrt != null) {
+                                OutlinedButton(
+                                    onClick = onShareSrt,
+                                    modifier = Modifier.weight(0.95f),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Subtitles,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(".SRT", maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

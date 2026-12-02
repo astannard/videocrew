@@ -3,23 +3,34 @@ package com.uppergrades.videoprodpro.wear.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.view.WindowManager
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberOverscrollEffect
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -27,6 +38,8 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.GridOff
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.PhonelinkSetup
 import androidx.compose.material.icons.filled.Refresh
@@ -34,6 +47,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WavingHand
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -48,7 +62,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
@@ -69,11 +87,14 @@ import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.CompactButtonDefaults
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListHeaderDefaults
 import androidx.wear.compose.material3.MaterialTheme
@@ -110,11 +131,15 @@ data object WatchScenesRoute : NavKey
 data class WatchPromptRoute(val sceneId: String) : NavKey
 
 @Serializable
+data class WatchPreviewRoute(val sceneId: String) : NavKey
+
+@Serializable
 data class WatchTakeCompleteRoute(val sceneId: String) : NavKey
 
 @Composable
 fun WearCompanionApp(viewModel: WearRemoteViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val previewFrameBytes by viewModel.previewFrameBytes.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
     val backStack = rememberNavBackStack(WatchScenesRoute)
 
@@ -132,6 +157,15 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
         }
     }
 
+    // Once recording starts after the countdown, return from Live Preview to the Script view
+    LaunchedEffect(uiState.teleprompterState.phase) {
+        if (uiState.teleprompterState.phase == WearRecordingPhase.RECORDING &&
+            backStack.lastOrNull() is WatchPreviewRoute
+        ) {
+            backStack.removeLastOrNull()
+        }
+    }
+
     // Automatically present the Reshoot / Next Scene completion screen when a take finishes
     LaunchedEffect(uiState.showTakeCompleted, uiState.activeSceneId) {
         val sceneId = uiState.activeSceneId ?: return@LaunchedEffect
@@ -146,13 +180,16 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
         }
     }
 
-    // Keep the watch prompt synced if the phone switches scenes externally
+    // Keep the watch prompt or preview synced if the phone switches scenes externally
     LaunchedEffect(uiState.activeSceneId) {
         val sceneId = uiState.activeSceneId ?: return@LaunchedEffect
         val top = backStack.lastOrNull()
         if (top is WatchPromptRoute && top.sceneId != sceneId) {
             backStack.removeLastOrNull()
             backStack.add(WatchPromptRoute(sceneId))
+        } else if (top is WatchPreviewRoute && top.sceneId != sceneId) {
+            backStack.removeLastOrNull()
+            backStack.add(WatchPreviewRoute(sceneId))
         }
     }
 
@@ -187,6 +224,9 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
                         scene = scene,
                         uiState = uiState,
                         onRecordToggle = { viewModel.toggleRecord() },
+                        onOpenPreview = {
+                            backStack.add(WatchPreviewRoute(scene?.id ?: key.sceneId))
+                        },
                         onNextScene = {
                             val nextId = viewModel.nextScene()
                             if (nextId != null) {
@@ -201,6 +241,19 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
                                 backStack.add(WatchPromptRoute(prevId))
                             }
                         },
+                    )
+                }
+
+                entry<WatchPreviewRoute> { key ->
+                    val scene = uiState.scenes.find { it.id == key.sceneId } ?: uiState.activeScene
+                    WatchPreviewScreen(
+                        scene = scene,
+                        uiState = uiState,
+                        previewFrameBytes = previewFrameBytes,
+                        onStartPreview = { viewModel.startPreview() },
+                        onStopPreview = { viewModel.stopPreview() },
+                        onFlipCamera = { viewModel.flipCamera() },
+                        onRecordToggle = { viewModel.toggleRecord() },
                     )
                 }
 
@@ -402,6 +455,7 @@ fun WatchPromptScreen(
     scene: WearSceneSummary?,
     uiState: WearUiState,
     onRecordToggle: () -> Unit,
+    onOpenPreview: () -> Unit,
     onNextScene: () -> Unit,
     onPrevScene: () -> Unit,
 ) {
@@ -748,6 +802,40 @@ fun WatchPromptScreen(
                 }
             }
 
+            // Shot Preview launcher right under the script for framing & starting the countdown
+            item(key = "preview_shot_button") {
+                FilledTonalButton(
+                    onClick = onOpenPreview,
+                    enabled = !isRecording && !isCountingDown,
+                    label = {
+                        Text(
+                            text = "Preview Shot",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    secondaryLabel = {
+                        Text(
+                            text = "Frame & record",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = "Open live camera preview",
+                            modifier = Modifier.size(ButtonDefaults.IconSize),
+                        )
+                    },
+                    transformation = SurfaceTransformation(transformationSpec),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, transformationSpec)
+                        .minimumVerticalContentPadding(ButtonDefaults.minimumVerticalListContentPadding),
+                )
+            }
+
             if (!isRecording && !isCountingDown && (uiState.hasPrevScene || uiState.hasNextScene)) {
                 item(key = "scene_nav") {
                     Row(
@@ -1027,6 +1115,327 @@ fun WatchTakeCompleteScreen(
 }
 
 @Composable
+fun WatchPreviewScreen(
+    scene: WearSceneSummary?,
+    uiState: WearUiState,
+    previewFrameBytes: ByteArray?,
+    onStartPreview: () -> Unit,
+    onStopPreview: () -> Unit,
+    onFlipCamera: () -> Unit,
+    onRecordToggle: () -> Unit,
+    previewBitmapOverride: ImageBitmap? = null,
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val coroutineScope = rememberCoroutineScope()
+
+    val remoteState = uiState.teleprompterState
+    val isCountingDown = remoteState.phase == WearRecordingPhase.COUNTDOWN
+    val isRecording = remoteState.phase == WearRecordingPhase.RECORDING
+    val isFrontCamera = remoteState.isFrontCamera
+
+    var fillScreen by remember { mutableStateOf(false) }
+    var showGrid by remember { mutableStateOf(true) }
+
+    // Keep watch screen awake while framing the shot
+    DisposableEffect(activity) {
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // Start live camera preview stream on entry / resume, stop immediately on leave / screen-off
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        if (!isRecording) {
+            onStartPreview()
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        onStopPreview()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            onStopPreview()
+        }
+    }
+
+    val decodedBitmap = remember(previewFrameBytes) {
+        previewFrameBytes?.let { bytes ->
+            runCatching {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    val displayBitmap = previewBitmapOverride ?: decodedBitmap
+
+    // One-handed double-pinch gesture support for hands-free Record / Cancel from the preview
+    val interactionSource = remember { MutableInteractionSource() }
+    val gestureConfig = rememberOneHandedGestureConfiguration(
+        action = OneHandedGestureAction.Primary,
+        gestureId = "watch_preview_record",
+    )
+    val indicatorState = remember { OneHandedGestureClickIndicatorState() }
+    var hasShownGestureHint by remember { mutableStateOf(false) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        hasShownGestureHint = false
+    }
+
+    val edgeColors = when {
+        isCountingDown -> ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            secondaryContentColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+            iconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        else -> ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError,
+            secondaryContentColor = MaterialTheme.colorScheme.onError.copy(alpha = 0.85f),
+            iconColor = MaterialTheme.colorScheme.onError,
+        )
+    }
+
+    val gestureActionLabel = when {
+        isRecording -> "stop recording"
+        isCountingDown -> "cancel countdown"
+        else -> "start countdown and record"
+    }
+
+    val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f)
+    val eyelineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    val overlayPillBg = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f)
+    val overlayButtonColors = IconButtonDefaults.filledTonalIconButtonColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.78f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    )
+
+    ScreenScaffold {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            if (displayBitmap != null) {
+                Image(
+                    bitmap = displayBitmap,
+                    contentDescription = "Live phone camera preview",
+                    contentScale = if (fillScreen) ContentScale.Crop else ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { fillScreen = !fillScreen },
+                )
+
+                if (showGrid) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        val thirdW = w / 3f
+                        val thirdH = h / 3f
+                        val stroke = 1.dp.toPx()
+
+                        // Rule of thirds lines
+                        drawLine(gridColor, Offset(thirdW, 0f), Offset(thirdW, h), stroke)
+                        drawLine(gridColor, Offset(thirdW * 2f, 0f), Offset(thirdW * 2f, h), stroke)
+                        drawLine(gridColor, Offset(0f, thirdH), Offset(w, thirdH), stroke)
+                        drawLine(gridColor, Offset(0f, thirdH * 2f), Offset(w, thirdH * 2f), stroke)
+
+                        // Center eye-line tick on upper third
+                        val tickHalf = 10.dp.toPx()
+                        drawLine(
+                            color = eyelineColor,
+                            start = Offset(w / 2f - tickHalf, thirdH),
+                            end = Offset(w / 2f + tickHalf, thirdH),
+                            strokeWidth = 2.dp.toPx(),
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 24.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    Text(
+                        text = uiState.connectionWarning ?: "Connecting preview…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // Top compact camera & framing cue pill (clear of TimeText)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp, start = 28.dp, end = 28.dp)
+                    .background(overlayPillBg, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                val startDirection = scene?.startDirections?.firstOrNull()
+                if (!startDirection.isNullOrBlank()) {
+                    WearDirectionCueIcons(
+                        message = startDirection,
+                        tint = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                Text(
+                    text = buildString {
+                        append(if (isFrontCamera) "Front" else "Rear")
+                        append(" • ")
+                        append(if (fillScreen) "Fill" else "Fit")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                )
+            }
+
+            // Left equator button: toggle Rule-of-Thirds grid
+            FilledTonalIconButton(
+                onClick = { showGrid = !showGrid },
+                colors = overlayButtonColors,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+                    .size(36.dp),
+            ) {
+                Icon(
+                    imageVector = if (showGrid) Icons.Default.GridOn else Icons.Default.GridOff,
+                    contentDescription = if (showGrid) "Hide framing grid" else "Show framing grid",
+                    modifier = Modifier.size(CompactButtonDefaults.SmallIconSize),
+                )
+            }
+
+            // Right equator button: Flip Front / Rear camera
+            FilledTonalIconButton(
+                onClick = onFlipCamera,
+                enabled = !isRecording && !isCountingDown,
+                colors = overlayButtonColors,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 6.dp)
+                    .size(36.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Cameraswitch,
+                    contentDescription = if (isFrontCamera) "Switch to rear camera" else "Switch to front camera",
+                    modifier = Modifier.size(CompactButtonDefaults.SmallIconSize),
+                )
+            }
+
+            // Center live countdown overlay when Record is tapped from Preview
+            if (isCountingDown) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(84.dp)
+                        .background(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                            shape = CircleShape,
+                        ),
+                ) {
+                    Text(
+                        text = if (remoteState.countdownRemaining > 0) {
+                            remoteState.countdownRemaining.toString()
+                        } else {
+                            "GO"
+                        },
+                        style = MaterialTheme.typography.displayMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Bottom Record / Cancel EdgeButton — clicking starts the countdown on the phone
+            CompositionLocalProvider(LocalOneHandedGestureEnabled provides true) {
+                EdgeButton(
+                    onClick = onRecordToggle,
+                    colors = edgeColors,
+                    buttonSize = EdgeButtonSize.Medium,
+                    interactionSource = interactionSource,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .oneHandedGesture(
+                            gestureConfiguration = gestureConfig,
+                            interactionSource = interactionSource,
+                            onGestureLabel = gestureActionLabel,
+                            onGestureAvailable = {
+                                if (!hasShownGestureHint) {
+                                    hasShownGestureHint = true
+                                    coroutineScope.launch { indicatorState.showIndicator() }
+                                }
+                            },
+                            onGesture = onRecordToggle,
+                        ),
+                ) {
+                    OneHandedGestureClickIndicator(
+                        gestureConfiguration = gestureConfig,
+                        state = indicatorState,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            when {
+                                isRecording -> {
+                                    Icon(
+                                        imageVector = Icons.Default.Stop,
+                                        contentDescription = "Stop recording",
+                                        modifier = Modifier.size(ButtonDefaults.IconSize),
+                                    )
+                                    Text(
+                                        text = formatWatchDuration(remoteState.recordingDurationMs),
+                                        maxLines = 1,
+                                    )
+                                }
+                                isCountingDown -> {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Cancel countdown",
+                                        modifier = Modifier.size(ButtonDefaults.IconSize),
+                                    )
+                                    Text(
+                                        text = if (remoteState.countdownRemaining > 0) {
+                                            "${remoteState.countdownRemaining}s"
+                                        } else {
+                                            "GO"
+                                        },
+                                        maxLines = 1,
+                                    )
+                                }
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.Default.FiberManualRecord,
+                                        contentDescription = "Start countdown and record",
+                                        modifier = Modifier.size(ButtonDefaults.IconSize),
+                                    )
+                                    Text(
+                                        text = "Rec",
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun WearDirectionCueIcons(
     message: String,
     tint: androidx.compose.ui.graphics.Color,
@@ -1143,11 +1552,90 @@ private fun WatchPromptScreenPreview() {
                     selectedSceneId = "s1",
                 ),
                 onRecordToggle = {},
+                onOpenPreview = {},
                 onNextScene = {},
                 onPrevScene = {},
             )
         }
     }
+}
+
+@WearPreviewDevices
+@Composable
+private fun WatchPreviewScreenPreview() {
+    val sampleBitmap = remember { createPreviewSampleBitmap() }
+    VideoProdProWearTheme {
+        AppScaffold {
+            WatchPreviewScreen(
+                scene = PreviewSampleScenes.first(),
+                uiState = WearUiState(
+                    isPhoneConnected = true,
+                    scenes = PreviewSampleScenes,
+                    selectedSceneId = "s1",
+                    teleprompterState = WearTeleprompterState(
+                        activeSceneId = "s1",
+                        phase = WearRecordingPhase.IDLE,
+                        isFrontCamera = false,
+                        isPreviewStreaming = true,
+                    ),
+                ),
+                previewFrameBytes = null,
+                onStartPreview = {},
+                onStopPreview = {},
+                onFlipCamera = {},
+                onRecordToggle = {},
+                previewBitmapOverride = sampleBitmap,
+            )
+        }
+    }
+}
+
+@WearPreviewDevices
+@Composable
+private fun WatchPreviewCountdownPreview() {
+    val sampleBitmap = remember { createPreviewSampleBitmap() }
+    VideoProdProWearTheme {
+        AppScaffold {
+            WatchPreviewScreen(
+                scene = PreviewSampleScenes.first(),
+                uiState = WearUiState(
+                    isPhoneConnected = true,
+                    scenes = PreviewSampleScenes,
+                    selectedSceneId = "s1",
+                    teleprompterState = WearTeleprompterState(
+                        activeSceneId = "s1",
+                        phase = WearRecordingPhase.COUNTDOWN,
+                        countdownRemaining = 3,
+                        isFrontCamera = false,
+                        isPreviewStreaming = true,
+                    ),
+                ),
+                previewFrameBytes = null,
+                onStartPreview = {},
+                onStopPreview = {},
+                onFlipCamera = {},
+                onRecordToggle = {},
+                previewBitmapOverride = sampleBitmap,
+            )
+        }
+    }
+}
+
+private fun createPreviewSampleBitmap(): ImageBitmap {
+    val bmp = Bitmap.createBitmap(180, 320, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    // Studio backdrop
+    paint.color = android.graphics.Color.rgb(28, 36, 52)
+    canvas.drawRect(0f, 0f, 180f, 320f, paint)
+    // Subtle key light glow
+    paint.color = android.graphics.Color.rgb(46, 62, 88)
+    canvas.drawCircle(90f, 110f, 82f, paint)
+    // Subject silhouette (head + shoulders framed on upper third)
+    paint.color = android.graphics.Color.rgb(180, 198, 224)
+    canvas.drawCircle(90f, 112f, 28f, paint)
+    canvas.drawOval(34f, 148f, 146f, 260f, paint)
+    return bmp.asImageBitmap()
 }
 
 @WearPreviewDevices

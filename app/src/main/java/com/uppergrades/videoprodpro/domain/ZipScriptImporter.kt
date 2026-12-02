@@ -1,5 +1,6 @@
 package com.uppergrades.videoprodpro.domain
 
+import com.uppergrades.videoprodpro.data.TransitionCatalog
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
@@ -10,6 +11,10 @@ data class ImportedSceneDraft(
     val rawScript: String,
     val parsedScript: ParsedScript,
     val sourceFileName: String,
+    val parentSceneTitle: String? = null,
+    val shotId: String? = null,
+    val shotNumber: Int? = null,
+    val totalShotsInScene: Int? = null,
 )
 
 object ZipScriptImporter {
@@ -19,7 +24,10 @@ object ZipScriptImporter {
     private val naturalChunkRegex = Regex("""(\d+|\D+)""")
     private val indexFileBaseNames = setOf("readme", "index", "summary", "toc", "overview", "manifest")
 
-    fun importFromZip(inputStream: InputStream): List<ImportedSceneDraft> {
+    fun importFromZip(
+        inputStream: InputStream,
+        transitionCatalog: TransitionCatalog? = null,
+    ): List<ImportedSceneDraft> {
         val entries = mutableListOf<Pair<String, String>>()
 
         ZipInputStream(inputStream).use { zip ->
@@ -43,21 +51,64 @@ object ZipScriptImporter {
 
         return selectedEntries
             .sortedWith { a, b -> naturalCompare(a.first, b.first) }
-            .map { (entryName, content) ->
-                importSingleText(fileName = entryName, rawContent = content)
+            .flatMap { (entryName, content) ->
+                importTextFile(
+                    fileName = entryName,
+                    rawContent = content,
+                    transitionCatalog = transitionCatalog,
+                )
             }
     }
 
-    fun importSingleText(fileName: String, rawContent: String): ImportedSceneDraft {
-        val parsed = ScriptMarkupParser.parse(rawContent)
-        val title = parsed.title ?: cleanTitleFromFileName(fileName)
-        return ImportedSceneDraft(
-            title = title,
-            rawScript = rawContent,
-            parsedScript = parsed,
-            sourceFileName = fileName.substringAfterLast('/'),
+    /**
+     * Imports a single text/markdown script file.
+     * - If the file contains VPML v1.1 `<shot>` sections, returns one [ImportedSceneDraft] per shot in order.
+     * - Otherwise returns a single-element list for the whole scene.
+     */
+    fun importTextFile(
+        fileName: String,
+        rawContent: String,
+        transitionCatalog: TransitionCatalog? = null,
+    ): List<ImportedSceneDraft> {
+        val cleanFallbackTitle = cleanTitleFromFileName(fileName)
+        val sourceName = fileName.substringAfterLast('/')
+        val multiShots = ScriptMarkupParser.parseMultiShot(
+            rawInput = rawContent,
+            fallbackSceneTitle = cleanFallbackTitle,
+            transitionCatalog = transitionCatalog,
+        )
+        if (multiShots.isNotEmpty()) {
+            return multiShots.map { shot ->
+                ImportedSceneDraft(
+                    title = shot.displayTitle,
+                    rawScript = shot.standaloneRawScript,
+                    parsedScript = shot.parsedScript,
+                    sourceFileName = sourceName,
+                    parentSceneTitle = shot.parentSceneTitle,
+                    shotId = shot.shotId,
+                    shotNumber = shot.shotNumber,
+                    totalShotsInScene = shot.totalShots,
+                )
+            }
+        }
+
+        val parsed = ScriptMarkupParser.parse(rawContent, transitionCatalog)
+        val title = parsed.title ?: cleanFallbackTitle
+        return listOf(
+            ImportedSceneDraft(
+                title = title,
+                rawScript = rawContent,
+                parsedScript = parsed,
+                sourceFileName = sourceName,
+            ),
         )
     }
+
+    fun importSingleText(
+        fileName: String,
+        rawContent: String,
+        transitionCatalog: TransitionCatalog? = null,
+    ): ImportedSceneDraft = importTextFile(fileName, rawContent, transitionCatalog).first()
 
     fun isIndexOrReadmeFile(entryName: String): Boolean {
         val base = entryName

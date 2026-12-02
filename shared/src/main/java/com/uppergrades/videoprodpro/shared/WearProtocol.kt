@@ -1,5 +1,10 @@
 package com.uppergrades.videoprodpro.shared
 
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.EOFException
+import java.io.InputStream
+import java.io.OutputStream
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -13,6 +18,9 @@ object WearPaths {
     const val KEY_JSON = "json"
     const val KEY_TIMESTAMP = "timestamp"
 
+    // ChannelClient path (Phone -> Watch live shot-framing preview stream)
+    const val CHANNEL_PREVIEW = "/videoprodpro/preview_stream"
+
     // MessageClient command paths (Watch -> Phone)
     const val CMD_SELECT_SCENE = "/videoprodpro/cmd/select_scene"
     const val CMD_RECORD_TOGGLE = "/videoprodpro/cmd/record_toggle"
@@ -21,6 +29,9 @@ object WearPaths {
     const val CMD_NEXT_SCENE = "/videoprodpro/cmd/next_scene"
     const val CMD_PREV_SCENE = "/videoprodpro/cmd/prev_scene"
     const val CMD_REQUEST_SYNC = "/videoprodpro/cmd/request_sync"
+    const val CMD_START_PREVIEW = "/videoprodpro/cmd/start_preview"
+    const val CMD_STOP_PREVIEW = "/videoprodpro/cmd/stop_preview"
+    const val CMD_FLIP_CAMERA = "/videoprodpro/cmd/flip_camera"
 }
 
 @Serializable
@@ -59,6 +70,8 @@ data class WearTeleprompterState(
     val lastSavedTakeId: String? = null,
     val lastSavedTakeName: String? = null,
     val lastSavedDurationMs: Long = 0L,
+    val isFrontCamera: Boolean = true,
+    val isPreviewStreaming: Boolean = false,
     val errorMessage: String? = null,
     val updatedAtEpochMs: Long = 0L,
 )
@@ -71,6 +84,9 @@ sealed interface WearCommand {
     data object NextScene : WearCommand
     data object PrevScene : WearCommand
     data object RequestSync : WearCommand
+    data object StartPreview : WearCommand
+    data object StopPreview : WearCommand
+    data object FlipCamera : WearCommand
 }
 
 object WearProtocolCodec {
@@ -98,6 +114,40 @@ object WearProtocolCodec {
         WearPaths.CMD_NEXT_SCENE -> WearCommand.NextScene
         WearPaths.CMD_PREV_SCENE -> WearCommand.PrevScene
         WearPaths.CMD_REQUEST_SYNC -> WearCommand.RequestSync
+        WearPaths.CMD_START_PREVIEW -> WearCommand.StartPreview
+        WearPaths.CMD_STOP_PREVIEW -> WearCommand.StopPreview
+        WearPaths.CMD_FLIP_CAMERA -> WearCommand.FlipCamera
         else -> null
+    }
+}
+
+object PreviewStreamFraming {
+    const val MAX_FRAME_BYTES: Int = 512 * 1024
+
+    fun writeFrame(outputStream: OutputStream, jpegBytes: ByteArray) {
+        require(jpegBytes.isNotEmpty() && jpegBytes.size <= MAX_FRAME_BYTES) {
+            "Invalid preview frame size: ${jpegBytes.size}"
+        }
+        val out = DataOutputStream(outputStream)
+        out.writeInt(jpegBytes.size)
+        out.write(jpegBytes)
+        out.flush()
+    }
+
+    fun readFrame(inputStream: InputStream): ByteArray? {
+        val input = DataInputStream(inputStream)
+        val length = try {
+            input.readInt()
+        } catch (_: EOFException) {
+            return null
+        }
+        if (length <= 0 || length > MAX_FRAME_BYTES) return null
+        val buffer = ByteArray(length)
+        return try {
+            input.readFully(buffer)
+            buffer
+        } catch (_: EOFException) {
+            null
+        }
     }
 }

@@ -1,0 +1,226 @@
+{
+  "version": 1,
+  "markupFormat": "<tag />",
+  "categories": [
+    {
+      "id": "framing_zoom_shifts",
+      "title": "Framing & Zoom Shifts",
+      "transitions": [
+        {
+          "id": "punch-in",
+          "tag": "punch-in",
+          "markupTag": "<punch-in />",
+          "title": "The 20% Punch-In",
+          "aliases": [
+            "20% Punch-In",
+            "Zoom In"
+          ],
+          "exitCue": "Hold steady at 1x (or 1.5x).",
+          "entryCue": "Cut directly to 1.5x–2x on the same axis.",
+          "bestUsedFor": "Emphasis, punchlines, or mid-sentence splits."
+        },
+        {
+          "id": "pull-back",
+          "tag": "pull-back",
+          "markupTag": "<pull-back />",
+          "title": "The Context Pull-Back",
+          "aliases": [
+            "Context Pull-Back",
+            "Zoom Out"
+          ],
+          "exitCue": "End tight (Close-Up) or lean back slightly.",
+          "entryCue": "Cut to Wide (0.5x) or Medium (1x).",
+          "bestUsedFor": "Resetting visual energy or introducing a new idea."
+        },
+        {
+          "id": "angle-30",
+          "tag": "angle-30",
+          "markupTag": "<angle-30 />",
+          "title": "The 30-Degree Rule",
+          "aliases": [
+            "30-Degree Rule",
+            "Angle Cut"
+          ],
+          "exitCue": "End dead-center, eye-level.",
+          "entryCue": "Cut to camera angled 30°–45° left or right.",
+          "bestUsedFor": "Preventing jarring jump cuts during lists or explanations."
+        },
+        {
+          "id": "high-low",
+          "tag": "high-low",
+          "markupTag": "<high-low />",
+          "title": "High-to-Low Angle Shift",
+          "aliases": [
+            "High-to-Low",
+            "Angle Shift",
+            "Hero Angle"
+          ],
+          "exitCue": "End at eye-level.",
+          "entryCue": "Cut to a slightly lower (hero) or higher angle.",
+          "bestUsedFor": "Shifting tone or authority."
+        }
+      ]
+    },
+    {
+      "id": "eyeline_head_movement",
+      "title": "Eyeline & Head Movement",
+      "transitions": [
+        {
+          "id": "look-off",
+          "tag": "look-off",
+          "markupTag": "<look-off />",
+          "title": "Look-Off Cut",
+          "aliases": [
+            "Look-Off Cut",
+            "Glance Cut"
+          ],
+          "exitCue": "Glance sharply off-camera left or right.",
+          "entryCue": "Start filmed from that exact side, looking into the lens.",
+          "bestUsedFor": "Conversational asides, contrasts, or quick pivots."
+        },
+        {
+          "id": "look-down-up",
+          "tag": "look-down-up",
+          "markupTag": "<look-down-up />",
+          "title": "The Look Down / Up",
+          "aliases": [
+            "Look Down",
+            "Look Up"
+          ],
+          "exitCue": "Look down (at a desk, phone, or notes).",
+          "entryCue": "Start from a new angle looking back up into the lens.",
+          "bestUsedFor": "Transitioning from a problem to a solution."
+        },
+        {
+          "id": "turn-to-cam",
+          "tag": "turn-to-cam",
+          "markupTag": "<turn-to-cam />",
+          "title": "Turn-to-Camera",
+          "aliases": [
+            "Turn-to-Camera",
+            "Shoulder Turn"
+          ],
+          "exitCue": "Turn shoulders 45°–90° away from the lens.",
+          "entryCue": "Start positioned facing the new angle, turning head to meet the lens.",
+          "bestUsedFor": "Shifting to a new step or key point."
+        },
+        {
+          "id": "nod-cut",
+          "tag": "nod-cut",
+          "markupTag": "<nod-cut />",
+          "title": "The Nod Reset",
+          "aliases": [
+            "Nod Reset",
+            "Nod"
+          ],
+          "exitCue": "Give a single deliberate nod on the final word.",
+          "entryCue": "Clean cut to a new framing/angle with a relaxed expression.",
+          "bestUsedFor": "Wrapping up a point warmly without a jarring cut."
+        }
+      ]
+    },
+    {
+      "id": "physical_movement",
+      "title": "Physical Movement (Match-on-Action)",
+      "transitions": [
+        {
+          "id": "step-in",
+          "tag": "step-in",
+          "markupTag": "<step-in />",
+          "title": "The Step-In / Lean-In",
+          "aliases": [
+            "Lean-In",
+            "Step-In"
+          ],
+          "exitCue": "Take one step or lean toward the camera.",
+          "entryCue": "Start already settled in a tighter framing (e.g., 1.5x).",
+          "bestUsedFor": "Calls to action or drawing the viewer in."
+        },
+        {
+          "id": "exit-enter",
+          "tag": "exit-enter",
+          "markupTag": "<exit-enter />",
+          "title": "Frame Exit / Entry",
+          "aliases": [
+            "Frame Exit",
+            "Walk Out Walk In"
+          ],
+          "exitCue": "Walk out of frame to the right.",
+          "entryCue": "Start with an empty frame (0.5s), then walk in from the left.",
+          "bestUsedFor": "High-energy pacing or location changes."
+        },
+        {
+          "id": "prop-cut",
+          "tag": "prop-cut",
+          "markupTag": "<prop-cut />",
+          "title": "Prop / Gesture Interaction",
+          "aliases": [
+            "Prop Interaction",
+            "Gesture Cut"
+          ],
+          "exitCue": "Pick up, put down, or point to an object (or mime an action like setting a phone aside).",
+          "entryCue": "Start mid-action or from a closer angle on the gesture/prop.",
+          "bestUsedFor": "Demonstrating physical steps or instructions."
+        },
+        {
+          "id": "sit-stand",
+          "tag": "sit-stand",
+          "markupTag": "<sit-stand />",
+          "title": "Sit / Stand Transition",
+          "aliases": [
+            "Sit / Stand",
+            "Stand Up"
+          ],
+          "exitCue": "Begin standing up or sitting down on the final word.",
+          "entryCue": "Complete the motion from a new angle/framing.",
+          "bestUsedFor": "Major section changes in longer videos."
+        }
+      ]
+    },
+    {
+      "id": "camera_motion_wipes",
+      "title": "Camera Motion & Wipes",
+      "transitions": [
+        {
+          "id": "hand-wipe",
+          "tag": "hand-wipe",
+          "markupTag": "<hand-wipe />",
+          "title": "Hand / Object Wipe",
+          "aliases": [
+            "Object Wipe",
+            "Lens Wipe"
+          ],
+          "exitCue": "Move your palm (or an object) across the lens to black out the frame.",
+          "entryCue": "Pull your hand away from the lens to reveal a new angle or framing.",
+          "bestUsedFor": "Moving from the hook into the main body, or big topic shifts."
+        },
+        {
+          "id": "whip-pan",
+          "tag": "whip-pan",
+          "markupTag": "<whip-pan />",
+          "title": "Whip Pan",
+          "aliases": [
+            "Swish Pan"
+          ],
+          "exitCue": "Quickly pan the camera left or right on the final word.",
+          "entryCue": "Start with a fast pan from the opposite direction, landing on your face.",
+          "bestUsedFor": "Fast-paced handheld or gimbal vlogs."
+        },
+        {
+          "id": "tilt-up",
+          "tag": "tilt-up",
+          "markupTag": "<tilt-up />",
+          "title": "Tilt-to-Sky / Ceiling",
+          "aliases": [
+            "Tilt-to-Sky",
+            "Tilt to Ceiling",
+            "Sky Tilt"
+          ],
+          "exitCue": "Tilt the camera up to the ceiling or sky.",
+          "entryCue": "Start tilted up, then tilt down to reveal yourself in a new spot.",
+          "bestUsedFor": "Changing locations or introducing a product/brand reveal."
+        }
+      ]
+    }
+  ]
+}

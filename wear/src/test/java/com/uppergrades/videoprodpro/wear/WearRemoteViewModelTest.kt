@@ -31,6 +31,7 @@ class WearRemoteViewModelTest {
         override val isPhoneConnected = MutableStateFlow(true)
         override val scenes = MutableStateFlow<List<WearSceneSummary>>(emptyList())
         override val teleprompterState = MutableStateFlow(WearTeleprompterState())
+        override val previewFrameBytes = MutableStateFlow<ByteArray?>(null)
 
         var started = false
         var stopped = false
@@ -163,5 +164,29 @@ class WearRemoteViewModelTest {
         advanceUntilIdle()
 
         assertThat(viewModel.uiState.value.connectionWarning).isNotNull()
+    }
+
+    @Test
+    fun previewLifecycleAndFlipCameraCommandsAndFrameFlow() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.startPreview()
+        viewModel.flipCamera()
+        val fakeJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x42)
+        gateway.previewFrameBytes.value = fakeJpeg
+        advanceUntilIdle()
+
+        assertThat(viewModel.previewFrameBytes.value).isEqualTo(fakeJpeg)
+        assertThat(gateway.sentCommands).containsAtLeast(
+            WearCommand.StartPreview,
+            WearCommand.FlipCamera,
+        ).inOrder()
+
+        viewModel.stopPreview()
+        advanceUntilIdle()
+        assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.StopPreview)
     }
 }

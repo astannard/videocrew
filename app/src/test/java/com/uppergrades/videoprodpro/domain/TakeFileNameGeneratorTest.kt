@@ -42,4 +42,22 @@ class TakeFileNameGeneratorTest {
         assertThat(TakeFileNameGenerator.nextTakeNumber(emptyList())).isEqualTo(1)
         assertThat(TakeFileNameGenerator.nextTakeNumber(takes)).isEqualTo(4)
     }
+
+    @Test
+    fun generateFileName_usesTargetFileNameWhenSpecified() {
+        val take1 = TakeFileNameGenerator.generateFileName(
+            sceneTitle = "The Binary Addition Trap",
+            takeNumber = 1,
+            targetFileName = "hook-binary-addition.mp4",
+        )
+        val take2 = TakeFileNameGenerator.generateFileName(
+            sceneTitle = "The Binary Addition Trap",
+            takeNumber = 2,
+            existingFileNames = setOf("hook-binary-addition.mp4"),
+            targetFileName = "hook-binary-addition.mp4",
+        )
+
+        assertThat(take1).isEqualTo("hook-binary-addition.mp4")
+        assertThat(take2).isEqualTo("hook-binary-addition - Take 2.mp4")
+    }
 }

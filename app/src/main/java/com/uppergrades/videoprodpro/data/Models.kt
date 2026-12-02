@@ -20,6 +20,33 @@ data class Take(
     val createdAtEpochMs: Long,
     val isExportedToPhotos: Boolean = false,
     val exportedMediaStoreUri: String? = null,
+    val isFavorite: Boolean = false,
+)
+
+@Serializable
+enum class TimelineActionType {
+    ZOOM,
+    TRANSITION,
+    DIRECTION,
+    HOLD,
+}
+
+@Serializable
+data class TimelineAction(
+    val id: String,
+    val type: TimelineActionType,
+    val positionFraction: Float,
+    val wordIndex: Int = 0,
+    val label: String,
+    val transitionTag: String? = null,
+    val transitionRole: String? = null,
+    val direction: String? = null,
+    val iconHint: String? = null,
+    val zoomRatio: Float? = null,
+    val durationMs: Long = 0L,
+    val easeInOut: Boolean = true,
+    val tone: String? = null,
+    val endOfClip: Boolean = false,
 )
 
 @Serializable
@@ -28,13 +55,36 @@ data class Scene(
     val title: String,
     val rawScript: String,
     val spokenScript: String,
+    val topic: String? = null,
+    val targetFileName: String? = null,
+    val initialCameraFront: Boolean? = null,
+    val initialZoomRatio: Float? = null,
+    val targetWpmOverride: Int? = null,
+    val startHoldSeconds: Float = 0f,
+    val endHoldSeconds: Float = 0f,
+    val preserveSilence: Boolean = false,
     val startDirections: List<String> = emptyList(),
     val endDirections: List<String> = emptyList(),
     val cueMarkers: List<CueMarker> = emptyList(),
+    val timelineActions: List<TimelineAction> = emptyList(),
     val sortOrder: Int = 0,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val takes: List<Take> = emptyList(),
-)
+    val parentSceneTitle: String? = null,
+    val shotId: String? = null,
+    val shotNumber: Int? = null,
+    val totalShotsInScene: Int? = null,
+) {
+    val wordCount: Int
+        get() = spokenScript
+            .trim()
+            .split(Regex("\\s+"))
+            .count { it.isNotBlank() }
+
+    val hasAutomatedZoom: Boolean
+        get() = initialZoomRatio != null ||
+            timelineActions.any { it.type == TimelineActionType.ZOOM || it.zoomRatio != null }
+}
 
 @Serializable
 data class TeleprompterSettings(
@@ -44,9 +94,94 @@ data class TeleprompterSettings(
     val directionDisplaySeconds: Float = 3.0f,
     val overlayOpacity: Float = 0.45f,
     val mirrorFrontRecording: Boolean = true,
-)
+    val targetWordsPerMinute: Int = DEFAULT_TARGET_WPM,
+    val targetSecondsPerCut: Float = DEFAULT_TARGET_SECONDS_PER_CUT,
+    val syncScrollToWpm: Boolean = true,
+    val autoStopOnSilence: Boolean = true,
+    val silenceStopSeconds: Float = DEFAULT_SILENCE_STOP_SECONDS,
+    val defaultSkinRednessReduction: Float = 0f,
+    val defaultColorWarmth: Float = 0f,
+    val defaultMatchAudioLoudness: Boolean = true,
+    val defaultWindFilterEnabled: Boolean = false,
+    val defaultMusicVolume: Float = 0.25f,
+    val defaultBurnCaptions: Boolean = false,
+) {
+    /** Average number of spoken words expected per camera cut based on target pacing. */
+    val targetWordsPerCut: Float
+        get() = (targetWordsPerMinute.coerceAtLeast(1) / 60f) * targetSecondsPerCut.coerceAtLeast(0.1f)
+
+    /** Estimated speaking duration in seconds for a script with [wordCount] words. */
+    fun estimatedDurationSeconds(wordCount: Int, wpmOverride: Int? = null): Float {
+        if (wordCount <= 0) return 0f
+        val effectiveWpm = (wpmOverride ?: targetWordsPerMinute).coerceAtLeast(1)
+        return (wordCount.toFloat() / effectiveWpm) * 60f
+    }
+
+    /** Estimated number of cuts for a script with [wordCount] words. */
+    fun estimatedCutCount(wordCount: Int, wpmOverride: Int? = null): Int {
+        val durationSec = estimatedDurationSeconds(wordCount, wpmOverride)
+        if (durationSec <= 0f) return 0
+        return kotlin.math.ceil(durationSec / targetSecondsPerCut.coerceAtLeast(0.1f)).toInt()
+    }
+
+    companion object {
+        const val DEFAULT_TARGET_WPM = 140
+        const val MIN_TARGET_WPM = 60
+        const val MAX_TARGET_WPM = 260
+
+        const val DEFAULT_TARGET_SECONDS_PER_CUT = 4.0f
+        const val MIN_TARGET_SECONDS_PER_CUT = 1.0f
+        const val MAX_TARGET_SECONDS_PER_CUT = 30.0f
+
+        const val DEFAULT_SILENCE_STOP_SECONDS = 2.0f
+        const val MIN_SILENCE_STOP_SECONDS = 0.8f
+        const val MAX_SILENCE_STOP_SECONDS = 5.0f
+    }
+}
 
 @Serializable
 data class ScenesDatabase(
     val scenes: List<Scene> = emptyList(),
+)
+
+@Serializable
+data class OutroClip(
+    val id: String,
+    val name: String,
+    val filePath: String,
+    val durationMs: Long = 0L,
+    val addedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class OutroLibraryDatabase(
+    val outros: List<OutroClip> = emptyList(),
+)
+
+@Serializable
+data class IntroClip(
+    val id: String,
+    val name: String,
+    val filePath: String,
+    val durationMs: Long = 0L,
+    val addedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class IntroLibraryDatabase(
+    val intros: List<IntroClip> = emptyList(),
+)
+
+@Serializable
+data class MusicTrack(
+    val id: String,
+    val name: String,
+    val filePath: String,
+    val durationMs: Long = 0L,
+    val addedAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class MusicLibraryDatabase(
+    val tracks: List<MusicTrack> = emptyList(),
 )

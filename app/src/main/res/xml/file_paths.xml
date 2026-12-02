@@ -3,6 +3,9 @@
     <files-path
         name="takes"
         path="takes/" />
+    <files-path
+        name="assembled"
+        path="assembled/" />
     <cache-path
         name="share_cache"
         path="share/" />

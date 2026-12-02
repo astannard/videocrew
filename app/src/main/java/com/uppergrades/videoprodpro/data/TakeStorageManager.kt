@@ -37,15 +37,36 @@ class TakeStorageManager(private val context: Context) {
         }
     }
 
-    suspend fun exportTakeToPhotos(take: Take): Result<Uri> = withContext(Dispatchers.IO) {
-        val sourceFile = File(take.filePath)
+    fun createAssembledOutputFile(baseName: String): File {
+        val assembledDir = File(context.filesDir, "assembled")
+        if (!assembledDir.exists()) {
+            assembledDir.mkdirs()
+        }
+        val cleanBase = baseName
+            .replace(Regex("""[\\/:*?"<>|]"""), "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .ifBlank { "Assembled Video" }
+            .removeSuffix(".mp4")
+        val fileName = "$cleanBase - Full Video.mp4"
+        val outFile = File(assembledDir, fileName)
+        if (outFile.exists()) {
+            runCatching { outFile.delete() }
+        }
+        return outFile
+    }
+
+    suspend fun exportTakeToPhotos(take: Take): Result<Uri> =
+        exportFileToPhotos(File(take.filePath), take.displayName)
+
+    suspend fun exportFileToPhotos(sourceFile: File, displayName: String): Result<Uri> = withContext(Dispatchers.IO) {
         if (!sourceFile.exists()) {
-            return@withContext Result.failure(IllegalStateException("Take video file not found"))
+            return@withContext Result.failure(IllegalStateException("Video file not found"))
         }
 
         val resolver = context.contentResolver
         val contentValues = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, take.displayName)
+            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(
                 MediaStore.Video.Media.RELATIVE_PATH,
@@ -75,20 +96,26 @@ class TakeStorageManager(private val context: Context) {
         }
     }
 
-    fun createShareIntent(take: Take): Intent? {
-        val file = File(take.filePath)
+    fun createShareIntent(take: Take): Intent? =
+        createShareIntentForFile(File(take.filePath), take.displayName)
+
+    fun createShareIntentForFile(
+        file: File,
+        displayName: String,
+        mimeType: String = "video/mp4",
+    ): Intent? {
         if (!file.exists()) return null
 
-        val uri = FileProvider.getUriForFile(context, authority, file, take.displayName)
+        val uri = FileProvider.getUriForFile(context, authority, file, displayName)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "video/mp4"
+            type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TITLE, take.displayName)
-            putExtra(Intent.EXTRA_SUBJECT, take.displayName)
-            clipData = ClipData.newRawUri(take.displayName, uri)
+            putExtra(Intent.EXTRA_TITLE, displayName)
+            putExtra(Intent.EXTRA_SUBJECT, displayName)
+            clipData = ClipData.newRawUri(displayName, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return Intent.createChooser(sendIntent, "Share ${take.displayName}")
+        return Intent.createChooser(sendIntent, "Share $displayName")
     }
 
     fun createMultiShareIntent(takes: List<Take>): Intent? {

@@ -21,7 +21,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.uppergrades.videoprodpro.shared.WearCommand
 import com.uppergrades.videoprodpro.ui.scenes.SceneListScreen
+import com.uppergrades.videoprodpro.ui.scenes.SceneShotsScreen
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
+import com.uppergrades.videoprodpro.ui.script.SceneScriptScreen
+import com.uppergrades.videoprodpro.ui.settings.SettingsScreen
 import com.uppergrades.videoprodpro.ui.takes.SceneTakesScreen
 import com.uppergrades.videoprodpro.ui.teleprompter.TeleprompterScreen
 import com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme
@@ -48,11 +51,17 @@ class MainActivity : ComponentActivity() {
 
 private object Routes {
     const val SCENES = "scenes"
+    const val SCENE_SHOTS = "scene_shots/{sceneId}"
+    const val SETTINGS = "settings"
     const val TAKES = "takes/{sceneId}"
     const val TELEPROMPTER = "teleprompter/{sceneId}"
+    const val SCRIPT_SCENE = "script/{sceneId}"
+    const val SCRIPT_ALL = "script_all"
 
+    fun sceneShots(sceneId: String) = "scene_shots/$sceneId"
     fun takes(sceneId: String) = "takes/$sceneId"
     fun teleprompter(sceneId: String) = "teleprompter/$sceneId"
+    fun script(sceneId: String) = "script/$sceneId"
 }
 
 @Composable
@@ -86,6 +95,10 @@ private fun VideoProdProNavHost() {
                 }
             }
 
+            // When already inside TeleprompterScreen, TeleprompterScreen handles SelectScene /
+            // NextScene / PrevScene in-place so the CameraX viewfinder never restarts or freezes.
+            if (currentRoute == Routes.TELEPROMPTER) return@collect
+
             when (command) {
                 is WearCommand.SelectScene -> {
                     if (allScenes.any { it.id == command.sceneId }) {
@@ -102,12 +115,13 @@ private fun VideoProdProNavHost() {
                     val prevIdx = if (idx > 0) idx - 1 else 0
                     openTeleprompterScene(allScenes[prevIdx].id)
                 }
-                WearCommand.RecordToggle -> {
-                    if (currentRoute != Routes.TELEPROMPTER) {
-                        val targetId = currentSceneId?.takeIf { id -> allScenes.any { it.id == id } }
-                            ?: allScenes.first().id
-                        openTeleprompterScene(targetId)
-                    }
+                WearCommand.RecordToggle,
+                WearCommand.StartPreview,
+                WearCommand.FlipCamera,
+                -> {
+                    val targetId = currentSceneId?.takeIf { id -> allScenes.any { it.id == id } }
+                        ?: allScenes.first().id
+                    openTeleprompterScene(targetId)
                 }
                 else -> Unit
             }
@@ -127,6 +141,93 @@ private fun VideoProdProNavHost() {
                 onOpenSceneTakes = { sceneId ->
                     navController.navigate(Routes.takes(sceneId))
                 },
+                onOpenMultiShotScene = { firstShotId ->
+                    navController.navigate(Routes.sceneShots(firstShotId)) {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenSceneScript = { sceneId ->
+                    navController.navigate(Routes.script(sceneId)) {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenAllScripts = {
+                    navController.navigate(Routes.SCRIPT_ALL) {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenSettings = {
+                    navController.navigate(Routes.SETTINGS) {
+                        launchSingleTop = true
+                    }
+                },
+            )
+        }
+
+        composable(
+            route = Routes.SCENE_SHOTS,
+            arguments = listOf(navArgument("sceneId") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            val firstShotId = backStackEntry.arguments?.getString("sceneId") ?: return@composable
+            SceneShotsScreen(
+                firstShotId = firstShotId,
+                viewModel = scenesViewModel,
+                onBack = { navController.popBackStack() },
+                onFilmScene = { id ->
+                    navController.navigate(Routes.teleprompter(id))
+                },
+                onOpenSceneTakes = { id ->
+                    navController.navigate(Routes.takes(id)) {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenSceneScript = { id ->
+                    navController.navigate(Routes.script(id)) {
+                        launchSingleTop = true
+                    }
+                },
+            )
+        }
+
+        composable(Routes.SETTINGS) {
+            SettingsScreen(
+                onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(Routes.SCRIPT_ALL) {
+            SceneScriptScreen(
+                focusSceneId = null,
+                viewModel = scenesViewModel,
+                onBack = { navController.popBackStack() },
+                onFilmScene = { id ->
+                    navController.navigate(Routes.teleprompter(id))
+                },
+                onOpenSceneTakes = { id ->
+                    navController.navigate(Routes.takes(id)) {
+                        launchSingleTop = true
+                    }
+                },
+            )
+        }
+
+        composable(
+            route = Routes.SCRIPT_SCENE,
+            arguments = listOf(navArgument("sceneId") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            val sceneId = backStackEntry.arguments?.getString("sceneId") ?: return@composable
+            SceneScriptScreen(
+                focusSceneId = sceneId,
+                viewModel = scenesViewModel,
+                onBack = { navController.popBackStack() },
+                onFilmScene = { id ->
+                    navController.navigate(Routes.teleprompter(id))
+                },
+                onOpenSceneTakes = { id ->
+                    navController.navigate(Routes.takes(id)) {
+                        launchSingleTop = true
+                    }
+                },
             )
         }
 
@@ -141,6 +242,17 @@ private fun VideoProdProNavHost() {
                 onBack = { navController.popBackStack() },
                 onFilmScene = { id ->
                     navController.navigate(Routes.teleprompter(id))
+                },
+                onFilmNextScene = { nextId ->
+                    navController.navigate(Routes.teleprompter(nextId)) {
+                        popUpTo(Routes.TAKES) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                },
+                onOpenSceneScript = { id ->
+                    navController.navigate(Routes.script(id)) {
+                        launchSingleTop = true
+                    }
                 },
             )
         }

@@ -4,11 +4,13 @@ import android.content.Context
 import android.util.Log
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.CapabilityInfo
+import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataItem
 import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.Wearable
+import com.uppergrades.videoprodpro.shared.PreviewStreamFraming
 import com.uppergrades.videoprodpro.shared.WearCommand
 import com.uppergrades.videoprodpro.shared.WearPaths
 import com.uppergrades.videoprodpro.shared.WearProtocolCodec
@@ -16,11 +18,13 @@ import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -28,6 +32,7 @@ interface WearRemoteGateway {
     val isPhoneConnected: StateFlow<Boolean>
     val scenes: StateFlow<List<WearSceneSummary>>
     val teleprompterState: StateFlow<WearTeleprompterState>
+    val previewFrameBytes: StateFlow<ByteArray?>
 
     fun start()
     fun stop()
@@ -41,8 +46,13 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
     private val messageClient by lazy { Wearable.getMessageClient(appContext) }
     private val capabilityClient by lazy { Wearable.getCapabilityClient(appContext) }
     private val nodeClient by lazy { Wearable.getNodeClient(appContext) }
+    private val channelClient by lazy { Wearable.getChannelClient(appContext) }
 
     private var scope: CoroutineScope? = null
+    private var previewReceiveJob: Job? = null
+
+    @Volatile
+    private var activePreviewChannel: ChannelClient.Channel? = null
 
     private val _isPhoneConnected = MutableStateFlow(false)
     override val isPhoneConnected: StateFlow<Boolean> = _isPhoneConnected.asStateFlow()
@@ -52,6 +62,9 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
 
     private val _teleprompterState = MutableStateFlow(WearTeleprompterState())
     override val teleprompterState: StateFlow<WearTeleprompterState> = _teleprompterState.asStateFlow()
+
+    private val _previewFrameBytes = MutableStateFlow<ByteArray?>(null)
+    override val previewFrameBytes: StateFlow<ByteArray?> = _previewFrameBytes.asStateFlow()
 
     @Volatile
     private var phoneNodeIds: List<String> = emptyList()
@@ -68,6 +81,26 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
         updatePhoneNodes(info)
     }
 
+    private val channelCallback = object : ChannelClient.ChannelCallback() {
+        override fun onChannelOpened(channel: ChannelClient.Channel) {
+            if (channel.path != WearPaths.CHANNEL_PREVIEW) return
+            startReceivingPreview(channel)
+        }
+
+        override fun onChannelClosed(
+            channel: ChannelClient.Channel,
+            closeReason: Int,
+            appSpecificErrorCode: Int,
+        ) {
+            if (channel.path != WearPaths.CHANNEL_PREVIEW) return
+            if (activePreviewChannel == channel) {
+                previewReceiveJob?.cancel()
+                previewReceiveJob = null
+                activePreviewChannel = null
+            }
+        }
+    }
+
     override fun start() {
         if (scope != null) return
         val newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -76,6 +109,7 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
         runCatching {
             dataClient.addListener(dataListener)
             capabilityClient.addListener(capabilityListener, WearPaths.CAPABILITY_PHONE_HOST)
+            channelClient.registerChannelCallback(channelCallback)
         }
 
         newScope.launch {
@@ -86,15 +120,27 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
     }
 
     override fun stop() {
+        previewReceiveJob?.cancel()
+        previewReceiveJob = null
+        activePreviewChannel?.let { ch ->
+            runCatching { channelClient.close(ch) }
+        }
+        activePreviewChannel = null
+        _previewFrameBytes.value = null
         runCatching {
             dataClient.removeListener(dataListener)
             capabilityClient.removeListener(capabilityListener, WearPaths.CAPABILITY_PHONE_HOST)
+            channelClient.unregisterChannelCallback(channelCallback)
         }
         scope?.cancel()
         scope = null
     }
 
     override suspend fun sendCommand(command: WearCommand): Boolean {
+        if (command is WearCommand.StopPreview) {
+            _previewFrameBytes.value = null
+        }
+
         val (path, payload) = when (command) {
             is WearCommand.SelectScene -> WearPaths.CMD_SELECT_SCENE to command.sceneId.encodeToByteArray()
             WearCommand.RecordToggle -> WearPaths.CMD_RECORD_TOGGLE to ByteArray(0)
@@ -103,6 +149,9 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
             WearCommand.NextScene -> WearPaths.CMD_NEXT_SCENE to ByteArray(0)
             WearCommand.PrevScene -> WearPaths.CMD_PREV_SCENE to ByteArray(0)
             WearCommand.RequestSync -> WearPaths.CMD_REQUEST_SYNC to ByteArray(0)
+            WearCommand.StartPreview -> WearPaths.CMD_START_PREVIEW to ByteArray(0)
+            WearCommand.StopPreview -> WearPaths.CMD_STOP_PREVIEW to ByteArray(0)
+            WearCommand.FlipCamera -> WearPaths.CMD_FLIP_CAMERA to ByteArray(0)
         }
 
         var targets = phoneNodeIds
@@ -131,6 +180,34 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
             }
         }
         return sentAny
+    }
+
+    private fun startReceivingPreview(channel: ChannelClient.Channel) {
+        val activeScope = scope ?: return
+        previewReceiveJob?.cancel()
+        activePreviewChannel?.takeIf { it != channel }?.let { previous ->
+            runCatching { channelClient.close(previous) }
+        }
+        activePreviewChannel = channel
+
+        previewReceiveJob = activeScope.launch {
+            var inputStream: java.io.InputStream? = null
+            try {
+                inputStream = channelClient.getInputStream(channel).await()
+                while (isActive) {
+                    val frame = PreviewStreamFraming.readFrame(inputStream) ?: break
+                    _previewFrameBytes.value = frame
+                }
+            } catch (err: Exception) {
+                Log.d(TAG, "Preview channel ended: ${err.localizedMessage}")
+            } finally {
+                runCatching { inputStream?.close() }
+                runCatching { channelClient.close(channel) }
+                if (activePreviewChannel == channel) {
+                    activePreviewChannel = null
+                }
+            }
+        }
     }
 
     private suspend fun loadInitialDataItems() {
