@@ -21,6 +21,7 @@
 - Outdoor Sunlight Mode, Rule-of-Thirds + Eye-Line Grid, DJI/USB-C/Bluetooth mic selection & 8-segment live VU meter.
 - Take recording, playback, export to Photos, and share.
 - Demo multi-shot sample scene + basic stitch preview so creators experience VPML & Assembly before upgrading.
+- **Zero-Setup AI Taste**: **3–5 free managed Cloud AI scripts** on install (no API key or credit card required) plus free on-device **Gemini Nano** on supported phones, so creators experience real VPML scripting immediately.
 
 ### Tier 2 — Pro *(Included in Studio Subscription, or optional One-Time Unlock)*
 *Purpose: high-value 100% on-device features with zero recurring server cost.*
@@ -39,13 +40,59 @@
 - **AI Scripting Studio (VPML Copilot)**:
   - Convert rough bullet points or spoken notes into multi-shot VPML v1.1 scripts with auto-placed `<shot>`, `<punch-in>`, `<look-off>`, `<dir>`, and `<hold>` tags tuned to target WPM.
   - Generate alternate 5-second opening hooks, tighten/expand scripts for exact target durations (e.g., 45s Short vs. 90s Reel), and produce titles/descriptions/hashtags.
-  - *Cost-control architecture:* Hybrid **ML Kit GenAI (Gemini Nano)** on-device where supported + **Firebase AI Logic (Gemini)** with App Check & per-user quotas for cloud generation.
+  - *Managed Cloud AI (Zero-Setup):* Included generous fair-use monthly quota (e.g., **200 Cloud AI scripts/month** — feels unlimited for solo creators while preventing abuse), backed by a server-side Gemini proxy (`gemini-flash-lite-latest` / latest Flash-Lite tier).
+  - *Cost-control & power-user fallbacks:* Free on-device **ML Kit GenAI (Gemini Nano)** where supported + optional **Bring Your Own API Key (BYOK)** tucked under *Settings → Advanced* for technical power users.
 - **Location Scouting & Outdoor Shoot Planner**:
   - Save outdoor/indoor filming locations with GPS pin, reference framing photo, lighting notes, and tags.
   - **Sun Position & Golden Hour Compass**: calculates exact solar azimuth/elevation for any date/hour so creators avoid harsh overhead shadows, squinting, or blown-out skies.
   - **Weather & Wind Forecast**: checks hourly rain/cloud/gust forecast for saved spots and flags when wind >15 mph (suggesting the 85 Hz wind filter).
   - **Ambient Noise Check**: quick 5-second mic dB measurement saved onto the location card (e.g., *"Park Bench — 39 dB Quiet"*).
   - **Scene ↔ Location Linking**: attach a scouted spot & ideal shoot window directly to any scene.
+
+---
+
+## 2.5 Managed AI Subscription Architecture & Unit Economics
+
+> **Core Product Decision — Eliminate API Key Friction:** Requiring creators to create and paste a Google AI Studio API key is a major onboarding drop-off for a public Play Store release. Public users should get instant Cloud AI out of the box (3–5 free trial scripts → Studio subscription), while BYOK remains available as an optional power-user setting under *Settings → Advanced*.
+
+### Unit Economics (Measured on Real VPML Scripts)
+- **Observed usage (`gemini-flash-lite-latest`):** A full 6-shot VPML script uses ~**1,140 total tokens** (~665 input / ~474 output) in ~2.7 seconds.
+- **Cost per script:** Fractions of a cent (**~$0.0003 – $0.001 / script**).
+- **Heavy creator (150–200 scripts/month):** Only **~$0.05 – $0.20/month** in Gemini API spend.
+- **Suggested Studio Pricing:** **$4.99–$9.99/month** or **$39–$59/year** (with a 7-day free trial) → **>95% gross margin** even after Google Play's 15% small-developer service fee.
+
+### Secure Backend Proxy Architecture (Never Embed API Keys in the APK)
+```text
+Android App (VideoProdPro)
+  ├─ Google Play Billing (Pro / Studio subscription purchase & restore)
+  ├─ Firebase Auth (silent anonymous sign-in; optional Google Sign-In for cross-device sync)
+  └─ Firebase App Check (Play Integrity API — proves request comes from genuine signed APK)
+          │
+          ▼ HTTPS POST (AiScriptRequest JSON + Auth JWT + App Check token)
+Thin Managed AI Proxy (Firebase Cloud Functions v2 or Cloud Run)
+  ├─ 1. Verify App Check token + Firebase Auth UID
+  ├─ 2. Verify active entitlement (Free trial count vs. active Studio subscription)
+  ├─ 3. Enforce per-user monthly quota in Firestore (e.g., 5 free lifetime / 200 paid monthly)
+  ├─ 4. Call Gemini API using server-side secret key (Cloud Secret Manager)
+  └─ 5. Return validated VPML script + remaining quota metadata
+```
+
+**Why a thin Cloud Function / Cloud Run proxy beats calling Firebase AI Logic directly from the client:**
+1. **Strict subscription & quota gating:** App Check verifies *app authenticity*, not whether the user has an active Play subscription or exceeded a monthly cap. A ~100-line server proxy prevents runaway bills and enforces exact free/paid limits.
+2. **Instant server-side model & prompt upgrades:** When Google retires or replaces Gemini model IDs (e.g., `gemini-2.5-flash` → `gemini-flash-lite-latest`), models and system prompts can be updated server-side in seconds with zero APK release delay.
+3. **Zero key exposure:** The Gemini API key lives exclusively in Google Cloud Secret Manager and never ships in the client binary.
+
+### Play Billing Receipt Verification: Direct vs. RevenueCat
+| Option | Pros | Trade-offs | Best For |
+|---|---|---|---|
+| **RevenueCat + Play Billing** | Free up to **$2.5k MTR**; handles Play receipt verification, renewals, grace periods, refunds, cancellations, and Firestore/webhook entitlement sync out of the box. | External vendor dependency (1% fee above $2.5k MTR). | Fastest, lowest-maintenance path to v1.0 launch. |
+| **Direct Play Billing + RTDN Cloud Function** | Zero third-party fees forever; full control inside one Firebase/GCP project. | Must build and maintain Google Play Developer API receipt validation + Pub/Sub Real-Time Developer Notification (RTDN) webhook handling. | Long-term margin optimization once revenue scales. |
+
+### App-Side Integration Plan (Minimal Churn)
+- Add a `MANAGED_CLOUD` engine mode to `AiScriptAssistant.kt` alongside the existing `CLOUD_GEMINI` (BYOK) and `ON_DEVICE_NANO` backends.
+- Add an `EntitlementRepository` (`Free` / `Pro` / `Studio` + remaining free/monthly AI script count).
+- Show a clean upgrade paywall sheet when free trial scripts are exhausted (or when tapping a Pro/Studio feature).
+- Move the raw Gemini API key & model chips into a collapsed **"Advanced: Bring Your Own API Key"** section in `SettingsScreen.kt`.
 
 ---
 
@@ -59,10 +106,14 @@
 - [ ] Add opt-in crash reporting (Firebase Crashlytics), Privacy Policy URL, Play Data Safety form, and cross-device QA (Samsung, Pixel, OnePlus, Xiaomi).
 
 ### Phase B — AI Scripting Studio (v1.1)
-- [x] Prompt-to-VPML generator (topic/bullets → multi-shot `<shot>` script with zoom & direction cues) via **AI Script Studio**.
-- [x] One-tap **Auto-Direct Shots**, **3 Hooks**, **Tighten**, and **Polish Flow** actions inside `SceneEditorDialog`.
-- [x] Hybrid engine: On-Device **ML Kit GenAI (Gemini Nano)** + Optional Cloud Gemini API + Offline VPML Auto-Director fallback.
-- [ ] Commercial upgrade: swap BYO Gemini API key to managed **Firebase AI Logic (Gemini)** with App Check & per-subscriber quotas at Play Billing launch.
+- [x] Prompt-to-VPML generator (topic/bullets → multi-shot `<shot>` script with zoom & direction cues) via full-screen **AI Script Studio** (`imePadding`, keyboard Send action, Visual Script / Raw Markup toggle).
+- [x] One-tap **Auto-Direct Shots**, **3 Hooks**, **Tighten**, and **Polish Flow** actions + Visual VPML pills preview inside `SceneEditorDialog`.
+- [x] Hybrid engine: On-Device **ML Kit GenAI (Gemini Nano)** + Cloud Gemini API (upgraded VPML director prompt, `gemini-flash-lite-latest` default + automatic fallback chain) + Offline Template fallback.
+- [ ] **Managed Cloud AI Backend (Commercial Launch)**:
+  - [ ] Provision Firebase project (`Auth`, `Firestore`, `App Check` with Play Integrity, `Cloud Functions v2` + `Secret Manager` for Gemini key).
+  - [ ] Implement `/generateScript` proxy endpoint with entitlement check, per-user quota tracking (5 free trial scripts / 200 paid monthly), and server-side model routing.
+  - [ ] Wire **Google Play Billing** (via RevenueCat or direct Play Billing + RTDN) and `EntitlementRepository` (`Free` / `Pro` / `Studio`).
+  - [ ] Add `MANAGED_CLOUD` backend to `AiScriptAssistant.kt`, surface remaining trial/monthly credits in AI Script Studio, and move BYOK settings under *Settings → Advanced*.
 
 ### Phase C — Location Scouting & Shoot Planner (v1.2)
 - [ ] `LocationRepository` + Location Scouting tab/screen (GPS pin, reference framing photo, tags, notes).
