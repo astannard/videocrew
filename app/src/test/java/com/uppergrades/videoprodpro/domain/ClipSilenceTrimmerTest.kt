@@ -234,4 +234,34 @@ class ClipSilenceTrimmerTest {
         // Short 250ms final word ending at 4550ms MUST NOT be dropped -> 4550ms + 360ms = 4910ms
         assertThat(range.endMs).isEqualTo(4_910L)
     }
+
+    @Test
+    fun computeTrimRange_respectsCutTightnessPresetsAndExplicitHolds() {
+        // 8.0s clip: speech 2.0s..5.0s (buckets 80..199)
+        val buckets = FloatArray(320) { i ->
+            if (i in 80..199) 0.25f else 0.004f
+        }
+        val envelope = ClipAudioEnvelope(
+            bucketRms = buckets,
+            bucketDurationMs = 25,
+            totalDurationMs = 8_000L,
+        )
+
+        val punchy = ClipSilenceTrimmer.computeTrimRange(envelope, cutTightness = CutTightness.PUNCHY)
+        val natural = ClipSilenceTrimmer.computeTrimRange(envelope, cutTightness = CutTightness.NATURAL)
+        val relaxed = ClipSilenceTrimmer.computeTrimRange(envelope, cutTightness = CutTightness.RELAXED)
+
+        assertThat(punchy.startMs).isEqualTo(2_000L - CutTightness.PUNCHY.leadInPadMs)
+        assertThat(punchy.endMs).isEqualTo(5_000L + CutTightness.PUNCHY.tailPadMs)
+        assertThat(punchy.keptDurationMs).isLessThan(natural.keptDurationMs)
+        assertThat(natural.keptDurationMs).isLessThan(relaxed.keptDurationMs)
+
+        // Explicit VPML <hold> still wins over Punchy preset so intentional poses are preserved
+        val punchyWithHold = ClipSilenceTrimmer.computeTrimRange(
+            envelope = envelope,
+            endHoldSeconds = 0.8f,
+            cutTightness = CutTightness.PUNCHY,
+        )
+        assertThat(punchyWithHold.endMs).isEqualTo(5_800L)
+    }
 }

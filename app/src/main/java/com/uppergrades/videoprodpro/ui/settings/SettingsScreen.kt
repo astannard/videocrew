@@ -19,17 +19,24 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -50,11 +57,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.domain.NanoDownloadState
+import com.uppergrades.videoprodpro.domain.NanoModelAvailability
 import com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme
 import java.util.Locale
 import kotlin.math.abs
@@ -66,9 +77,13 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(),
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val nanoAvailability by viewModel.nanoAvailability.collectAsStateWithLifecycle()
+    val nanoDownloadState by viewModel.nanoDownloadState.collectAsStateWithLifecycle()
 
     SettingsScreenContent(
         settings = settings,
+        nanoAvailability = nanoAvailability,
+        nanoDownloadState = nanoDownloadState,
         onBack = onBack,
         onTargetWpmChange = viewModel::updateTargetWordsPerMinute,
         onTargetSecondsPerCutChange = viewModel::updateTargetSecondsPerCut,
@@ -80,6 +95,11 @@ fun SettingsScreen(
         onFontSizeChange = viewModel::updateFontSize,
         onOverlayOpacityChange = viewModel::updateOverlayOpacity,
         onMirrorChange = viewModel::updateMirrorFrontRecording,
+        onAiEngineModeChange = viewModel::updateAiEngineMode,
+        onGeminiApiKeyChange = viewModel::updateGeminiApiKey,
+        onGeminiModelNameChange = viewModel::updateGeminiModelName,
+        onRefreshNanoStatus = viewModel::refreshNanoStatus,
+        onDownloadNanoModel = viewModel::downloadNanoModel,
         onResetDefaults = viewModel::resetToDefaults,
     )
 }
@@ -88,6 +108,8 @@ fun SettingsScreen(
 @Composable
 fun SettingsScreenContent(
     settings: TeleprompterSettings,
+    nanoAvailability: NanoModelAvailability = NanoModelAvailability.UNKNOWN,
+    nanoDownloadState: NanoDownloadState = NanoDownloadState.Idle,
     onBack: () -> Unit,
     onTargetWpmChange: (Int) -> Unit,
     onTargetSecondsPerCutChange: (Float) -> Unit,
@@ -99,6 +121,11 @@ fun SettingsScreenContent(
     onFontSizeChange: (Float) -> Unit,
     onOverlayOpacityChange: (Float) -> Unit,
     onMirrorChange: (Boolean) -> Unit,
+    onAiEngineModeChange: (String) -> Unit = {},
+    onGeminiApiKeyChange: (String) -> Unit = {},
+    onGeminiModelNameChange: (String) -> Unit = {},
+    onRefreshNanoStatus: () -> Unit = {},
+    onDownloadNanoModel: () -> Unit = {},
     onResetDefaults: () -> Unit,
 ) {
     var wpmText by remember { mutableStateOf(settings.targetWordsPerMinute.toString()) }
@@ -613,6 +640,230 @@ fun SettingsScreenContent(
                             checked = settings.mirrorFrontRecording,
                             onCheckedChange = onMirrorChange,
                         )
+                    }
+                }
+            }
+
+            // Section 3: AI Scripting Engine (Hybrid: Gemini Nano + Optional Cloud Gemini + Offline)
+            var apiKeyDraft by remember { mutableStateOf(settings.geminiApiKey) }
+            var showApiKey by remember { mutableStateOf(false) }
+
+            LaunchedEffect(settings.geminiApiKey) {
+                if (apiKeyDraft != settings.geminiApiKey) {
+                    apiKeyDraft = settings.geminiApiKey
+                }
+            }
+
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column {
+                            Text(
+                                text = "AI Scripting Engine",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Hybrid: Cloud Gemini, On-Device Gemini Nano, or Offline VPML Director",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    // Engine preference chips
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Preferred Engine",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                TeleprompterSettings.AI_ENGINE_AUTO to "Auto (Best)",
+                                TeleprompterSettings.AI_ENGINE_ON_DEVICE to "On-Device Nano",
+                                TeleprompterSettings.AI_ENGINE_CLOUD to "Cloud Gemini",
+                                TeleprompterSettings.AI_ENGINE_OFFLINE to "Offline Director",
+                            ).forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = settings.aiEngineMode == mode,
+                                    onClick = { onAiEngineModeChange(mode) },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                    // On-Device Gemini Nano status & download
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Gemini Nano (On-Device)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = nanoAvailability.displayLabel,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (nanoAvailability == NanoModelAvailability.AVAILABLE) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                                IconButton(onClick = onRefreshNanoStatus) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Refresh Gemini Nano status",
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+
+                            if (nanoAvailability == NanoModelAvailability.DOWNLOADABLE) {
+                                FilledTonalButton(
+                                    onClick = onDownloadNanoModel,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Download Gemini Nano Model")
+                                }
+                            }
+
+                            when (val dl = nanoDownloadState) {
+                                is NanoDownloadState.Downloading -> {
+                                    if (dl.totalBytes > 0L) {
+                                        LinearProgressIndicator(
+                                            progress = { dl.progressFraction },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Text(
+                                            text = "Downloading… ${(dl.progressFraction * 100).roundToInt()}%",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        Text(
+                                            text = "Downloading Gemini Nano…",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                is NanoDownloadState.Error -> {
+                                    Text(
+                                        text = dl.message,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                    // Optional Cloud Gemini API configuration
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Cloud Gemini API (Optional)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Add a Gemini API key for richer multi-shot scripts on any phone. Leave blank to stay 100% on-device / offline.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { value ->
+                                apiKeyDraft = value
+                                onGeminiApiKeyChange(value)
+                            },
+                            label = { Text("Gemini API Key") },
+                            placeholder = { Text("AIza…") },
+                            singleLine = true,
+                            visualTransformation = if (showApiKey) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) {
+                                            Icons.Default.VisibilityOff
+                                        } else {
+                                            Icons.Default.Visibility
+                                        },
+                                        contentDescription = if (showApiKey) "Hide API key" else "Show API key",
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOf(
+                                "gemini-2.5-flash" to "Gemini 2.5 Flash",
+                                "gemini-2.5-pro" to "Gemini 2.5 Pro",
+                            ).forEach { (modelId, label) ->
+                                FilterChip(
+                                    selected = settings.geminiModelName == modelId,
+                                    onClick = { onGeminiModelNameChange(modelId) },
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
                     }
                 }
             }

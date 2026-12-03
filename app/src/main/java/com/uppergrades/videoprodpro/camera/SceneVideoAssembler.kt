@@ -27,6 +27,7 @@ import com.uppergrades.videoprodpro.domain.CaptionSegmentInput
 import com.uppergrades.videoprodpro.domain.ClipAudioAnalyzer
 import com.uppergrades.videoprodpro.domain.ClipAudioEnhancerProcessor
 import com.uppergrades.videoprodpro.domain.ClipSilenceTrimmer
+import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.DuckingMusicAudioProcessor
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.ShotColorMatcher
@@ -110,6 +111,7 @@ class SceneVideoAssembler(private val context: Context) {
         clips: List<AssemblyInputClip>,
         outputFile: File,
         autoCropSilence: Boolean = true,
+        cutTightness: CutTightness = CutTightness.DEFAULT,
         colorGrade: VideoColorGrade = VideoColorGrade(),
         matchColorAcrossShots: Boolean = false,
         introClip: IntroClip? = null,
@@ -255,6 +257,7 @@ class SceneVideoAssembler(private val context: Context) {
                         file = clip.file,
                         startHoldSeconds = clip.startHoldSeconds,
                         endHoldSeconds = clip.endHoldSeconds,
+                        cutTightness = cutTightness,
                     )
                     if (detected.totalDurationMs > 0L && detected.endMs > detected.startMs) {
                         trimStartMs = detected.startMs

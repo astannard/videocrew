@@ -71,6 +71,7 @@ dependencies {
 
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.mlkit.genai.prompt)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

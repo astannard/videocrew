@@ -11,6 +11,49 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
+enum class CutTightness(
+    val key: String,
+    val label: String,
+    val leadInPadMs: Long,
+    val tailPadMs: Long,
+    val description: String,
+) {
+    PUNCHY(
+        key = "PUNCHY",
+        label = "Punchy",
+        leadInPadMs = 60L,
+        tailPadMs = 110L,
+        description = "~0.17s gap · snappy angle cuts",
+    ),
+    NATURAL(
+        key = "NATURAL",
+        label = "Natural",
+        leadInPadMs = 110L,
+        tailPadMs = 220L,
+        description = "~0.33s gap · conversational pace",
+    ),
+    RELAXED(
+        key = "RELAXED",
+        label = "Relaxed",
+        leadInPadMs = 150L,
+        tailPadMs = 360L,
+        description = "~0.51s gap · extra breathing room",
+    );
+
+    companion object {
+        val DEFAULT: CutTightness = NATURAL
+
+        fun fromKey(key: String?): CutTightness =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: DEFAULT
+    }
+}
+
+class ClipAudioEnvelope(
+    val bucketRms: FloatArray,
+    val bucketDurationMs: Int,
+    val totalDurationMs: Long,
+)
+
 data class ClipTrimRange(
     val startMs: Long,
     val endMs: Long,
@@ -47,40 +90,64 @@ object ClipSilenceTrimmer {
     private const val MAX_SOFT_START_WALK_BUCKETS = 8
     private const val MAX_SOFT_END_WALK_BUCKETS = 10
 
+    fun extractAudioEnvelope(file: File): ClipAudioEnvelope? {
+        val totalDurationMs = readDurationMs(file)
+        if (!file.exists() || totalDurationMs <= MIN_KEEP_DURATION_MS) return null
+        val buckets = runCatching { extractAudioRmsBuckets(file, totalDurationMs) }
+            .onFailure { Log.w(TAG, "Audio analysis failed for ${file.name}: ${it.localizedMessage}") }
+            .getOrNull()
+            ?: return null
+        if (buckets.isEmpty()) return null
+        return ClipAudioEnvelope(
+            bucketRms = buckets,
+            bucketDurationMs = BUCKET_DURATION_MS,
+            totalDurationMs = totalDurationMs,
+        )
+    }
+
+    fun computeTrimRange(
+        envelope: ClipAudioEnvelope,
+        startHoldSeconds: Float = 0f,
+        endHoldSeconds: Float = 0f,
+        cutTightness: CutTightness = CutTightness.DEFAULT,
+    ): ClipTrimRange {
+        val leadInPadMs = max(
+            cutTightness.leadInPadMs,
+            (startHoldSeconds.coerceAtLeast(0f) * 1000f).toLong(),
+        )
+        val tailPadMs = max(
+            cutTightness.tailPadMs,
+            (endHoldSeconds.coerceAtLeast(0f) * 1000f).toLong(),
+        )
+        return computeTrimRangeMs(
+            bucketRms = envelope.bucketRms,
+            bucketDurationMs = envelope.bucketDurationMs,
+            totalDurationMs = envelope.totalDurationMs,
+            leadInPadMs = leadInPadMs,
+            tailPadMs = tailPadMs,
+            minKeepDurationMs = MIN_KEEP_DURATION_MS,
+        )
+    }
+
     fun detectTrimRange(
         file: File,
         startHoldSeconds: Float = 0f,
         endHoldSeconds: Float = 0f,
+        cutTightness: CutTightness = CutTightness.DEFAULT,
     ): ClipTrimRange {
         val totalDurationMs = readDurationMs(file)
         if (!file.exists() || totalDurationMs <= MIN_KEEP_DURATION_MS) {
             return ClipTrimRange(0L, totalDurationMs.coerceAtLeast(0L), totalDurationMs.coerceAtLeast(0L))
         }
 
-        val leadInPadMs = max(
-            DEFAULT_LEAD_IN_PAD_MS,
-            (startHoldSeconds.coerceAtLeast(0f) * 1000f).toLong(),
-        )
-        val tailPadMs = max(
-            DEFAULT_TAIL_PAD_MS,
-            (endHoldSeconds.coerceAtLeast(0f) * 1000f).toLong(),
-        )
+        val envelope = extractAudioEnvelope(file)
+            ?: return ClipTrimRange(0L, totalDurationMs, totalDurationMs)
 
-        val buckets = runCatching { extractAudioRmsBuckets(file, totalDurationMs) }
-            .onFailure { Log.w(TAG, "Audio analysis failed for ${file.name}: ${it.localizedMessage}") }
-            .getOrNull()
-
-        if (buckets == null || buckets.isEmpty()) {
-            return ClipTrimRange(0L, totalDurationMs, totalDurationMs)
-        }
-
-        return computeTrimRangeMs(
-            bucketRms = buckets,
-            bucketDurationMs = BUCKET_DURATION_MS,
-            totalDurationMs = totalDurationMs,
-            leadInPadMs = leadInPadMs,
-            tailPadMs = tailPadMs,
-            minKeepDurationMs = MIN_KEEP_DURATION_MS,
+        return computeTrimRange(
+            envelope = envelope,
+            startHoldSeconds = startHoldSeconds,
+            endHoldSeconds = endHoldSeconds,
+            cutTightness = cutTightness,
         )
     }
 

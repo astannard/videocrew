@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,10 @@ class PreferencesRepository(private val context: Context) {
         val DEFAULT_WIND_FILTER_ENABLED = booleanPreferencesKey("default_wind_filter_enabled")
         val DEFAULT_MUSIC_VOLUME = floatPreferencesKey("default_music_volume")
         val DEFAULT_BURN_CAPTIONS = booleanPreferencesKey("default_burn_captions")
+        val DEFAULT_CUT_TIGHTNESS = stringPreferencesKey("default_cut_tightness")
+        val AI_ENGINE_MODE = stringPreferencesKey("ai_engine_mode")
+        val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
+        val GEMINI_MODEL_NAME = stringPreferencesKey("gemini_model_name")
     }
 
     val settings: Flow<TeleprompterSettings> = context.teleprompterDataStore.data.map { prefs ->
@@ -73,6 +78,11 @@ class PreferencesRepository(private val context: Context) {
             defaultMusicVolume = (prefs[Keys.DEFAULT_MUSIC_VOLUME] ?: 0.25f)
                 .coerceIn(0.05f, 0.8f),
             defaultBurnCaptions = prefs[Keys.DEFAULT_BURN_CAPTIONS] ?: false,
+            defaultCutTightness = prefs[Keys.DEFAULT_CUT_TIGHTNESS]
+                ?: TeleprompterSettings.DEFAULT_CUT_TIGHTNESS,
+            aiEngineMode = prefs[Keys.AI_ENGINE_MODE] ?: TeleprompterSettings.DEFAULT_AI_ENGINE_MODE,
+            geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
+            geminiModelName = prefs[Keys.GEMINI_MODEL_NAME] ?: TeleprompterSettings.DEFAULT_GEMINI_MODEL,
         )
     }
 
@@ -148,13 +158,27 @@ class PreferencesRepository(private val context: Context) {
         windFilterEnabled: Boolean,
         musicVolume: Float,
         burnCaptions: Boolean,
+        cutTightnessKey: String = TeleprompterSettings.DEFAULT_CUT_TIGHTNESS,
     ) {
         context.teleprompterDataStore.edit {
             it[Keys.DEFAULT_MATCH_AUDIO_LOUDNESS] = matchAudioLoudness
             it[Keys.DEFAULT_WIND_FILTER_ENABLED] = windFilterEnabled
             it[Keys.DEFAULT_MUSIC_VOLUME] = musicVolume.coerceIn(0.05f, 0.8f)
             it[Keys.DEFAULT_BURN_CAPTIONS] = burnCaptions
+            it[Keys.DEFAULT_CUT_TIGHTNESS] = cutTightnessKey
         }
+    }
+
+    suspend fun updateAiEngineMode(mode: String) {
+        context.teleprompterDataStore.edit { it[Keys.AI_ENGINE_MODE] = mode }
+    }
+
+    suspend fun updateGeminiApiKey(apiKey: String) {
+        context.teleprompterDataStore.edit { it[Keys.GEMINI_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun updateGeminiModelName(modelName: String) {
+        context.teleprompterDataStore.edit { it[Keys.GEMINI_MODEL_NAME] = modelName.trim() }
     }
 
     suspend fun resetToDefaults() {

@@ -14,12 +14,22 @@ import com.uppergrades.videoprodpro.data.OutroClip
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.Take
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.domain.AiEngineUsed
+import com.uppergrades.videoprodpro.domain.AiScriptAction
+import com.uppergrades.videoprodpro.domain.AiScriptRequest
+import com.uppergrades.videoprodpro.domain.AiScriptService
+import com.uppergrades.videoprodpro.domain.AiTone
+import com.uppergrades.videoprodpro.domain.ClipAudioEnvelope
 import com.uppergrades.videoprodpro.domain.ClipSilenceTrimmer
+import com.uppergrades.videoprodpro.domain.CutTightness
+import com.uppergrades.videoprodpro.domain.HookVariation
+import com.uppergrades.videoprodpro.domain.ScriptMarkupParser
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.ShotColorMatcher
 import com.uppergrades.videoprodpro.domain.ShotColorProfile
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
 import com.uppergrades.videoprodpro.domain.ZipScriptImporter
+import kotlin.math.roundToInt
 import java.io.File
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
@@ -71,6 +81,7 @@ sealed interface SceneAssemblyUiState {
         val sceneTitle: String,
         val shots: List<AssemblyShotOption>,
         val autoCropSilence: Boolean = true,
+        val cutTightness: CutTightness = CutTightness.DEFAULT,
         val skinRednessReduction: Float = 0f,
         val warmth: Float = 0f,
         val matchColorAcrossShots: Boolean = shots.size >= 2,
@@ -96,8 +107,21 @@ sealed interface SceneAssemblyUiState {
     data class Completed(
         val result: AssembledVideoResult,
         val isExportedToPhotos: Boolean = false,
+        val exportedMediaStoreUri: String? = null,
     ) : SceneAssemblyUiState
 }
+
+data class AiStudioUiState(
+    val isGenerating: Boolean = false,
+    val generatedVpml: String = "",
+    val suggestedTitle: String = "",
+    val engineUsed: AiEngineUsed? = null,
+    val hooks: List<HookVariation> = emptyList(),
+    val parsedShotCount: Int = 0,
+    val estimatedDurationSec: Int = 0,
+    val note: String? = null,
+    val error: String? = null,
+)
 
 class ScenesViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -109,6 +133,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val preferencesRepository = container.preferencesRepository
     private val transitionCatalog = container.transitionCatalog
     private val sceneVideoAssembler = container.sceneVideoAssembler
+    private val aiScriptService = AiScriptService()
     val takeStorageManager = container.takeStorageManager
 
     val scenes: StateFlow<List<Scene>> = sceneRepository.scenes
@@ -127,10 +152,18 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val _assemblyUiState = MutableStateFlow<SceneAssemblyUiState>(SceneAssemblyUiState.Idle)
     val assemblyUiState: StateFlow<SceneAssemblyUiState> = _assemblyUiState.asStateFlow()
 
+    private val _aiStudioState = MutableStateFlow(AiStudioUiState())
+    val aiStudioState: StateFlow<AiStudioUiState> = _aiStudioState.asStateFlow()
+
+    private val _isEditorAiBusy = MutableStateFlow(false)
+    val isEditorAiBusy: StateFlow<Boolean> = _isEditorAiBusy.asStateFlow()
+
     private var assemblyJob: Job? = null
+    private var aiStudioJob: Job? = null
     private var shotColorAnalysisJob: Job? = null
     private var shotTrimAnalysisJob: Job? = null
     private var cachedShotColorProfiles: Map<String, ShotColorProfile> = emptyMap()
+    private var cachedShotAudioEnvelopes: Map<String, ClipAudioEnvelope> = emptyMap()
 
     fun importZipUri(uri: Uri) {
         viewModelScope.launch {
@@ -330,12 +363,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val currentSettings = settings.value
+        val initialCutTightness = CutTightness.fromKey(currentSettings.defaultCutTightness)
         val shouldAnalyzeColors = options.size >= 2
         cachedShotColorProfiles = emptyMap()
+        cachedShotAudioEnvelopes = emptyMap()
         _assemblyUiState.value = SceneAssemblyUiState.Configuring(
             sceneTitle = sceneGroupTitle,
             shots = options,
             autoCropSilence = true,
+            cutTightness = initialCutTightness,
             skinRednessReduction = currentSettings.defaultSkinRednessReduction,
             warmth = currentSettings.defaultColorWarmth,
             matchColorAcrossShots = shouldAnalyzeColors,
@@ -370,41 +406,73 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Precompute initial auto-crop trim ranges per shot so the user can visually nudge them live
+        // Precompute audio envelopes & initial auto-crop trim ranges per shot so switching
+        // Cut Tightness presets or nudging RangeSlider handles updates instantaneously.
         shotTrimAnalysisJob?.cancel()
         shotTrimAnalysisJob = viewModelScope.launch {
-            val trimsBySceneId = withContext(Dispatchers.IO) {
-                options.associate { shot ->
-                    val range = ClipSilenceTrimmer.detectTrimRange(
-                        file = File(shot.filePath),
-                        startHoldSeconds = shot.startHoldSeconds,
-                        endHoldSeconds = shot.endHoldSeconds,
-                    )
-                    shot.sceneId to range
-                }
+            val envelopesBySceneId = withContext(Dispatchers.IO) {
+                options.mapNotNull { shot ->
+                    ClipSilenceTrimmer.extractAudioEnvelope(File(shot.filePath))
+                        ?.let { shot.sceneId to it }
+                }.toMap()
             }
+            cachedShotAudioEnvelopes = envelopesBySceneId
             val latest = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return@launch
             _assemblyUiState.value = latest.copy(
-                shots = latest.shots.map { shot ->
-                    val detected = trimsBySceneId[shot.sceneId]
-                    if (detected != null && detected.totalDurationMs > 0L) {
-                        shot.copy(
-                            durationMs = detected.totalDurationMs,
-                            autoTrimStartMs = detected.startMs,
-                            autoTrimEndMs = detected.endMs,
-                        )
-                    } else {
-                        shot
-                    }
-                },
+                shots = applyCutTightnessToShots(
+                    shots = latest.shots,
+                    envelopes = envelopesBySceneId,
+                    cutTightness = latest.cutTightness,
+                ),
                 isAnalyzingTrims = false,
             )
+        }
+    }
+
+    private fun applyCutTightnessToShots(
+        shots: List<AssemblyShotOption>,
+        envelopes: Map<String, ClipAudioEnvelope>,
+        cutTightness: CutTightness,
+    ): List<AssemblyShotOption> = shots.map { shot ->
+        val envelope = envelopes[shot.sceneId]
+        if (envelope != null && envelope.totalDurationMs > 0L) {
+            val detected = ClipSilenceTrimmer.computeTrimRange(
+                envelope = envelope,
+                startHoldSeconds = shot.startHoldSeconds,
+                endHoldSeconds = shot.endHoldSeconds,
+                cutTightness = cutTightness,
+            )
+            shot.copy(
+                durationMs = detected.totalDurationMs,
+                autoTrimStartMs = detected.startMs,
+                autoTrimEndMs = detected.endMs,
+            )
+        } else {
+            shot
         }
     }
 
     fun toggleGlobalAutoCrop() {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
         _assemblyUiState.value = current.copy(autoCropSilence = !current.autoCropSilence)
+    }
+
+    fun updateAssemblyCutTightness(tightness: CutTightness) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        if (current.cutTightness == tightness) return
+        val updatedShots = if (cachedShotAudioEnvelopes.isNotEmpty()) {
+            applyCutTightnessToShots(
+                shots = current.shots,
+                envelopes = cachedShotAudioEnvelopes,
+                cutTightness = tightness,
+            )
+        } else {
+            current.shots
+        }
+        _assemblyUiState.value = current.copy(
+            cutTightness = tightness,
+            shots = updatedShots,
+        )
     }
 
     fun toggleMatchColorAcrossShots() {
@@ -694,6 +762,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 windFilterEnabled = current.windFilterEnabled,
                 musicVolume = current.musicVolume,
                 burnCaptions = current.burnCaptions,
+                cutTightnessKey = current.cutTightness.key,
             )
         }
 
@@ -729,6 +798,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             sceneGroupTitle = current.sceneTitle,
             clips = clips,
             autoCropSilence = current.autoCropSilence,
+            cutTightness = current.cutTightness,
             colorGrade = colorGrade,
             matchColorAcrossShots = shouldMatchColors,
             introClip = selectedIntro,
@@ -775,6 +845,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             sceneGroupTitle = sceneGroupTitle,
             clips = clips,
             autoCropSilence = autoCropSilence,
+            cutTightness = CutTightness.fromKey(currentSettings.defaultCutTightness),
             colorGrade = colorGrade,
             matchColorAcrossShots = matchColorAcrossShots,
             matchAudioLoudness = currentSettings.defaultMatchAudioLoudness,
@@ -787,6 +858,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         sceneGroupTitle: String,
         clips: List<AssemblyInputClip>,
         autoCropSilence: Boolean,
+        cutTightness: CutTightness = CutTightness.DEFAULT,
         colorGrade: VideoColorGrade = VideoColorGrade(),
         matchColorAcrossShots: Boolean = false,
         introClip: IntroClip? = null,
@@ -815,6 +887,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     clips = clips,
                     outputFile = outputFile,
                     autoCropSilence = autoCropSilence,
+                    cutTightness = cutTightness,
                     colorGrade = colorGrade,
                     matchColorAcrossShots = matchColorAcrossShots,
                     introClip = introClip,
@@ -855,10 +928,13 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 sourceFile = File(result.filePath),
                 displayName = result.displayName,
             )
-            res.onSuccess {
+            res.onSuccess { exportedUri ->
                 val current = _assemblyUiState.value
                 if (current is SceneAssemblyUiState.Completed && current.result.filePath == result.filePath) {
-                    _assemblyUiState.value = current.copy(isExportedToPhotos = true)
+                    _assemblyUiState.value = current.copy(
+                        isExportedToPhotos = true,
+                        exportedMediaStoreUri = exportedUri.toString(),
+                    )
                 }
                 _messages.tryEmit("Saved \"${result.displayName}\" to Photos (Movies/VideoProdPro)")
             }.onFailure { err ->
@@ -869,6 +945,196 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissAssembledVideo() {
         _assemblyUiState.value = SceneAssemblyUiState.Idle
+    }
+
+    fun generateVpmlFromIdea(
+        topic: String,
+        bullets: String,
+        targetDurationSec: Int,
+        tone: AiTone,
+    ) {
+        if (topic.isBlank() && bullets.isBlank()) {
+            _aiStudioState.value = _aiStudioState.value.copy(
+                error = "Enter a topic or a few bullet points first.",
+            )
+            return
+        }
+        aiStudioJob?.cancel()
+        aiStudioJob = viewModelScope.launch {
+            _aiStudioState.value = _aiStudioState.value.copy(
+                isGenerating = true,
+                error = null,
+                note = null,
+            )
+            val currentSettings = settings.value
+            val request = AiScriptRequest(
+                action = AiScriptAction.GENERATE_FROM_IDEA,
+                topicOrTitle = topic.trim(),
+                notesOrScript = bullets.trim(),
+                targetDurationSec = targetDurationSec,
+                tone = tone,
+                targetWpm = currentSettings.targetWordsPerMinute,
+                targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+            )
+            val result = aiScriptService.runAction(request, currentSettings)
+            result.onSuccess { res ->
+                val (shotCount, estSec) = inspectVpmlStats(res.vpmlScript, currentSettings)
+                _aiStudioState.value = AiStudioUiState(
+                    isGenerating = false,
+                    generatedVpml = res.vpmlScript,
+                    suggestedTitle = res.suggestedTitle,
+                    engineUsed = res.engineUsed,
+                    parsedShotCount = shotCount,
+                    estimatedDurationSec = estSec,
+                    note = res.note,
+                )
+            }.onFailure { err ->
+                _aiStudioState.value = _aiStudioState.value.copy(
+                    isGenerating = false,
+                    error = err.localizedMessage ?: "AI script generation failed",
+                )
+            }
+        }
+    }
+
+    fun generateHooksInStudio(
+        topic: String,
+        notes: String,
+        tone: AiTone,
+    ) {
+        if (topic.isBlank() && notes.isBlank()) {
+            _aiStudioState.value = _aiStudioState.value.copy(
+                error = "Enter a topic or context to brainstorm hooks.",
+            )
+            return
+        }
+        aiStudioJob?.cancel()
+        aiStudioJob = viewModelScope.launch {
+            _aiStudioState.value = _aiStudioState.value.copy(
+                isGenerating = true,
+                error = null,
+                note = null,
+            )
+            val currentSettings = settings.value
+            val request = AiScriptRequest(
+                action = AiScriptAction.GENERATE_HOOKS,
+                topicOrTitle = topic.trim(),
+                notesOrScript = notes.trim(),
+                tone = tone,
+                targetWpm = currentSettings.targetWordsPerMinute,
+                targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+            )
+            val result = aiScriptService.runAction(request, currentSettings)
+            result.onSuccess { res ->
+                _aiStudioState.value = _aiStudioState.value.copy(
+                    isGenerating = false,
+                    suggestedTitle = res.suggestedTitle,
+                    engineUsed = res.engineUsed,
+                    hooks = res.hooks,
+                    note = res.note,
+                    error = null,
+                )
+            }.onFailure { err ->
+                _aiStudioState.value = _aiStudioState.value.copy(
+                    isGenerating = false,
+                    error = err.localizedMessage ?: "Hook generation failed",
+                )
+            }
+        }
+    }
+
+    fun updateStudioDraftVpml(vpml: String) {
+        val (shotCount, estSec) = inspectVpmlStats(vpml, settings.value)
+        _aiStudioState.value = _aiStudioState.value.copy(
+            generatedVpml = vpml,
+            parsedShotCount = shotCount,
+            estimatedDurationSec = estSec,
+        )
+    }
+
+    fun clearAiStudioState() {
+        aiStudioJob?.cancel()
+        aiStudioJob = null
+        _aiStudioState.value = AiStudioUiState()
+    }
+
+    fun enhanceEditorScript(
+        action: AiScriptAction,
+        title: String,
+        currentScript: String,
+        onScriptReady: (String) -> Unit,
+        onHooksReady: (List<HookVariation>) -> Unit = {},
+    ) {
+        if (_isEditorAiBusy.value) return
+        if (action != AiScriptAction.GENERATE_HOOKS && currentScript.isBlank()) {
+            _messages.tryEmit("Write or paste some script text first")
+            return
+        }
+        if (action == AiScriptAction.GENERATE_HOOKS && title.isBlank() && currentScript.isBlank()) {
+            _messages.tryEmit("Add a scene title or script first to generate hooks")
+            return
+        }
+        viewModelScope.launch {
+            _isEditorAiBusy.value = true
+            try {
+                val currentSettings = settings.value
+                val currentWords = ScriptMarkupParser.parse(currentScript).spokenScript
+                    .trim()
+                    .split(Regex("\\s+"))
+                    .count { it.isNotBlank() }
+                val currentEstSec = currentSettings.estimatedDurationSeconds(currentWords).roundToInt()
+                val tightenTargetSec = (currentEstSec * 0.72f).roundToInt().coerceIn(15, 180)
+                val request = AiScriptRequest(
+                    action = action,
+                    topicOrTitle = title.trim(),
+                    notesOrScript = currentScript,
+                    targetDurationSec = tightenTargetSec,
+                    tone = AiTone.WARM_CONFIDENT,
+                    targetWpm = currentSettings.targetWordsPerMinute,
+                    targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                )
+                val result = aiScriptService.runAction(request, currentSettings)
+                result.onSuccess { res ->
+                    if (action == AiScriptAction.GENERATE_HOOKS) {
+                        onHooksReady(res.hooks)
+                    } else {
+                        onScriptReady(res.vpmlScript)
+                    }
+                    val engineNote = res.note ?: "Enhanced with ${res.engineUsed.displayLabel}"
+                    _messages.tryEmit(engineNote)
+                }.onFailure { err ->
+                    _messages.tryEmit(err.localizedMessage ?: "AI enhancement failed")
+                }
+            } finally {
+                _isEditorAiBusy.value = false
+            }
+        }
+    }
+
+    private fun inspectVpmlStats(
+        vpml: String,
+        currentSettings: TeleprompterSettings,
+    ): Pair<Int, Int> {
+        if (vpml.isBlank()) return 0 to 0
+        val multi = ScriptMarkupParser.parseMultiShot(vpml, transitionCatalog = transitionCatalog)
+        val totalWords = if (multi.isNotEmpty()) {
+            multi.sumOf { shot ->
+                shot.parsedScript.spokenScript.trim().split(Regex("\\s+")).count { it.isNotBlank() }
+            }
+        } else {
+            ScriptMarkupParser.parse(vpml, transitionCatalog).spokenScript
+                .trim()
+                .split(Regex("\\s+"))
+                .count { it.isNotBlank() }
+        }
+        val shotCount = if (multi.isNotEmpty()) multi.size else 1
+        val estSec = currentSettings.estimatedDurationSeconds(totalWords).roundToInt()
+        return shotCount to estSec
+    }
+
+    override fun onCleared() {
+        aiStudioJob?.cancel()
+        aiScriptService.close()
     }
 
     private fun queryDisplayName(uri: Uri): String? {

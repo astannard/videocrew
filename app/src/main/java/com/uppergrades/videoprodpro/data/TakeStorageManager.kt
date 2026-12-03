@@ -97,25 +97,37 @@ class TakeStorageManager(private val context: Context) {
     }
 
     fun createShareIntent(take: Take): Intent? =
-        createShareIntentForFile(File(take.filePath), take.displayName)
+        createShareIntentForFile(
+            file = File(take.filePath),
+            displayName = take.displayName,
+            preferredMediaStoreUri = take.exportedMediaStoreUri,
+        )
 
     fun createShareIntentForFile(
         file: File,
         displayName: String,
         mimeType: String = "video/mp4",
+        preferredMediaStoreUri: String? = null,
     ): Intent? {
-        if (!file.exists()) return null
+        val uri = resolveShareUri(
+            file = file,
+            displayName = displayName,
+            preferredMediaStoreUri = preferredMediaStoreUri,
+        ) ?: return null
 
-        val uri = FileProvider.getUriForFile(context, authority, file, displayName)
+        val clipData = ClipData.newUri(context.contentResolver, displayName, uri)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_TITLE, displayName)
             putExtra(Intent.EXTRA_SUBJECT, displayName)
-            clipData = ClipData.newRawUri(displayName, uri)
+            this.clipData = clipData
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return Intent.createChooser(sendIntent, "Share $displayName")
+        return Intent.createChooser(sendIntent, "Share $displayName").apply {
+            this.clipData = clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
     }
 
     fun createMultiShareIntent(takes: List<Take>): Intent? {
@@ -126,14 +138,19 @@ class TakeStorageManager(private val context: Context) {
         val uris = ArrayList<Uri>(existingTakes.size)
         var clipData: ClipData? = null
         for (take in existingTakes) {
-            val uri = FileProvider.getUriForFile(context, authority, File(take.filePath), take.displayName)
+            val uri = resolveShareUri(
+                file = File(take.filePath),
+                displayName = take.displayName,
+                preferredMediaStoreUri = take.exportedMediaStoreUri,
+            ) ?: continue
             uris.add(uri)
             if (clipData == null) {
-                clipData = ClipData.newRawUri(take.displayName, uri)
+                clipData = ClipData.newUri(context.contentResolver, take.displayName, uri)
             } else {
                 clipData.addItem(ClipData.Item(uri))
             }
         }
+        if (uris.isEmpty()) return null
 
         val sendIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
             type = "video/mp4"
@@ -141,6 +158,38 @@ class TakeStorageManager(private val context: Context) {
             this.clipData = clipData
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return Intent.createChooser(sendIntent, "Share ${existingTakes.size} takes")
+        return Intent.createChooser(sendIntent, "Share ${uris.size} takes").apply {
+            this.clipData = clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
     }
+
+    private fun resolveShareUri(
+        file: File,
+        displayName: String,
+        preferredMediaStoreUri: String? = null,
+    ): Uri? {
+        // Prefer an existing public MediaStore URI if already saved to Photos (some share
+        // receivers such as LocalSend handle MediaStore URIs more reliably than sandboxed FileProvider URIs).
+        if (!preferredMediaStoreUri.isNullOrBlank()) {
+            val mediaUri = runCatching { Uri.parse(preferredMediaStoreUri) }.getOrNull()
+            if (mediaUri != null && canReadUri(mediaUri)) {
+                return mediaUri
+            }
+        }
+        if (!file.exists()) return null
+
+        // Use the clean 3-arg FileProvider URI (no `?displayName=...` query string) whenever
+        // the file's on-disk name already matches displayName, avoiding URI-parsing errors in
+        // third-party share receivers (e.g. LocalSend).
+        return if (file.name == displayName) {
+            FileProvider.getUriForFile(context, authority, file)
+        } else {
+            FileProvider.getUriForFile(context, authority, file, displayName)
+        }
+    }
+
+    private fun canReadUri(uri: Uri): Boolean = runCatching {
+        context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+    }.getOrDefault(false)
 }

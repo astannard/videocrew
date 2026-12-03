@@ -105,6 +105,10 @@ data class TeleprompterSettings(
     val defaultWindFilterEnabled: Boolean = false,
     val defaultMusicVolume: Float = 0.25f,
     val defaultBurnCaptions: Boolean = false,
+    val defaultCutTightness: String = DEFAULT_CUT_TIGHTNESS,
+    val aiEngineMode: String = DEFAULT_AI_ENGINE_MODE,
+    val geminiApiKey: String = "",
+    val geminiModelName: String = DEFAULT_GEMINI_MODEL,
 ) {
     /** Average number of spoken words expected per camera cut based on target pacing. */
     val targetWordsPerCut: Float
@@ -136,6 +140,15 @@ data class TeleprompterSettings(
         const val DEFAULT_SILENCE_STOP_SECONDS = 2.0f
         const val MIN_SILENCE_STOP_SECONDS = 0.8f
         const val MAX_SILENCE_STOP_SECONDS = 5.0f
+
+        const val AI_ENGINE_AUTO = "AUTO"
+        const val AI_ENGINE_ON_DEVICE = "ON_DEVICE"
+        const val AI_ENGINE_CLOUD = "CLOUD"
+        const val AI_ENGINE_OFFLINE = "OFFLINE"
+
+        const val DEFAULT_AI_ENGINE_MODE = AI_ENGINE_AUTO
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_CUT_TIGHTNESS = "NATURAL"
     }
 }
 

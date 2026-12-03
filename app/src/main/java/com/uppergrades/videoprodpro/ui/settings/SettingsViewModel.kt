@@ -5,20 +5,83 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.VideoProdProApp
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.domain.AiScriptService
+import com.uppergrades.videoprodpro.domain.NanoDownloadState
+import com.uppergrades.videoprodpro.domain.NanoModelAvailability
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val preferencesRepository = (application as VideoProdProApp).container.preferencesRepository
+    private val aiScriptService = AiScriptService()
 
     val settings: StateFlow<TeleprompterSettings> = preferencesRepository.settings.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = TeleprompterSettings(),
     )
+
+    private val _nanoAvailability = MutableStateFlow(NanoModelAvailability.UNKNOWN)
+    val nanoAvailability: StateFlow<NanoModelAvailability> = _nanoAvailability.asStateFlow()
+
+    private val _nanoDownloadState = MutableStateFlow<NanoDownloadState>(NanoDownloadState.Idle)
+    val nanoDownloadState: StateFlow<NanoDownloadState> = _nanoDownloadState.asStateFlow()
+
+    private var nanoDownloadJob: Job? = null
+
+    init {
+        refreshNanoStatus()
+    }
+
+    fun refreshNanoStatus() {
+        viewModelScope.launch {
+            _nanoAvailability.value = NanoModelAvailability.UNKNOWN
+            _nanoAvailability.value = aiScriptService.checkNanoAvailability()
+        }
+    }
+
+    fun downloadNanoModel() {
+        if (nanoDownloadJob?.isActive == true) return
+        nanoDownloadJob = viewModelScope.launch {
+            _nanoAvailability.value = NanoModelAvailability.DOWNLOADING
+            aiScriptService.downloadNanoModel().collect { state ->
+                _nanoDownloadState.value = state
+                when (state) {
+                    is NanoDownloadState.Completed -> {
+                        _nanoAvailability.value = aiScriptService.checkNanoAvailability()
+                    }
+                    is NanoDownloadState.Error -> {
+                        _nanoAvailability.value = aiScriptService.checkNanoAvailability()
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun updateAiEngineMode(mode: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateAiEngineMode(mode)
+        }
+    }
+
+    fun updateGeminiApiKey(apiKey: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateGeminiApiKey(apiKey)
+        }
+    }
+
+    fun updateGeminiModelName(modelName: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateGeminiModelName(modelName)
+        }
+    }
 
     fun updateTargetWordsPerMinute(wpm: Int) {
         viewModelScope.launch {
@@ -84,5 +147,11 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             preferencesRepository.resetToDefaults()
         }
+    }
+
+    override fun onCleared() {
+        nanoDownloadJob?.cancel()
+        aiScriptService.close()
+        super.onCleared()
     }
 }
