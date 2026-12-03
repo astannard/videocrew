@@ -714,6 +714,36 @@ fun SettingsScreenContent(
                                 )
                             }
                         }
+
+                        if (settings.aiEngineMode == TeleprompterSettings.AI_ENGINE_ON_DEVICE &&
+                            nanoAvailability == NanoModelAvailability.UNAVAILABLE
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = if (settings.geminiApiKey.isNotBlank()) {
+                                            "Gemini Nano isn’t supported on this device, so On-Device mode falls back to offline templates instead of using your Cloud API key."
+                                        } else {
+                                            "Gemini Nano isn’t supported on this device. Switch to Auto (Best) and add a Gemini API key for real AI scripts."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                    FilledTonalButton(
+                                        onClick = { onAiEngineModeChange(TeleprompterSettings.AI_ENGINE_AUTO) },
+                                    ) {
+                                        Text("Switch to Auto (Best)")
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
@@ -827,7 +857,7 @@ fun SettingsScreenContent(
                                 onGeminiApiKeyChange(value)
                             },
                             label = { Text("Gemini API Key") },
-                            placeholder = { Text("AIza…") },
+                            placeholder = { Text("AQ.… or AIza…") },
                             singleLine = true,
                             visualTransformation = if (showApiKey) {
                                 VisualTransformation.None
@@ -854,8 +884,9 @@ fun SettingsScreenContent(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             listOf(
-                                "gemini-2.5-flash" to "Gemini 2.5 Flash",
-                                "gemini-2.5-pro" to "Gemini 2.5 Pro",
+                                "gemini-flash-lite-latest" to "Flash-Lite (Fast)",
+                                "gemini-3.5-flash" to "Gemini 3.5 Flash",
+                                "gemini-pro-latest" to "Gemini Pro (Paid)",
                             ).forEach { (modelId, label) ->
                                 FilterChip(
                                     selected = settings.geminiModelName == modelId,

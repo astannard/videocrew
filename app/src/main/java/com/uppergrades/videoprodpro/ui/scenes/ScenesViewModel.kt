@@ -966,7 +966,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 error = null,
                 note = null,
             )
-            val currentSettings = settings.value
+            val currentSettings = preferencesRepository.getSettings()
             val request = AiScriptRequest(
                 action = AiScriptAction.GENERATE_FROM_IDEA,
                 topicOrTitle = topic.trim(),
@@ -1015,7 +1015,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 error = null,
                 note = null,
             )
-            val currentSettings = settings.value
+            val currentSettings = preferencesRepository.getSettings()
             val request = AiScriptRequest(
                 action = AiScriptAction.GENERATE_HOOKS,
                 topicOrTitle = topic.trim(),
@@ -1058,6 +1058,13 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         _aiStudioState.value = AiStudioUiState()
     }
 
+    fun switchToAutoCloudEngine(onSwitched: () -> Unit = {}) {
+        viewModelScope.launch {
+            preferencesRepository.updateAiEngineMode(TeleprompterSettings.AI_ENGINE_AUTO)
+            onSwitched()
+        }
+    }
+
     fun enhanceEditorScript(
         action: AiScriptAction,
         title: String,
@@ -1077,7 +1084,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _isEditorAiBusy.value = true
             try {
-                val currentSettings = settings.value
+                val currentSettings = preferencesRepository.getSettings()
                 val currentWords = ScriptMarkupParser.parse(currentScript).spokenScript
                     .trim()
                     .split(Regex("\\s+"))

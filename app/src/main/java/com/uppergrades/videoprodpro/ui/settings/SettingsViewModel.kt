@@ -74,6 +74,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateGeminiApiKey(apiKey: String) {
         viewModelScope.launch {
             preferencesRepository.updateGeminiApiKey(apiKey)
+            if (apiKey.trim().isNotBlank() &&
+                settings.value.aiEngineMode == TeleprompterSettings.AI_ENGINE_ON_DEVICE &&
+                _nanoAvailability.value == NanoModelAvailability.UNAVAILABLE
+            ) {
+                preferencesRepository.updateAiEngineMode(TeleprompterSettings.AI_ENGINE_AUTO)
+            }
         }
     }
 

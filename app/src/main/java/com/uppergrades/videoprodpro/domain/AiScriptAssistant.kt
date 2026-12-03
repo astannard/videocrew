@@ -27,6 +27,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -73,7 +74,7 @@ enum class AiScriptAction(val label: String) {
 enum class AiEngineUsed(val displayLabel: String) {
     CLOUD_GEMINI("Cloud Gemini"),
     ON_DEVICE_NANO("Gemini Nano (On-Device)"),
-    OFFLINE_DIRECTOR("Offline VPML Director"),
+    OFFLINE_DIRECTOR("Offline Template (No AI)"),
 }
 
 enum class NanoModelAvailability(val displayLabel: String) {
@@ -131,6 +132,15 @@ data class AiScriptResult(
  */
 object AiPromptBuilder {
 
+    const val CLOUD_SYSTEM_INSTRUCTION = """You are an elite short-form video director and spoken-word scriptwriter for solo creators filming on a phone teleprompter.
+Write scripts designed for the human voice — conversational, crisp, vivid, and rhythmic, never essay prose or corporate fluff.
+Strict craft rules:
+- Open with immediate tension, a sharp observation, a relatable misconception, or a concrete payoff. NEVER open with clichés like "Stop scrolling", "In today's video", "Want to make X feel effortless", "Hey guys", or "Let's dive in".
+- Keep sentences short and breathable (6–16 words). Use contractions naturally ("you'll", "don't", "it's").
+- Deliver real, concrete value specific to the topic — expand rough notes into sharp examples and clear takeaways instead of repeating generic filler.
+- Match camera framing, pacing, and transitions to emotional shifts in the script.
+- Always follow the requested output format exactly with zero markdown code fences and zero extra commentary."""
+
     private const val COMPACT_VPML_EXAMPLE = """---
 title: Focus Tip
 camera: front
@@ -147,50 +157,108 @@ camera: front
   <hold sec="0.5" end="true" />
 </shot>"""
 
-    fun buildPrompt(request: AiScriptRequest): String {
+    private const val CLOUD_VPML_EXAMPLE = """---
+title: Why Exposure Locks Save Your Shoots
+camera: front
+---
+<shot id="1" title="Hook" zoom="1.0x">
+  <dir when="start" tone="warm">Direct eye contact, calm authority</dir>
+  Have you ever watched a clip back and wondered why the brightness keeps flickering every time you move?
+  <look-off role="exit" dir="left" />
+</shot>
+
+<shot id="2" title="The Cause" zoom="1.3x">
+  <look-off role="entry" dir="left" />
+  Your phone is constantly recalculating exposure mid-sentence. Even raising a hand shifts your skin tone.
+  <punch-in />
+</shot>
+
+<shot id="3" title="The Fix" zoom="1.5x">
+  <dir when="start" tone="warm">Lean in slightly on the key step</dir>
+  Before you hit record, tap and hold on your face for two seconds until you see the lock icon.
+  <angle-30 role="exit" dir="left" />
+</shot>
+
+<shot id="4" title="Payoff" zoom="1.0x">
+  <angle-30 role="entry" dir="left" />
+  One lock at the start gives every cut the exact same studio look — no fixing it in the edit.
+  <hold sec="0.6" end="true" />
+</shot>"""
+
+    fun buildPrompt(
+        request: AiScriptRequest,
+        forCloud: Boolean = false,
+    ): String {
         val safeDuration = request.targetDurationSec.coerceIn(10, 300)
         val safeWpm = request.targetWpm.coerceIn(
             TeleprompterSettings.MIN_TARGET_WPM,
             TeleprompterSettings.MAX_TARGET_WPM,
         )
         val targetWords = ((safeDuration / 60f) * safeWpm).roundToInt().coerceAtLeast(25)
+        val maxShots = if (forCloud) 12 else 8
         val shotCount = (safeDuration / request.targetSecondsPerCut.coerceIn(2.5f, 12f))
             .roundToInt()
-            .coerceIn(3, 8)
-        val wordsPerShot = (targetWords / shotCount).coerceIn(10, 35)
+            .coerceIn(4, maxShots)
+        val wordsPerShot = (targetWords / shotCount).coerceIn(10, 32)
+        val example = if (forCloud) CLOUD_VPML_EXAMPLE else COMPACT_VPML_EXAMPLE
 
         return when (request.action) {
             AiScriptAction.GENERATE_FROM_IDEA -> buildString {
-                appendLine("## Role")
-                appendLine("You write spoken teleprompter scripts in VPML v1.1 for solo mobile video creators.")
-                appendLine("## Rules")
-                appendLine("- Output ONLY raw VPML (no markdown fences, no commentary).")
-                appendLine("- Start with YAML frontmatter (title, camera: front).")
-                appendLine("- Write $shotCount sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.5x\"> blocks.")
-                appendLine("- Alternate zoom between 1.0x and 1.5x across consecutive shots.")
-                appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, ${safeDuration}s at $safeWpm WPM).")
-                appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
-                appendLine("- Include <dir when=\"start\" tone=\"${request.tone.directionTone}\"> on shot 1, natural transition tags like <look-off /> or <punch-in />, and <hold sec=\"0.5\" end=\"true\" /> on the final shot.")
-                appendLine("## Format Example")
-                appendLine(COMPACT_VPML_EXAMPLE)
-                appendLine("## Topic")
-                appendLine(request.topicOrTitle.ifBlank { "Creator Video" })
-                if (request.notesOrScript.isNotBlank()) {
-                    appendLine("## Key Points")
-                    appendLine(request.notesOrScript.trim())
+                if (forCloud) {
+                    appendLine("## Task")
+                    appendLine("Write a complete, ready-to-film VPML v1.1 multi-shot teleprompter script that feels genuinely written by a top educator/creator — specific, human, engaging, and effortless to speak aloud.")
+                    appendLine("## Pacing & Structure")
+                    appendLine("- Output ONLY raw VPML (no markdown code fences, no intro or outro commentary).")
+                    appendLine("- Start with YAML frontmatter containing a sharp, natural `title:` and `camera: front`.")
+                    appendLine("- Write $shotCount sequential `<shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\">` blocks.")
+                    appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, fitting ${safeDuration}s at $safeWpm WPM).")
+                    appendLine("- Story arc: Shot 1 = compelling specific hook; middle shots = crisp, concrete points with real examples/insights; final shot = memorable takeaway or natural CTA.")
+                    appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
+                    appendLine("## VPML Directing Rules")
+                    appendLine("- Alternate `zoom` across consecutive shots (1.0x, 1.3x, 1.5x) so every cut feels intentional.")
+                    appendLine("- Use short, practical `<dir when=\"start\" tone=\"${request.tone.directionTone}\">...</dir>` performance cues on key emotional shifts (not identical on every shot).")
+                    appendLine("- Vary visual transitions cleanly between shots using paired tags (`<look-off role=\"exit\" dir=\"left\" />` -> `<look-off role=\"entry\" dir=\"left\" />`, `<angle-30 role=\"exit\" dir=\"left\" />` -> `<angle-30 role=\"entry\" dir=\"left\" />`) or single tags (`<punch-in />`, `<pull-back />`, `<nod-cut />`).")
+                    appendLine("- End the final shot with `<hold sec=\"0.6\" end=\"true\" />`.")
+                    appendLine("## Example Output")
+                    appendLine(example)
+                    appendLine("## Topic")
+                    appendLine(request.topicOrTitle.ifBlank { "Creator Video" })
+                    if (request.notesOrScript.isNotBlank()) {
+                        appendLine("## Creator's Key Points (weave all of these in naturally with concrete detail)")
+                        appendLine(request.notesOrScript.trim())
+                    }
+                } else {
+                    appendLine("## Role")
+                    appendLine("You write spoken teleprompter scripts in VPML v1.1 for solo mobile video creators.")
+                    appendLine("## Rules")
+                    appendLine("- Output ONLY raw VPML (no markdown fences, no commentary).")
+                    appendLine("- Start with YAML frontmatter (title, camera: front).")
+                    appendLine("- Write $shotCount sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.5x\"> blocks.")
+                    appendLine("- Alternate zoom between 1.0x and 1.5x across consecutive shots.")
+                    appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, ${safeDuration}s at $safeWpm WPM).")
+                    appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
+                    appendLine("- Include <dir when=\"start\" tone=\"${request.tone.directionTone}\"> on shot 1, natural transition tags like <look-off /> or <punch-in />, and <hold sec=\"0.5\" end=\"true\" /> on the final shot.")
+                    appendLine("## Format Example")
+                    appendLine(example)
+                    appendLine("## Topic")
+                    appendLine(request.topicOrTitle.ifBlank { "Creator Video" })
+                    if (request.notesOrScript.isNotBlank()) {
+                        appendLine("## Key Points")
+                        appendLine(request.notesOrScript.trim())
+                    }
                 }
             }
 
             AiScriptAction.AUTO_DIRECT_SHOTS -> buildString {
                 appendLine("## Role")
-                appendLine("Convert this spoken script into a multi-shot VPML v1.1 teleprompter script.")
+                appendLine("Convert this spoken script into a dynamic multi-shot VPML v1.1 teleprompter script.")
                 appendLine("## Rules")
-                appendLine("- Keep the speaker's meaning and natural spoken wording intact.")
+                appendLine("- Preserve the speaker's exact voice, meaning, and wording — only break into visual beats.")
                 appendLine("- Output ONLY raw VPML (no markdown fences or explanation).")
-                appendLine("- Split into sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.5x\"> blocks of ~${wordsPerShot} words each.")
-                appendLine("- Alternate zoom between 1.0x and 1.5x, add short <dir when=\"start\" tone=\"${request.tone.directionTone}\"> cues and <hold sec=\"0.5\" end=\"true\" /> at the end.")
+                appendLine("- Split into sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks of ~${wordsPerShot} words each, breaking at natural thought boundaries.")
+                appendLine("- Alternate zoom between 1.0x, 1.3x, and 1.5x; add concise <dir when=\"start\" tone=\"${request.tone.directionTone}\"> cues, varied transitions (<look-off />, <punch-in />, <angle-30 />, <nod-cut />), and <hold sec=\"0.6\" end=\"true\" /> on the last shot.")
                 appendLine("## Format Example")
-                appendLine(COMPACT_VPML_EXAMPLE)
+                appendLine(example)
                 appendLine("## Title")
                 appendLine(request.topicOrTitle.ifBlank { "Untitled Scene" })
                 appendLine("## Script")
@@ -199,26 +267,27 @@ camera: front
 
             AiScriptAction.GENERATE_HOOKS -> buildString {
                 appendLine("## Role")
-                appendLine("Write 3 scroll-stopping spoken opening hooks (1-2 short sentences each, max 20 words) for a video.")
+                appendLine("Write 3 genuinely scroll-stopping spoken opening hooks (1–2 crisp sentences each, 10–22 words) for a talking-head video.")
                 appendLine("## Rules")
                 appendLine("- Output EXACTLY 3 lines, one per hook, in the format: Style | Hook text")
                 appendLine("- Use these 3 styles: Curiosity, Common Mistake, Direct Promise.")
                 appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
-                appendLine("- Spoken language only; no hashtags, emojis, or quotes.")
+                appendLine("- Be specific to the topic — NO generic clichés ('Stop scrolling', 'Want to make X feel effortless', 'In today's video', 'Let's dive in').")
+                appendLine("- Natural spoken language only; no hashtags, emojis, or surrounding quotes.")
                 appendLine("## Topic")
                 appendLine(request.topicOrTitle.ifBlank { "Video Topic" })
                 if (request.notesOrScript.isNotBlank()) {
                     appendLine("## Context")
-                    appendLine(request.notesOrScript.trim().take(600))
+                    appendLine(request.notesOrScript.trim().take(1200))
                 }
             }
 
             AiScriptAction.TIGHTEN_TO_DURATION -> buildString {
                 appendLine("## Role")
-                appendLine("Tighten this teleprompter script to be punchier and fit ~$targetWords spoken words (~${safeDuration}s at $safeWpm WPM).")
+                appendLine("Tighten this teleprompter script so every word earns its place and it fits ~$targetWords spoken words (~${safeDuration}s at $safeWpm WPM).")
                 appendLine("## Rules")
-                appendLine("- Preserve any existing VPML tags (<shot>, <dir>, <hold>, <look-off>, YAML frontmatter) if present.")
-                appendLine("- Cut filler words, repetition, and throat-clearing while keeping the core points.")
+                appendLine("- Preserve all existing VPML tags (<shot>, <dir>, <hold>, <look-off>, <angle-30>, <punch-in>, <pull-back>, <nod-cut>, YAML frontmatter) if present.")
+                appendLine("- Cut filler words, weak openings, and repetition while making the core points sharper and punchier.")
                 appendLine("- Output ONLY the revised script (no markdown fences or commentary).")
                 appendLine("## Script")
                 appendLine(request.notesOrScript.trim())
@@ -226,11 +295,12 @@ camera: front
 
             AiScriptAction.POLISH_DELIVERY -> buildString {
                 appendLine("## Role")
-                appendLine("Polish this teleprompter script so it sounds natural, rhythmic, and effortless to read aloud.")
+                appendLine("Polish this teleprompter script so it sounds natural, rhythmic, and effortless to speak aloud to camera.")
                 appendLine("## Rules")
                 appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
-                appendLine("- Break up tongue-twisters and long sentences into short breathable lines.")
-                appendLine("- Preserve any existing VPML tags (<shot>, <dir>, <hold>, YAML frontmatter) if present.")
+                appendLine("- Replace stiff written phrasing with conversational contractions and short breathable sentences.")
+                appendLine("- Break up tongue-twisters and long clauses while keeping every key fact intact.")
+                appendLine("- Preserve all existing VPML tags (<shot>, <dir>, <hold>, <look-off>, <angle-30>, <punch-in>, <pull-back>, <nod-cut>, YAML frontmatter) if present.")
                 appendLine("- Output ONLY the polished script (no markdown fences or commentary).")
                 appendLine("## Script")
                 appendLine(request.notesOrScript.trim())
@@ -347,8 +417,26 @@ object CloudGeminiJsonCodec {
         prompt: String,
         temperature: Float = 0.35f,
         maxOutputTokens: Int = 1024,
+        systemInstruction: String? = null,
     ): String {
         val payload = buildJsonObject {
+            if (!systemInstruction.isNullOrBlank()) {
+                put(
+                    "systemInstruction",
+                    buildJsonObject {
+                        put(
+                            "parts",
+                            buildJsonArray {
+                                add(
+                                    buildJsonObject {
+                                        put("text", JsonPrimitive(systemInstruction))
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            }
             put(
                 "contents",
                 buildJsonArray {
@@ -391,15 +479,28 @@ object CloudGeminiJsonCodec {
                 ?: error("Gemini returned no candidates")
             val firstCandidate = candidates.firstOrNull()?.jsonObject
                 ?: error("Gemini returned empty candidates")
+            val finishReason = firstCandidate["finishReason"]?.jsonPrimitive?.contentOrNull
             val content = firstCandidate["content"]?.jsonObject
-                ?: error("Gemini candidate missing content")
+                ?: error("Gemini candidate missing content${finishReason?.let { " ($it)" } ?: ""}")
             val parts = content["parts"]?.jsonArray
-                ?: error("Gemini content missing parts")
-            val text = parts.mapNotNull { part ->
-                part.jsonObject["text"]?.jsonPrimitive?.contentOrNull
-            }.joinToString("\n").trim()
+                ?: error("Gemini content missing parts${finishReason?.let { " ($it)" } ?: ""}")
+            val text = parts
+                .filterNot { part ->
+                    part.jsonObject["thought"]?.jsonPrimitive?.booleanOrNull == true
+                }
+                .mapNotNull { part ->
+                    part.jsonObject["text"]?.jsonPrimitive?.contentOrNull
+                }
+                .joinToString("\n")
+                .trim()
             if (text.isBlank()) {
-                error("Gemini returned blank text")
+                val reasonSuffix = when (finishReason) {
+                    "MAX_TOKENS" -> " (truncated at token limit)"
+                    "SAFETY" -> " (blocked by safety filter)"
+                    null -> ""
+                    else -> " ($finishReason)"
+                }
+                error("Gemini returned blank text$reasonSuffix")
             }
             text
         }
@@ -1026,29 +1127,75 @@ class AiScriptService {
         apiKey: String,
         modelName: String,
     ): Result<AiScriptResult> {
+        val primaryModel = TeleprompterSettings.normalizeGeminiModelName(modelName)
+        val candidateModels = listOf(
+            primaryModel,
+            TeleprompterSettings.DEFAULT_GEMINI_MODEL,
+            TeleprompterSettings.FALLBACK_GEMINI_MODEL,
+            "gemini-3.5-flash",
+        ).distinct()
+
+        val prompt = AiPromptBuilder.buildPrompt(request, forCloud = true)
+        val temperatureForAction = when (request.action) {
+            AiScriptAction.GENERATE_HOOKS -> 0.80f
+            AiScriptAction.GENERATE_FROM_IDEA -> 0.70f
+            else -> 0.40f
+        }
+        val requestBody = CloudGeminiJsonCodec.encodeGenerateContentBody(
+            prompt = prompt,
+            temperature = temperatureForAction,
+            maxOutputTokens = 4096,
+            systemInstruction = AiPromptBuilder.CLOUD_SYSTEM_INSTRUCTION,
+        )
+
+        var lastError: Throwable? = null
+        for ((index, candidateModel) in candidateModels.withIndex()) {
+            val attempt = callCloudGeminiModel(
+                model = candidateModel,
+                apiKey = apiKey,
+                requestBody = requestBody,
+            )
+            if (attempt.isSuccess) {
+                val rawText = attempt.getOrThrow()
+                val baseResult = postProcessModelOutput(rawText, request, AiEngineUsed.CLOUD_GEMINI)
+                val fallbackNote = if (index > 0) {
+                    "Used $candidateModel ($primaryModel was temporarily unavailable)"
+                } else {
+                    null
+                }
+                return Result.success(baseResult.copy(note = fallbackNote))
+            }
+
+            val err = attempt.exceptionOrNull()
+            lastError = err
+            // Fail fast on auth/key errors; retry fallback models on 404/429/503/timeouts.
+            if (err is CloudGeminiHttpException && err.statusCode in listOf(400, 401, 403)) {
+                return Result.failure(err)
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("Cloud Gemini request failed"))
+    }
+
+    private class CloudGeminiHttpException(
+        val statusCode: Int,
+        message: String,
+    ) : Exception(message)
+
+    private fun callCloudGeminiModel(
+        model: String,
+        apiKey: String,
+        requestBody: String,
+    ): Result<String> {
         return runCatching {
-            val safeModel = modelName.trim().ifBlank { TeleprompterSettings.DEFAULT_GEMINI_MODEL }
-            val encodedModel = URLEncoder.encode(safeModel, "UTF-8")
+            val encodedModel = URLEncoder.encode(model, "UTF-8")
             val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
             val endpoint =
                 "https://generativelanguage.googleapis.com/v1beta/models/$encodedModel:generateContent?key=$encodedKey"
 
-            val prompt = AiPromptBuilder.buildPrompt(request)
-            val temperatureForAction = when (request.action) {
-                AiScriptAction.GENERATE_HOOKS -> 0.65f
-                AiScriptAction.GENERATE_FROM_IDEA -> 0.45f
-                else -> 0.30f
-            }
-            val requestBody = CloudGeminiJsonCodec.encodeGenerateContentBody(
-                prompt = prompt,
-                temperature = temperatureForAction,
-                maxOutputTokens = 1536,
-            )
-
             val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
-                readTimeout = 35_000
+                readTimeout = 45_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
@@ -1067,10 +1214,9 @@ class AiScriptService {
                 if (code !in 200..299) {
                     val parsedErr = CloudGeminiJsonCodec.extractTextFromResponse(body)
                         .exceptionOrNull()?.message
-                    error(parsedErr ?: "HTTP $code from Gemini API")
+                    throw CloudGeminiHttpException(code, parsedErr ?: "HTTP $code from Gemini API")
                 }
-                val rawText = CloudGeminiJsonCodec.extractTextFromResponse(body).getOrThrow()
-                postProcessModelOutput(rawText, request, AiEngineUsed.CLOUD_GEMINI)
+                CloudGeminiJsonCodec.extractTextFromResponse(body).getOrThrow()
             } finally {
                 connection.disconnect()
             }

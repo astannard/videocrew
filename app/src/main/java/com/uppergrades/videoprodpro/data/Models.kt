@@ -147,8 +147,21 @@ data class TeleprompterSettings(
         const val AI_ENGINE_OFFLINE = "OFFLINE"
 
         const val DEFAULT_AI_ENGINE_MODE = AI_ENGINE_AUTO
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
+        const val FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_CUT_TIGHTNESS = "NATURAL"
+
+        fun normalizeGeminiModelName(raw: String?): String {
+            val cleaned = raw?.trim().orEmpty()
+            return when {
+                cleaned.isBlank() -> DEFAULT_GEMINI_MODEL
+                cleaned == "gemini-2.5-flash" ||
+                    cleaned == "gemini-2.5-flash-lite" ||
+                    cleaned == "gemini-2.0-flash" -> DEFAULT_GEMINI_MODEL
+                cleaned == "gemini-2.5-pro" -> "gemini-pro-latest"
+                else -> cleaned
+            }
+        }
     }
 }
 

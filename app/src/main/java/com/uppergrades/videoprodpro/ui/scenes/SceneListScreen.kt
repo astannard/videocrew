@@ -17,14 +17,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
@@ -38,6 +43,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
@@ -54,12 +60,14 @@ import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -72,14 +80,16 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
@@ -105,8 +115,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -124,6 +137,7 @@ import com.uppergrades.videoprodpro.data.MusicTrack
 import com.uppergrades.videoprodpro.data.OutroClip
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.domain.AiEngineUsed
 import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.AiTone
 import com.uppergrades.videoprodpro.domain.CutTightness
@@ -167,6 +181,7 @@ fun SceneListScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var editingScene by remember { mutableStateOf<Scene?>(null) }
+    var showCreateSheet by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showAiStudio by remember { mutableStateOf(false) }
     var showMarkupHelp by remember { mutableStateOf(false) }
@@ -224,11 +239,16 @@ fun SceneListScreen(
                     containerColor = MaterialTheme.colorScheme.background,
                 ),
                 actions = {
-                    IconButton(onClick = { showAiStudio = true }) {
+                    FilledTonalIconButton(
+                        onClick = { showCreateSheet = true },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "AI Script Studio",
-                            tint = MaterialTheme.colorScheme.primary,
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "New scene",
                         )
                     }
                     if (scenes.isNotEmpty()) {
@@ -348,15 +368,6 @@ fun SceneListScreen(
                 },
             )
         },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showCreateDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "New scene")
-            }
-        },
     ) { innerPadding ->
         if (scenes.isEmpty()) {
             EmptyScenesState(
@@ -384,7 +395,7 @@ fun SceneListScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 itemsIndexed(topLevelEntries, key = { _, entry -> entry.stableKey }) { entryIndex, entry ->
@@ -429,12 +440,44 @@ fun SceneListScreen(
         }
     }
 
+    if (showCreateSheet) {
+        CreateSceneBottomSheet(
+            onDismiss = { showCreateSheet = false },
+            onCreateWithAi = {
+                showCreateSheet = false
+                showAiStudio = true
+            },
+            onWriteManually = {
+                showCreateSheet = false
+                showCreateDialog = true
+            },
+            onImportSingleFile = {
+                showCreateSheet = false
+                singleTextPicker.launch(
+                    arrayOf("text/*", "application/octet-stream", "*/*"),
+                )
+            },
+            onImportZip = {
+                showCreateSheet = false
+                zipPicker.launch(
+                    arrayOf(
+                        "application/zip",
+                        "application/x-zip-compressed",
+                        "application/octet-stream",
+                        "*/*",
+                    ),
+                )
+            },
+        )
+    }
+
     if (showCreateDialog) {
         SceneEditorDialog(
             initialTitle = "",
             initialScript = "",
             dialogTitle = "New Scene",
             isAiBusy = isEditorAiBusy,
+            settings = settings,
             onAiEnhance = { action, title, script, onScriptReady, onHooksReady ->
                 viewModel.enhanceEditorScript(
                     action = action,
@@ -458,6 +501,7 @@ fun SceneListScreen(
             initialScript = scene.rawScript,
             dialogTitle = "Edit Scene",
             isAiBusy = isEditorAiBusy,
+            settings = settings,
             onAiEnhance = { action, title, script, onScriptReady, onHooksReady ->
                 viewModel.enhanceEditorScript(
                     action = action,
@@ -484,6 +528,9 @@ fun SceneListScreen(
             },
             onGenerateHooks = { topic, notes, tone ->
                 viewModel.generateHooksInStudio(topic, notes, tone)
+            },
+            onSwitchToAutoCloud = { onDone ->
+                viewModel.switchToAutoCloudEngine(onDone)
             },
             onDraftVpmlChange = viewModel::updateStudioDraftVpml,
             onCreateScene = { title, vpml ->
@@ -2581,12 +2628,142 @@ private fun EmptyScenesState(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateSceneBottomSheet(
+    onDismiss: () -> Unit,
+    onCreateWithAi: () -> Unit,
+    onWriteManually: () -> Unit,
+    onImportSingleFile: () -> Unit,
+    onImportZip: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "New Scene",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Choose how you want to create your next scene",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(2.dp))
+
+            CreateSceneOptionRow(
+                icon = Icons.Default.AutoAwesome,
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = "Create with AI",
+                subtitle = "Turn a topic or bullets into a multi-shot VPML script or 3 hooks",
+                highlighted = true,
+                onClick = onCreateWithAi,
+            )
+            CreateSceneOptionRow(
+                icon = Icons.Default.Edit,
+                iconTint = MaterialTheme.colorScheme.secondary,
+                title = "Write or Paste Script",
+                subtitle = "Open a blank scene editor (with AI Enhance & Visual Pills)",
+                onClick = onWriteManually,
+            )
+            CreateSceneOptionRow(
+                icon = Icons.Default.Description,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                title = "Import Script (.md / .txt)",
+                subtitle = "Load a single plain text or VPML Markdown file",
+                onClick = onImportSingleFile,
+            )
+            CreateSceneOptionRow(
+                icon = Icons.Default.FolderZip,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                title = "Import Scripts ZIP",
+                subtitle = "Batch-import a .zip pack of scene scripts",
+                onClick = onImportZip,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreateSceneOptionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (highlighted) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+            },
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = iconTint.copy(alpha = 0.14f),
+                modifier = Modifier.size(40.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun SceneEditorDialog(
     initialTitle: String,
     initialScript: String,
     dialogTitle: String,
     isAiBusy: Boolean = false,
+    settings: TeleprompterSettings = TeleprompterSettings(),
     onAiEnhance: (
         (
             action: AiScriptAction,
@@ -2602,6 +2779,9 @@ fun SceneEditorDialog(
     var title by remember { mutableStateOf(initialTitle) }
     var script by remember { mutableStateOf(initialScript) }
     var suggestedHooks by remember { mutableStateOf<List<HookVariation>>(emptyList()) }
+    var showVisualPreview by remember { mutableStateOf(false) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2666,12 +2846,19 @@ fun SceneEditorDialog(
                                     AssistChip(
                                         enabled = !isAiBusy,
                                         onClick = {
+                                            keyboardController?.hide()
+                                            focusManager.clearFocus()
                                             suggestedHooks = emptyList()
                                             onAiEnhance(
                                                 action,
                                                 title,
                                                 script,
-                                                { updated -> script = updated },
+                                                { updated ->
+                                                    script = updated
+                                                    if (action == AiScriptAction.AUTO_DIRECT_SHOTS) {
+                                                        showVisualPreview = true
+                                                    }
+                                                },
                                                 { hooks -> suggestedHooks = hooks },
                                             )
                                         },
@@ -2722,48 +2909,90 @@ fun SceneEditorDialog(
                         }
                     }
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    AssistChip(
-                        onClick = {
-                            script = "<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script"
-                        },
-                        label = { Text("+ <dir>") },
+
+                // Edit vs Visual Preview toggle
+                if (script.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !showVisualPreview,
+                            onClick = { showVisualPreview = false },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Edit Markup") },
+                        )
+                        FilterChip(
+                            selected = showVisualPreview,
+                            onClick = {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                showVisualPreview = true
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Visibility,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Visual Pills") },
+                        )
+                    }
+                }
+
+                if (showVisualPreview && script.isNotBlank()) {
+                    VisualVpmlPreview(
+                        rawVpml = script,
+                        settings = settings,
                     )
-                    AssistChip(
-                        onClick = {
-                            script = "$script\n<punch-in to=\"1.5x\" />\n"
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AssistChip(
+                            onClick = {
+                                script = "<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script"
+                            },
+                            label = { Text("+ <dir>") },
+                        )
+                        AssistChip(
+                            onClick = {
+                                script = "$script\n<punch-in to=\"1.5x\" />\n"
+                            },
+                            label = { Text("+ <punch-in />") },
+                        )
+                        AssistChip(
+                            onClick = {
+                                script = "$script\n<look-off dir=\"left\" />\n"
+                            },
+                            label = { Text("+ <look-off />") },
+                        )
+                        AssistChip(
+                            onClick = {
+                                script = "$script\n<hold sec=\"0.5\" end=\"true\" />"
+                            },
+                            label = { Text("+ <hold />") },
+                        )
+                    }
+                    OutlinedTextField(
+                        value = script,
+                        onValueChange = { script = it },
+                        label = { Text("Script & Direction Markup") },
+                        placeholder = {
+                            Text(
+                                "[START: Look left]\nYour spoken script here...\n[END: Look right]",
+                            )
                         },
-                        label = { Text("+ <punch-in />") },
-                    )
-                    AssistChip(
-                        onClick = {
-                            script = "$script\n<look-off dir=\"left\" />\n"
-                        },
-                        label = { Text("+ <look-off />") },
-                    )
-                    AssistChip(
-                        onClick = {
-                            script = "$script\n<hold sec=\"0.5\" end=\"true\" />"
-                        },
-                        label = { Text("+ <hold />") },
+                        minLines = 7,
+                        maxLines = 14,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                OutlinedTextField(
-                    value = script,
-                    onValueChange = { script = it },
-                    label = { Text("Script & Direction Markup") },
-                    placeholder = {
-                        Text(
-                            "[START: Look left]\nYour spoken script here...\n[END: Look right]",
-                        )
-                    },
-                    minLines = 7,
-                    maxLines = 14,
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         },
         confirmButton = {
@@ -2788,6 +3017,7 @@ private fun AiScriptStudioDialog(
     settings: TeleprompterSettings,
     onGenerateScript: (topic: String, bullets: String, durationSec: Int, tone: AiTone) -> Unit,
     onGenerateHooks: (topic: String, notes: String, tone: AiTone) -> Unit,
+    onSwitchToAutoCloud: (onSwitched: () -> Unit) -> Unit,
     onDraftVpmlChange: (String) -> Unit,
     onCreateScene: (title: String, vpml: String) -> Unit,
     onDismiss: () -> Unit,
@@ -2797,35 +3027,68 @@ private fun AiScriptStudioDialog(
     var notes by remember { mutableStateOf("") }
     var targetDurationSec by remember { mutableStateOf(45) }
     var selectedTone by remember { mutableStateOf(AiTone.WARM_CONFIDENT) }
+    var showPromptForm by remember { mutableStateOf(true) }
+    var showRawVpml by remember { mutableStateOf(false) }
+
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val contentScrollState = rememberScrollState()
+
+    val canSubmit = !studioState.isGenerating && (topic.isNotBlank() || notes.isNotBlank())
+    val hasActiveResult = (!studioModeHooks && studioState.generatedVpml.isNotBlank()) ||
+        (studioModeHooks && studioState.hooks.isNotEmpty())
+
+    fun submitPrompt() {
+        if (!canSubmit) return
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        if (studioModeHooks) {
+            onGenerateHooks(topic, notes, selectedTone)
+        } else {
+            onGenerateScript(topic, notes, targetDurationSec, selectedTone)
+        }
+    }
+
+    // Automatically close keyboard, collapse prompt form, and scroll generated script into focus
+    LaunchedEffect(studioState.generatedVpml, studioState.hooks, studioState.isGenerating) {
+        if (!studioState.isGenerating && hasActiveResult) {
+            keyboardController?.hide()
+            focusManager.clearFocus()
+            showPromptForm = false
+            contentScrollState.scrollTo(0)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp),
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
             ) {
-                // Header
+                // Fixed Top Header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(
                             imageVector = Icons.Default.AutoAwesome,
@@ -2839,9 +3102,11 @@ private fun AiScriptStudioDialog(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Topic & bullets → ready-to-film VPML shots (${settings.targetWordsPerMinute} WPM)",
+                                text = "Topic & bullets → ready-to-film shots (${settings.targetWordsPerMinute} WPM)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -2850,244 +3115,508 @@ private fun AiScriptStudioDialog(
                     }
                 }
 
-                // Mode selector
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !studioModeHooks,
-                        onClick = { studioModeHooks = false },
-                        label = { Text("Multi-Shot Script") },
-                    )
-                    FilterChip(
-                        selected = studioModeHooks,
-                        onClick = { studioModeHooks = true },
-                        label = { Text("3 Opening Hooks") },
-                    )
-                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
 
-                OutlinedTextField(
-                    value = topic,
-                    onValueChange = { topic = it },
-                    label = { Text("Topic or Working Title") },
-                    placeholder = { Text("e.g. 3 Phone Lighting Tips for Solo Creators") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                // Scrollable Body
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(contentScrollState)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val hasCloudKey = settings.geminiApiKey.trim().isNotBlank()
+                    val cloudBypassedByMode = hasCloudKey && (
+                        settings.aiEngineMode == TeleprompterSettings.AI_ENGINE_ON_DEVICE ||
+                            settings.aiEngineMode == TeleprompterSettings.AI_ENGINE_OFFLINE
+                        )
+                    if (cloudBypassedByMode) {
+                        Surface(
+                            color = DirectionStartAmber.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, DirectionStartAmber.copy(alpha = 0.55f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Cloud Gemini API key is saved, but Settings is currently set to " +
+                                        if (settings.aiEngineMode == TeleprompterSettings.AI_ENGINE_ON_DEVICE) {
+                                            "On-Device Nano."
+                                        } else {
+                                            "Offline Director."
+                                        },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                FilledTonalButton(
+                                    onClick = {
+                                        onSwitchToAutoCloud {
+                                            if (hasActiveResult && canSubmit) {
+                                                submitPrompt()
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Text(
+                                        if (hasActiveResult && canSubmit) {
+                                            "Switch to Cloud Gemini & Regenerate"
+                                        } else {
+                                            "Switch to Cloud Gemini"
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = {
-                        Text(
-                            if (studioModeHooks) "Context / Audience (Optional)"
-                            else "Key Points or Rough Notes (one bullet per line)",
-                        )
-                    },
-                    placeholder = {
-                        Text(
-                            if (studioModeHooks) "e.g. Busy teachers filming short lessons on a phone"
-                            else "- Face a window for soft light\n- Lock exposure once per scene\n- Keep shots under 5 seconds",
-                        )
-                    },
-                    minLines = 3,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                    if (showPromptForm || !hasActiveResult) {
+                        // Mode selector
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = !studioModeHooks,
+                                onClick = { studioModeHooks = false },
+                                label = { Text("Multi-Shot Script") },
+                            )
+                            FilterChip(
+                                selected = studioModeHooks,
+                                onClick = { studioModeHooks = true },
+                                label = { Text("3 Opening Hooks") },
+                            )
+                        }
 
-                if (!studioModeHooks) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Target Length",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
+                        OutlinedTextField(
+                            value = topic,
+                            onValueChange = { topic = it },
+                            label = { Text("Topic or Working Title") },
+                            placeholder = { Text("e.g. 3 Phone Lighting Tips for Solo Creators") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { submitPrompt() }),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(30, 45, 60, 90).forEach { sec ->
-                                FilterChip(
-                                    selected = targetDurationSec == sec,
-                                    onClick = { targetDurationSec = sec },
-                                    label = { Text("${sec}s") },
+
+                        OutlinedTextField(
+                            value = notes,
+                            onValueChange = { notes = it },
+                            label = {
+                                Text(
+                                    if (studioModeHooks) "Context / Audience (Optional)"
+                                    else "Key Points or Rough Notes (one bullet per line)",
+                                )
+                            },
+                            placeholder = {
+                                Text(
+                                    if (studioModeHooks) "e.g. Busy teachers filming short lessons on a phone"
+                                    else "- Face a window for soft light\n- Lock exposure once per scene\n- Keep shots under 5 seconds",
+                                )
+                            },
+                            minLines = 3,
+                            maxLines = 6,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        if (!studioModeHooks) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Target Length",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(30, 45, 60, 90).forEach { sec ->
+                                        FilterChip(
+                                            selected = targetDurationSec == sec,
+                                            onClick = { targetDurationSec = sec },
+                                            label = { Text("${sec}s") },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Delivery Tone",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                AiTone.entries.forEach { tone ->
+                                    FilterChip(
+                                        selected = selectedTone == tone,
+                                        onClick = { selectedTone = tone },
+                                        label = { Text(tone.displayName) },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // Collapsed Prompt Summary Bar so the generated script takes full focus
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = topic.trim().ifBlank {
+                                            studioState.suggestedTitle.ifBlank { "AI Script" }
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            if (!studioModeHooks) {
+                                                append("${targetDurationSec}s · ")
+                                            }
+                                            append(selectedTone.displayName)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { showPromptForm = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Edit Prompt")
+                                }
+                            }
+                        }
+                    }
+
+                    // Loading banner when regenerating from the focused view
+                    if (studioState.isGenerating) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Text(
+                                    text = if (studioModeHooks) "Brainstorming 3 hooks…"
+                                    else "Directing multi-shot script…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
                                 )
                             }
                         }
                     }
-                }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Delivery Tone",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        AiTone.entries.forEach { tone ->
-                            FilterChip(
-                                selected = selectedTone == tone,
-                                onClick = { selectedTone = tone },
-                                label = { Text(tone.displayName) },
-                            )
-                        }
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        if (studioModeHooks) {
-                            onGenerateHooks(topic, notes, selectedTone)
-                        } else {
-                            onGenerateScript(topic, notes, targetDurationSec, selectedTone)
-                        }
-                    },
-                    enabled = !studioState.isGenerating && (topic.isNotBlank() || notes.isNotBlank()),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (studioState.isGenerating) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Generating…")
-                    } else {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (studioModeHooks) "Brainstorm 3 Hooks"
-                            else "Generate Multi-Shot VPML",
-                        )
-                    }
-                }
-
-                studioState.error?.let { err ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            text = err,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(10.dp),
-                        )
-                    }
-                }
-
-                // Engine badge + optional note
-                studioState.engineUsed?.let { engine ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    studioState.error?.let { err ->
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = engine.displayLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                        if (!studioModeHooks && studioState.parsedShotCount > 0) {
-                            Text(
-                                text = "${studioState.parsedShotCount} ${if (studioState.parsedShotCount == 1) "shot" else "shots"} · ~${studioState.estimatedDurationSec}s",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
+                                text = err,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp),
                             )
                         }
                     }
-                }
 
-                studioState.note?.let { note ->
-                    Text(
-                        text = note,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                // Hook variations result
-                if (studioModeHooks && studioState.hooks.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        studioState.hooks.forEach { hook ->
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                    // Engine badge + shot/duration stats
+                    studioState.engineUsed?.let { engine ->
+                        val isOfflineTemplate = engine == AiEngineUsed.OFFLINE_DIRECTOR
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                color = if (isOfflineTemplate) {
+                                    DirectionStartAmber.copy(alpha = 0.22f)
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                border = if (isOfflineTemplate) {
+                                    BorderStroke(1.dp, DirectionStartAmber.copy(alpha = 0.6f))
+                                } else {
+                                    null
+                                },
+                                shape = RoundedCornerShape(999.dp),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                Text(
+                                    text = engine.displayLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isOfflineTemplate) {
+                                        DirectionStartAmber
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                            if (!studioModeHooks && studioState.parsedShotCount > 0) {
+                                Text(
+                                    text = "${studioState.parsedShotCount} ${if (studioState.parsedShotCount == 1) "shot" else "shots"} · ~${studioState.estimatedDurationSec}s",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+
+                    studioState.note?.let { note ->
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    // Hook variations result
+                    if (studioModeHooks && studioState.hooks.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            studioState.hooks.forEach { hook ->
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = hook.style,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = hook.text,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            notes = if (notes.isBlank()) {
-                                                "- Opening hook: ${hook.text}"
-                                            } else {
-                                                "- Opening hook: ${hook.text}\n$notes"
-                                            }
-                                            studioModeHooks = false
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text("Use in Multi-Shot Script")
+                                        Text(
+                                            text = hook.style,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            text = hook.text,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                notes = if (notes.isBlank()) {
+                                                    "- Opening hook: ${hook.text}"
+                                                } else {
+                                                    "- Opening hook: ${hook.text}\n$notes"
+                                                }
+                                                studioModeHooks = false
+                                                showPromptForm = true
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("Use in Multi-Shot Script")
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+
+                    // Generated Multi-Shot Script Result (Visual Pills default + Raw VPML tab)
+                    if (!studioModeHooks && studioState.generatedVpml.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = !showRawVpml,
+                                onClick = {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    showRawVpml = false
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Visibility,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = { Text("Visual Script") },
+                            )
+                            FilterChip(
+                                selected = showRawVpml,
+                                onClick = { showRawVpml = true },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Code,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = { Text("Raw Markup") },
+                            )
+                        }
+
+                        if (!showRawVpml) {
+                            VisualVpmlPreview(
+                                rawVpml = studioState.generatedVpml,
+                                settings = settings,
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = studioState.generatedVpml,
+                                onValueChange = onDraftVpmlChange,
+                                label = { Text("Raw VPML Markup (editable)") },
+                                minLines = 8,
+                                maxLines = 18,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
 
-                // Generated VPML preview + Create Scene button
-                if (!studioModeHooks && studioState.generatedVpml.isNotBlank()) {
-                    OutlinedTextField(
-                        value = studioState.generatedVpml,
-                        onValueChange = onDraftVpmlChange,
-                        label = { Text("Generated VPML Preview (editable)") },
-                        minLines = 6,
-                        maxLines = 12,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = onDismiss) {
-                            Text("Cancel")
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                val resolvedTitle = topic.trim().ifBlank {
-                                    studioState.suggestedTitle.ifBlank { "AI Scene" }
-                                }
-                                onCreateScene(resolvedTitle, studioState.generatedVpml)
-                            },
+                // Pinned Bottom Action Bar (rides right above the soft keyboard via imePadding)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (!showPromptForm && !studioModeHooks && studioState.generatedVpml.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Create Scene")
+                            OutlinedButton(
+                                onClick = { submitPrompt() },
+                                enabled = canSubmit,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Regenerate")
+                            }
+                            Button(
+                                onClick = {
+                                    val resolvedTitle = topic.trim().ifBlank {
+                                        studioState.suggestedTitle.ifBlank { "AI Scene" }
+                                    }
+                                    onCreateScene(resolvedTitle, studioState.generatedVpml)
+                                },
+                                enabled = !studioState.isGenerating,
+                                modifier = Modifier.weight(1.3f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Create Scene")
+                            }
+                        }
+                    } else if (!showPromptForm && studioModeHooks && studioState.hooks.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = { showPromptForm = true },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Edit Prompt")
+                            }
+                            Button(
+                                onClick = { submitPrompt() },
+                                enabled = canSubmit,
+                                modifier = Modifier.weight(1.2f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("3 New Hooks")
+                            }
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            Button(
+                                onClick = { submitPrompt() },
+                                enabled = canSubmit,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                if (studioState.isGenerating) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Generating…")
+                                } else {
+                                    Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (studioModeHooks) "Brainstorm 3 Hooks"
+                                        else "Generate Multi-Shot Script",
+                                    )
+                                }
+                            }
                         }
                     }
                 }

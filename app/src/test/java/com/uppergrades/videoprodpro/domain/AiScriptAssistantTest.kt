@@ -154,4 +154,67 @@ class AiScriptAssistantTest {
         assertTrue(res.isFailure)
         assertTrue(res.exceptionOrNull()?.message?.contains("API key not valid") == true)
     }
+
+    @Test
+    fun cloudGeminiJsonCodec_filtersThoughtPartsAndEncodesSystemInstruction() {
+        val body = CloudGeminiJsonCodec.encodeGenerateContentBody(
+            prompt = "Write a script",
+            temperature = 0.7f,
+            maxOutputTokens = 4096,
+            systemInstruction = "You are a director.",
+        )
+        assertTrue(body.contains("systemInstruction"))
+        assertTrue(body.contains("You are a director."))
+        assertTrue(body.contains("4096"))
+
+        val thinkingResponse = """
+            {
+              "candidates": [
+                {
+                  "finishReason": "STOP",
+                  "content": {
+                    "parts": [
+                      { "thought": true, "text": "Let me plan the hook first..." },
+                      { "text": "---\ntitle: Clean Script\n---\n<shot id=\"1\" zoom=\"1.0x\">Real spoken line.</shot>" }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val extracted = CloudGeminiJsonCodec.extractTextFromResponse(thinkingResponse).getOrThrow()
+        assertTrue(!extracted.contains("Let me plan"))
+        assertTrue(extracted.contains("Real spoken line."))
+    }
+
+    @Test
+    fun normalizeGeminiModelName_migratesRetiredModels() {
+        assertEquals(
+            com.uppergrades.videoprodpro.data.TeleprompterSettings.DEFAULT_GEMINI_MODEL,
+            com.uppergrades.videoprodpro.data.TeleprompterSettings.normalizeGeminiModelName("gemini-2.5-flash"),
+        )
+        assertEquals(
+            "gemini-pro-latest",
+            com.uppergrades.videoprodpro.data.TeleprompterSettings.normalizeGeminiModelName("gemini-2.5-pro"),
+        )
+        assertEquals(
+            "gemini-3.5-flash",
+            com.uppergrades.videoprodpro.data.TeleprompterSettings.normalizeGeminiModelName("gemini-3.5-flash"),
+        )
+    }
+
+    @Test
+    fun aiPromptBuilder_cloudModeProducesRichDirectingPrompt() {
+        val req = AiScriptRequest(
+            action = AiScriptAction.GENERATE_FROM_IDEA,
+            topicOrTitle = "GCSE Computer Science Revision",
+            notesOrScript = "- Past papers\n- Mark schemes",
+            targetDurationSec = 60,
+            tone = AiTone.WARM_CONFIDENT,
+        )
+        val cloudPrompt = AiPromptBuilder.buildPrompt(req, forCloud = true)
+        assertTrue(cloudPrompt.contains("VPML Directing Rules"))
+        assertTrue(cloudPrompt.contains("<angle-30"))
+        assertTrue(cloudPrompt.contains("GCSE Computer Science Revision"))
+    }
 }

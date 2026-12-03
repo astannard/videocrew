@@ -82,7 +82,7 @@ class PreferencesRepository(private val context: Context) {
                 ?: TeleprompterSettings.DEFAULT_CUT_TIGHTNESS,
             aiEngineMode = prefs[Keys.AI_ENGINE_MODE] ?: TeleprompterSettings.DEFAULT_AI_ENGINE_MODE,
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
-            geminiModelName = prefs[Keys.GEMINI_MODEL_NAME] ?: TeleprompterSettings.DEFAULT_GEMINI_MODEL,
+            geminiModelName = TeleprompterSettings.normalizeGeminiModelName(prefs[Keys.GEMINI_MODEL_NAME]),
         )
     }
 
