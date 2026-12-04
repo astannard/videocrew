@@ -109,6 +109,7 @@ data class TeleprompterSettings(
     val aiEngineMode: String = DEFAULT_AI_ENGINE_MODE,
     val geminiApiKey: String = "",
     val geminiModelName: String = DEFAULT_GEMINI_MODEL,
+    val managedAiEndpointUrl: String = "",
 ) {
     /** Average number of spoken words expected per camera cut based on target pacing. */
     val targetWordsPerCut: Float
@@ -142,6 +143,7 @@ data class TeleprompterSettings(
         const val MAX_SILENCE_STOP_SECONDS = 5.0f
 
         const val AI_ENGINE_AUTO = "AUTO"
+        const val AI_ENGINE_MANAGED_CLOUD = "MANAGED_CLOUD"
         const val AI_ENGINE_ON_DEVICE = "ON_DEVICE"
         const val AI_ENGINE_CLOUD = "CLOUD"
         const val AI_ENGINE_OFFLINE = "OFFLINE"

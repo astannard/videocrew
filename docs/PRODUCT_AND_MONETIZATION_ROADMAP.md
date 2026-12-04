@@ -96,6 +96,26 @@ Thin Managed AI Proxy (Firebase Cloud Functions v2 or Cloud Run)
 
 ---
 
+## 2.6 Cross-Platform & iOS-Ready API Design Standards
+
+> **Engineering Rule:** Every backend HTTP endpoint, Firestore schema, and data format (VPML v1.1, script generation, billing entitlements, location/weather proxies) MUST be designed platform-agnostically so a future **iOS (SwiftUI) + Apple Watch (watchOS)** app can plug straight into the exact same backend with zero breaking API changes.
+
+1. **Standard HTTPS JSON Contracts (No Android-Only Payloads)**:
+   - Use plain REST/JSON over HTTPS with camelCase field names, ISO-8601 or UTC epoch-millisecond timestamps (`resetAtEpochMs`), and explicit `code` + `message` error envelopes (`HTTP 400 / 401 / 402 / 503`).
+   - Keep VPML v1.1 text markup 100% platform-neutral (no Android resource IDs, `content://` URIs, or Java/Kotlin class names in saved scripts or API responses).
+2. **Cross-Platform Auth & App Attestation**:
+   - Authenticate requests with standard `Authorization: Bearer <Firebase Auth ID Token>` (supports Anonymous, Google Sign-In, and future **Sign in with Apple** under the same Firebase UID).
+   - Verify `X-Firebase-AppCheck` uniformly — Firebase App Check validates **Play Integrity** on Android and **App Attest / DeviceCheck** on iOS transparently on the same server code.
+3. **Store-Agnostic Entitlements & Billing**:
+   - Store normalized, store-agnostic entitlement fields in Firestore (`/users/{uid}/entitlement/current`): `tier` (`FREE` | `PRO` | `STUDIO`), `billingStore` (`google_play` | `app_store` | `none`), `activeProductId`, `freeTrialUsed`, `studioMonthlyUsed`, `studioResetAtEpochMs`, and `subscriptionExpiryEpochMs`.
+   - Use identical canonical SKU IDs across Google Play Console and App Store Connect (`videoprodpro_studio_monthly`, `videoprodpro_studio_annual`, `videoprodpro_pro_unlock`).
+   - Keep store-specific receipt verification isolated behind separate store modules/endpoints (`verifyPlaySubscription` + `playRtdnWebhook` for Android; future `verifyAppStoreTransaction` + `appStoreServerWebhook` for iOS — or unified via RevenueCat when launching both platforms).
+   - Include an optional `platform` (`"android"` | `"ios"`) field in client API requests for analytics and store-specific receipt routing without changing response schemas.
+4. **Shared Future APIs (Location Scouting / Weather / Sync)**:
+   - Any future cloud endpoints (e.g., weather/wind forecast proxy, cross-device script sync) must accept/return plain lat/lon + JSON DTOs and never depend on Android-only SDKs.
+
+---
+
 ## 3. Phased Execution Roadmap
 
 ### Phase A — Play Store Release Readiness & Billing (v1.0 Launch)
@@ -109,11 +129,11 @@ Thin Managed AI Proxy (Firebase Cloud Functions v2 or Cloud Run)
 - [x] Prompt-to-VPML generator (topic/bullets → multi-shot `<shot>` script with zoom & direction cues) via full-screen **AI Script Studio** (`imePadding`, keyboard Send action, Visual Script / Raw Markup toggle).
 - [x] One-tap **Auto-Direct Shots**, **3 Hooks**, **Tighten**, and **Polish Flow** actions + Visual VPML pills preview inside `SceneEditorDialog`.
 - [x] Hybrid engine: On-Device **ML Kit GenAI (Gemini Nano)** + Cloud Gemini API (upgraded VPML director prompt, `gemini-flash-lite-latest` default + automatic fallback chain) + Offline Template fallback.
-- [ ] **Managed Cloud AI Backend (Commercial Launch)**:
-  - [ ] Provision Firebase project (`Auth`, `Firestore`, `App Check` with Play Integrity, `Cloud Functions v2` + `Secret Manager` for Gemini key).
-  - [ ] Implement `/generateScript` proxy endpoint with entitlement check, per-user quota tracking (5 free trial scripts / 200 paid monthly), and server-side model routing.
-  - [ ] Wire **Google Play Billing** (via RevenueCat or direct Play Billing + RTDN) and `EntitlementRepository` (`Free` / `Pro` / `Studio`).
-  - [ ] Add `MANAGED_CLOUD` backend to `AiScriptAssistant.kt`, surface remaining trial/monthly credits in AI Script Studio, and move BYOK settings under *Settings → Advanced*.
+- [ ] **Managed Cloud AI Backend (Commercial Launch)** *(see `docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`)*:
+  - [x] Scaffold Firebase backend (`backend/firebase/`: audited `firestore.rules`, `generateScript` & `verifyPlaySubscription` Cloud Functions v2, `playRtdnWebhook` Pub/Sub handler, atomic 5-free / 200-monthly quota transactions, Secret Manager `GEMINI_API_KEY`).
+  - [x] Integrate **Google Play Billing Library 9.1.0** (`PlayBillingManager`, `EntitlementRepository`, `StudioPaywallSheet`) + conditional `google-services` plugin & `FirebaseManagedAiAuthProvider` (anonymous Auth + Play Integrity App Check).
+  - [x] Add `MANAGED_CLOUD` backend to `AiScriptAssistant.kt`, surface remaining trial/monthly credits in AI Script Studio, and move BYOK settings under *Settings → Advanced*.
+  - [ ] Deploy Firebase project (`npx -y firebase-tools@latest deploy`), download `app/google-services.json`, set `managedAiEndpointUrl`, and publish SKUs in Google Play Console.
 
 ### Phase C — Location Scouting & Shoot Planner (v1.2)
 - [ ] `LocationRepository` + Location Scouting tab/screen (GPS pin, reference framing photo, tags, notes).

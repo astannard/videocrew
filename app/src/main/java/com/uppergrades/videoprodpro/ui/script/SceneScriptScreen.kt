@@ -721,3 +721,117 @@ private fun formatEstimatedTime(totalSeconds: Int): String {
     val secs = totalSeconds % 60
     return if (secs == 0) "${mins}m" else "${mins}m ${secs}s"
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Shot-by-Shot Script Reader",
+    device = "spec:width=412dp,height=915dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun SceneScriptScreenPreview() {
+    val sampleTake = com.uppergrades.videoprodpro.data.Take(
+        id = "t1",
+        sceneId = "s1",
+        takeNumber = 1,
+        displayName = "Shot1_Take1.mp4",
+        filePath = "",
+        durationMs = 11_400L,
+        fileSizeBytes = 14_200_000L,
+        createdAtEpochMs = 1_733_000_000_000L,
+    )
+    val shots = listOf(
+        Scene(
+            id = "s1",
+            title = "Hook — Window Key Light",
+            rawScript = "",
+            spokenScript = "Stop buying expensive studio lights before you try one simple window trick. Step forty-five degrees to a bright window and watch your skin tones come alive.",
+            topic = "YouTube Shorts • Creator Lighting",
+            initialZoomRatio = 1.0f,
+            startDirections = listOf("Smile & lean slightly into lens"),
+            endDirections = listOf("Hold 0.4s before cut"),
+            timelineActions = listOf(
+                com.uppergrades.videoprodpro.data.TimelineAction(
+                    id = "a1",
+                    type = com.uppergrades.videoprodpro.data.TimelineActionType.ZOOM,
+                    positionFraction = 0.5f,
+                    wordIndex = 12,
+                    label = "Punch-in 1.25x",
+                    zoomRatio = 1.25f,
+                ),
+            ),
+            takes = listOf(sampleTake),
+            shotNumber = 1,
+            totalShotsInScene = 3,
+        ),
+        Scene(
+            id = "s2",
+            title = "Lock Phone Exposure",
+            rawScript = "",
+            spokenScript = "Next, tap and hold your face to lock exposure so your brightness never flickers mid-sentence.",
+            startDirections = listOf("Point toward phone lens"),
+            endDirections = listOf("Brief nod & pause"),
+            takes = emptyList(),
+            shotNumber = 2,
+            totalShotsInScene = 3,
+        ),
+    )
+    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("3 Lighting Tips for Solo Creators", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Script Reader · 3 shots", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = {}) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                )
+            },
+        ) { innerPadding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    ScriptSummaryHeader(
+                        topic = "YouTube Shorts • Creator Lighting",
+                        shotCount = 3,
+                        filmedCount = 1,
+                        totalWords = 47,
+                        estimatedSeconds = 34,
+                        showDirections = true,
+                        largeText = false,
+                        jumpToShotLabel = "Jump to Shot 2",
+                        onJumpToShot = {},
+                        onToggleDirections = {},
+                        onToggleLargeText = {},
+                    )
+                }
+                itemsIndexed(shots) { index, shot ->
+                    ShotScriptCard(
+                        shot = shot,
+                        index = index,
+                        totalShots = 3,
+                        settings = TeleprompterSettings(),
+                        showDirections = true,
+                        largeText = false,
+                        isHighlighted = index == 0,
+                        onFilm = {},
+                        onOpenTakes = {},
+                        onEdit = {},
+                    )
+                }
+            }
+        }
+    }
+}

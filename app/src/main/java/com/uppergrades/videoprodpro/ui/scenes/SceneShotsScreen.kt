@@ -350,3 +350,163 @@ fun SceneShotsScreen(
         viewModel = viewModel,
     )
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Multi-Shot Scene Breakdown",
+    device = "spec:width=412dp,height=915dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun SceneShotsScreenPreview() {
+    val sampleTake1 = com.uppergrades.videoprodpro.data.Take(
+        id = "t1",
+        sceneId = "s1",
+        takeNumber = 1,
+        displayName = "Shot1_Take1.mp4",
+        filePath = "",
+        durationMs = 11_400L,
+        fileSizeBytes = 14_200_000L,
+        createdAtEpochMs = 1_733_000_000_000L,
+        isFavorite = true,
+    )
+    val shots = listOf(
+        Scene(
+            id = "s1",
+            title = "Hook — Window Key Light",
+            rawScript = "",
+            spokenScript = "Stop buying expensive studio lights before you try one simple window trick.",
+            initialZoomRatio = 1.0f,
+            startDirections = listOf("Smile & lean slightly into lens"),
+            endDirections = listOf("Hold 0.4s"),
+            takes = listOf(sampleTake1),
+            parentSceneTitle = "3 Lighting Tips for Solo Creators",
+            shotNumber = 1,
+            totalShotsInScene = 3,
+        ),
+        Scene(
+            id = "s2",
+            title = "Lock Phone Exposure",
+            rawScript = "",
+            spokenScript = "Next, tap and hold your face to lock exposure so your brightness never flickers mid-sentence.",
+            startDirections = listOf("Point toward phone lens"),
+            takes = listOf(sampleTake1.copy(id = "t2", sceneId = "s2")),
+            parentSceneTitle = "3 Lighting Tips for Solo Creators",
+            shotNumber = 2,
+            totalShotsInScene = 3,
+        ),
+        Scene(
+            id = "s3",
+            title = "5-Second Cut Pacing",
+            rawScript = "",
+            spokenScript = "Finally, keep every cut under five seconds so viewers stay locked in until your call to action.",
+            initialZoomRatio = 1.15f,
+            startDirections = listOf("Crisp energetic delivery"),
+            takes = emptyList(),
+            parentSceneTitle = "3 Lighting Tips for Solo Creators",
+            shotNumber = 3,
+            totalShotsInScene = 3,
+        ),
+    )
+    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("3 Lighting Tips for Solo Creators", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("2 / 3 shots filmed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = {}) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {}) {
+                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Read script")
+                        }
+                        IconButton(onClick = {}) {
+                            Icon(Icons.Default.MovieCreation, contentDescription = "Assemble", tint = StudioTertiary)
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                )
+            },
+        ) { innerPadding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "3 shots • ~34s • 47 words",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            LinearProgressIndicator(
+                                progress = { 2f / 3f },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(onClick = {}, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.AutoMirrored.Filled.MenuBook, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Read Script")
+                                }
+                                FilledTonalButton(onClick = {}, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Default.MovieCreation, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Assemble")
+                                }
+                            }
+                            Button(
+                                onClick = {},
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Default.Videocam, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Continue Filming — Shot 3: 5-Second Cut Pacing", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(shots) { index, shot ->
+                    SceneCard(
+                        scene = shot,
+                        settings = com.uppergrades.videoprodpro.data.TeleprompterSettings(),
+                        index = index,
+                        totalCount = shots.size,
+                        onFilm = {},
+                        onOpenTakes = {},
+                        onReadScript = {},
+                        onEdit = {},
+                        onDelete = {},
+                        onMoveUp = {},
+                        onMoveDown = {},
+                    )
+                }
+            }
+        }
+    }
+}

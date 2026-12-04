@@ -1,6 +1,10 @@
 package com.uppergrades.videoprodpro.ui.settings
 
+import android.app.Activity
+import android.content.Intent
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,12 +26,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -55,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -63,9 +74,13 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.uppergrades.videoprodpro.billing.BillingUiState
+import com.uppergrades.videoprodpro.billing.PlanOffer
+import com.uppergrades.videoprodpro.billing.SubscriptionTier
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.NanoDownloadState
 import com.uppergrades.videoprodpro.domain.NanoModelAvailability
+import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
 import com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme
 import java.util.Locale
 import kotlin.math.abs
@@ -77,11 +92,13 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(),
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val billingState by viewModel.billingState.collectAsStateWithLifecycle()
     val nanoAvailability by viewModel.nanoAvailability.collectAsStateWithLifecycle()
     val nanoDownloadState by viewModel.nanoDownloadState.collectAsStateWithLifecycle()
 
     SettingsScreenContent(
         settings = settings,
+        billingState = billingState,
         nanoAvailability = nanoAvailability,
         nanoDownloadState = nanoDownloadState,
         onBack = onBack,
@@ -98,6 +115,10 @@ fun SettingsScreen(
         onAiEngineModeChange = viewModel::updateAiEngineMode,
         onGeminiApiKeyChange = viewModel::updateGeminiApiKey,
         onGeminiModelNameChange = viewModel::updateGeminiModelName,
+        onManagedAiEndpointUrlChange = viewModel::updateManagedAiEndpointUrl,
+        onPurchaseOffer = viewModel::launchPurchase,
+        onRestorePurchases = viewModel::restorePurchases,
+        onClearBillingMessages = viewModel::clearBillingMessages,
         onRefreshNanoStatus = viewModel::refreshNanoStatus,
         onDownloadNanoModel = viewModel::downloadNanoModel,
         onResetDefaults = viewModel::resetToDefaults,
@@ -108,6 +129,7 @@ fun SettingsScreen(
 @Composable
 fun SettingsScreenContent(
     settings: TeleprompterSettings,
+    billingState: BillingUiState = BillingUiState(),
     nanoAvailability: NanoModelAvailability = NanoModelAvailability.UNKNOWN,
     nanoDownloadState: NanoDownloadState = NanoDownloadState.Idle,
     onBack: () -> Unit,
@@ -124,10 +146,16 @@ fun SettingsScreenContent(
     onAiEngineModeChange: (String) -> Unit = {},
     onGeminiApiKeyChange: (String) -> Unit = {},
     onGeminiModelNameChange: (String) -> Unit = {},
+    onManagedAiEndpointUrlChange: (String) -> Unit = {},
+    onPurchaseOffer: (Activity, PlanOffer) -> Unit = { _, _ -> },
+    onRestorePurchases: () -> Unit = {},
+    onClearBillingMessages: () -> Unit = {},
     onRefreshNanoStatus: () -> Unit = {},
     onDownloadNanoModel: () -> Unit = {},
     onResetDefaults: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var showPaywallSheet by remember { mutableStateOf(false) }
     var wpmText by remember { mutableStateOf(settings.targetWordsPerMinute.toString()) }
     var cutSecText by remember {
         mutableStateOf(String.format(Locale.US, "%.1f", settings.targetSecondsPerCut))
@@ -191,6 +219,142 @@ fun SettingsScreenContent(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // Section 0: VideoProdPro Studio Subscription
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (billingState.entitlement.hasStudioSubscription) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                    },
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WorkspacePremium,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column {
+                                Text(
+                                    text = "VideoProdPro Studio",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = billingState.entitlement.quota.badgeSummary(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Surface(
+                            color = if (billingState.entitlement.tier == SubscriptionTier.STUDIO) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = billingState.entitlement.tier.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (billingState.entitlement.tier == SubscriptionTier.STUDIO) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (billingState.entitlement.hasStudioSubscription) {
+                            "Managed Cloud AI scripting (200 scripts/month) and all Pro studio tools are active — no API key needed."
+                        } else {
+                            "Get 200 managed Cloud AI VPML scripts/month with zero API key setup, plus Assembly Studio, Audio Polish, Captions, and Wear OS remote."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    billingState.statusMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    billingState.errorMessage?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (!billingState.entitlement.hasStudioSubscription) {
+                            Button(
+                                onClick = {
+                                    onClearBillingMessages()
+                                    showPaywallSheet = true
+                                },
+                                modifier = Modifier.weight(1.2f),
+                            ) {
+                                Text("Upgrade to Studio")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        val intent = Intent(
+                                            Intent.ACTION_VIEW,
+                                            "https://play.google.com/store/account/subscriptions".toUri(),
+                                        )
+                                        context.startActivity(intent)
+                                    }
+                                },
+                                modifier = Modifier.weight(1.2f),
+                            ) {
+                                Text("Manage Plan")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onRestorePurchases,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Restore")
+                        }
+                    }
+                }
+            }
+
             // Section 1: Pacing & Cut Targets
             Card(
                 colors = CardDefaults.cardColors(
@@ -644,13 +808,25 @@ fun SettingsScreenContent(
                 }
             }
 
-            // Section 3: AI Scripting Engine (Hybrid: Gemini Nano + Optional Cloud Gemini + Offline)
+            // Section 3: AI Scripting Engine (Hybrid: Managed Cloud AI + On-Device Nano + Optional BYOK)
             var apiKeyDraft by remember { mutableStateOf(settings.geminiApiKey) }
+            var endpointDraft by remember { mutableStateOf(settings.managedAiEndpointUrl) }
             var showApiKey by remember { mutableStateOf(false) }
+            var showAdvancedByok by remember {
+                mutableStateOf(
+                    settings.geminiApiKey.isNotBlank() || settings.managedAiEndpointUrl.isNotBlank(),
+                )
+            }
 
             LaunchedEffect(settings.geminiApiKey) {
                 if (apiKeyDraft != settings.geminiApiKey) {
                     apiKeyDraft = settings.geminiApiKey
+                }
+            }
+
+            LaunchedEffect(settings.managedAiEndpointUrl) {
+                if (endpointDraft != settings.managedAiEndpointUrl) {
+                    endpointDraft = settings.managedAiEndpointUrl
                 }
             }
 
@@ -683,7 +859,7 @@ fun SettingsScreenContent(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Hybrid: Cloud Gemini, On-Device Gemini Nano, or Offline VPML Director",
+                                text = "Managed Cloud AI, On-Device Gemini Nano, or Optional BYOK",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -703,8 +879,9 @@ fun SettingsScreenContent(
                         ) {
                             listOf(
                                 TeleprompterSettings.AI_ENGINE_AUTO to "Auto (Best)",
+                                TeleprompterSettings.AI_ENGINE_MANAGED_CLOUD to "Studio Cloud AI",
                                 TeleprompterSettings.AI_ENGINE_ON_DEVICE to "On-Device Nano",
-                                TeleprompterSettings.AI_ENGINE_CLOUD to "Cloud Gemini",
+                                TeleprompterSettings.AI_ENGINE_CLOUD to "BYOK Gemini",
                                 TeleprompterSettings.AI_ENGINE_OFFLINE to "Offline Director",
                             ).forEach { (mode, label) ->
                                 FilterChip(
@@ -731,7 +908,7 @@ fun SettingsScreenContent(
                                         text = if (settings.geminiApiKey.isNotBlank()) {
                                             "Gemini Nano isn’t supported on this device, so On-Device mode falls back to offline templates instead of using your Cloud API key."
                                         } else {
-                                            "Gemini Nano isn’t supported on this device. Switch to Auto (Best) and add a Gemini API key for real AI scripts."
+                                            "Gemini Nano isn’t supported on this device. Switch to Auto (Best) for Managed Cloud AI or add a personal Gemini API key below."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
@@ -838,62 +1015,117 @@ fun SettingsScreenContent(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
-                    // Optional Cloud Gemini API configuration
+                    // Collapsible Advanced BYOK & Custom Proxy section
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Cloud Gemini API (Optional)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "Add a Gemini API key for richer multi-shot scripts on any phone. Leave blank to stay 100% on-device / offline.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedTextField(
-                            value = apiKeyDraft,
-                            onValueChange = { value ->
-                                apiKeyDraft = value
-                                onGeminiApiKeyChange(value)
-                            },
-                            label = { Text("Gemini API Key") },
-                            placeholder = { Text("AQ.… or AIza…") },
-                            singleLine = true,
-                            visualTransformation = if (showApiKey) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            },
-                            trailingIcon = {
-                                IconButton(onClick = { showApiKey = !showApiKey }) {
-                                    Icon(
-                                        imageVector = if (showApiKey) {
-                                            Icons.Default.VisibilityOff
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showAdvancedByok = !showAdvancedByok }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Key,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Advanced: Bring Your Own API Key",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = if (settings.geminiApiKey.isNotBlank()) {
+                                            "Personal Gemini key configured"
                                         } else {
-                                            Icons.Default.Visibility
+                                            "Optional for power users & custom endpoints"
                                         },
-                                        contentDescription = if (showApiKey) "Hide API key" else "Show API key",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            listOf(
-                                "gemini-flash-lite-latest" to "Flash-Lite (Fast)",
-                                "gemini-3.5-flash" to "Gemini 3.5 Flash",
-                                "gemini-pro-latest" to "Gemini Pro (Paid)",
-                            ).forEach { (modelId, label) ->
-                                FilterChip(
-                                    selected = settings.geminiModelName == modelId,
-                                    onClick = { onGeminiModelNameChange(modelId) },
-                                    label = { Text(label) },
-                                )
                             }
+                            Icon(
+                                imageVector = if (showAdvancedByok) {
+                                    Icons.Default.ExpandLess
+                                } else {
+                                    Icons.Default.ExpandMore
+                                },
+                                contentDescription = if (showAdvancedByok) "Collapse" else "Expand",
+                            )
+                        }
+
+                        if (showAdvancedByok) {
+                            Text(
+                                text = "Most creators use VideoProdPro Studio with zero setup. Power users can optionally supply their own Google AI Studio Gemini key below.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = apiKeyDraft,
+                                onValueChange = { value ->
+                                    apiKeyDraft = value
+                                    onGeminiApiKeyChange(value)
+                                },
+                                label = { Text("Gemini API Key (Optional BYOK)") },
+                                placeholder = { Text("AQ.… or AIza…") },
+                                singleLine = true,
+                                visualTransformation = if (showApiKey) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                trailingIcon = {
+                                    IconButton(onClick = { showApiKey = !showApiKey }) {
+                                        Icon(
+                                            imageVector = if (showApiKey) {
+                                                Icons.Default.VisibilityOff
+                                            } else {
+                                                Icons.Default.Visibility
+                                            },
+                                            contentDescription = if (showApiKey) "Hide API key" else "Show API key",
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    "gemini-flash-lite-latest" to "Flash-Lite (Fast)",
+                                    "gemini-3.5-flash" to "Gemini 3.5 Flash",
+                                    "gemini-pro-latest" to "Gemini Pro (Paid)",
+                                ).forEach { (modelId, label) ->
+                                    FilterChip(
+                                        selected = settings.geminiModelName == modelId,
+                                        onClick = { onGeminiModelNameChange(modelId) },
+                                        label = { Text(label) },
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = endpointDraft,
+                                onValueChange = { value ->
+                                    endpointDraft = value
+                                    onManagedAiEndpointUrlChange(value)
+                                },
+                                label = { Text("Managed Cloud Proxy URL (Optional Override)") },
+                                placeholder = { Text("https://…-generateScript.a.run.app") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
@@ -901,6 +1133,16 @@ fun SettingsScreenContent(
 
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showPaywallSheet) {
+        StudioPaywallSheet(
+            billingState = billingState,
+            onPurchaseOffer = onPurchaseOffer,
+            onRestorePurchases = onRestorePurchases,
+            onUseOwnApiKey = { showPaywallSheet = false },
+            onDismiss = { showPaywallSheet = false },
+        )
     }
 }
 

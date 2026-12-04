@@ -1,9 +1,12 @@
 package com.uppergrades.videoprodpro.ui.settings
 
+import android.app.Activity
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.VideoProdProApp
+import com.uppergrades.videoprodpro.billing.BillingUiState
+import com.uppergrades.videoprodpro.billing.PlanOffer
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.AiScriptService
 import com.uppergrades.videoprodpro.domain.NanoDownloadState
@@ -18,8 +21,12 @@ import kotlinx.coroutines.launch
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val preferencesRepository = (application as VideoProdProApp).container.preferencesRepository
-    private val aiScriptService = AiScriptService()
+    private val container = (application as VideoProdProApp).container
+    private val preferencesRepository = container.preferencesRepository
+    private val playBillingManager = container.playBillingManager
+    private val aiScriptService = AiScriptService(container.managedAiTransport)
+
+    val billingState: StateFlow<BillingUiState> = playBillingManager.uiState
 
     val settings: StateFlow<TeleprompterSettings> = preferencesRepository.settings.stateIn(
         scope = viewModelScope,
@@ -37,6 +44,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     init {
         refreshNanoStatus()
+    }
+
+    fun launchPurchase(activity: Activity, offer: PlanOffer) {
+        playBillingManager.launchPurchase(activity, offer)
+    }
+
+    fun restorePurchases() {
+        playBillingManager.restorePurchases()
+    }
+
+    fun clearBillingMessages() {
+        playBillingManager.clearTransientMessages()
     }
 
     fun refreshNanoStatus() {
@@ -86,6 +105,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateGeminiModelName(modelName: String) {
         viewModelScope.launch {
             preferencesRepository.updateGeminiModelName(modelName)
+        }
+    }
+
+    fun updateManagedAiEndpointUrl(url: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateManagedAiEndpointUrl(url)
         }
     }
 

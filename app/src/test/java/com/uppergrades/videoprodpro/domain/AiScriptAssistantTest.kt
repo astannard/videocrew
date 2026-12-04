@@ -204,7 +204,7 @@ class AiScriptAssistantTest {
     }
 
     @Test
-    fun aiPromptBuilder_cloudModeProducesRichDirectingPrompt() {
+    fun aiPromptBuilder_cloudModeProducesRichDirectingPromptWithVarietyBudget() {
         val req = AiScriptRequest(
             action = AiScriptAction.GENERATE_FROM_IDEA,
             topicOrTitle = "GCSE Computer Science Revision",
@@ -216,5 +216,11 @@ class AiScriptAssistantTest {
         assertTrue(cloudPrompt.contains("VPML Directing Rules"))
         assertTrue(cloudPrompt.contains("<angle-30"))
         assertTrue(cloudPrompt.contains("GCSE Computer Science Revision"))
+        assertTrue(cloudPrompt.contains("TRANSITION VARIETY (hard rules"))
+        assertTrue(cloudPrompt.contains("Signature moves"))
+
+        val nanoPrompt = AiPromptBuilder.buildPrompt(req, forCloud = false)
+        assertTrue(nanoPrompt.contains("Transitions: mostly plain cuts"))
+        assertTrue(nanoPrompt.contains("<exit-enter />"))
     }
 }

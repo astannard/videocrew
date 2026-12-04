@@ -1,11 +1,14 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
+import android.app.Activity
 import android.app.Application
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.VideoProdProApp
+import com.uppergrades.videoprodpro.billing.BillingUiState
+import com.uppergrades.videoprodpro.billing.PlanOffer
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
 import com.uppergrades.videoprodpro.camera.AssemblyInputClip
 import com.uppergrades.videoprodpro.data.IntroClip
@@ -23,10 +26,13 @@ import com.uppergrades.videoprodpro.domain.ClipAudioEnvelope
 import com.uppergrades.videoprodpro.domain.ClipSilenceTrimmer
 import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.HookVariation
+import com.uppergrades.videoprodpro.domain.ManagedAiQuotaExceededException
 import com.uppergrades.videoprodpro.domain.ScriptMarkupParser
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.ShotColorMatcher
 import com.uppergrades.videoprodpro.domain.ShotColorProfile
+import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
+import com.uppergrades.videoprodpro.domain.TransitionVarietyReport
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
 import com.uppergrades.videoprodpro.domain.ZipScriptImporter
 import kotlin.math.roundToInt
@@ -121,6 +127,11 @@ data class AiStudioUiState(
     val estimatedDurationSec: Int = 0,
     val note: String? = null,
     val error: String? = null,
+    val showUpgradePaywall: Boolean = false,
+    val lastTone: AiTone = AiTone.WARM_CONFIDENT,
+    val transitionReport: TransitionVarietyReport? = null,
+    val originalVpmlBeforeRewrite: String? = null,
+    val varietyChangesApplied: Int = 0,
 )
 
 class ScenesViewModel(application: Application) : AndroidViewModel(application) {
@@ -131,11 +142,14 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val outroRepository = container.outroRepository
     private val musicRepository = container.musicRepository
     private val preferencesRepository = container.preferencesRepository
+    private val entitlementRepository = container.entitlementRepository
+    private val playBillingManager = container.playBillingManager
     private val transitionCatalog = container.transitionCatalog
     private val sceneVideoAssembler = container.sceneVideoAssembler
-    private val aiScriptService = AiScriptService()
+    private val aiScriptService = AiScriptService(container.managedAiTransport)
     val takeStorageManager = container.takeStorageManager
 
+    val billingState: StateFlow<BillingUiState> = playBillingManager.uiState
     val scenes: StateFlow<List<Scene>> = sceneRepository.scenes
     val intros: StateFlow<List<IntroClip>> = introRepository.intros
     val outros: StateFlow<List<OutroClip>> = outroRepository.outros
@@ -967,6 +981,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 note = null,
             )
             val currentSettings = preferencesRepository.getSettings()
+            val entitlement = entitlementRepository.getEntitlement()
             val request = AiScriptRequest(
                 action = AiScriptAction.GENERATE_FROM_IDEA,
                 topicOrTitle = topic.trim(),
@@ -976,9 +991,23 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 targetWpm = currentSettings.targetWordsPerMinute,
                 targetSecondsPerCut = currentSettings.targetSecondsPerCut,
             )
-            val result = aiScriptService.runAction(request, currentSettings)
+            val result = aiScriptService.runAction(
+                request = request,
+                settings = currentSettings,
+                entitlement = entitlement,
+                onQuotaUpdated = { entitlementRepository.syncServerQuota(it) },
+            )
             result.onSuccess { res ->
                 val (shotCount, estSec) = inspectVpmlStats(res.vpmlScript, currentSettings)
+                val report = res.transitionReport ?: if (res.vpmlScript.contains("<shot", ignoreCase = true)) {
+                    TransitionVarietyChecker.check(
+                        vpml = res.vpmlScript,
+                        tone = tone,
+                        targetWpm = currentSettings.targetWordsPerMinute,
+                    )
+                } else {
+                    null
+                }
                 _aiStudioState.value = AiStudioUiState(
                     isGenerating = false,
                     generatedVpml = res.vpmlScript,
@@ -987,11 +1016,16 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     parsedShotCount = shotCount,
                     estimatedDurationSec = estSec,
                     note = res.note,
+                    lastTone = tone,
+                    transitionReport = report,
+                    originalVpmlBeforeRewrite = res.originalVpmlBeforeRewrite,
+                    varietyChangesApplied = res.varietyChangesApplied,
                 )
             }.onFailure { err ->
                 _aiStudioState.value = _aiStudioState.value.copy(
                     isGenerating = false,
                     error = err.localizedMessage ?: "AI script generation failed",
+                    showUpgradePaywall = err is ManagedAiQuotaExceededException,
                 )
             }
         }
@@ -1016,6 +1050,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 note = null,
             )
             val currentSettings = preferencesRepository.getSettings()
+            val entitlement = entitlementRepository.getEntitlement()
             val request = AiScriptRequest(
                 action = AiScriptAction.GENERATE_HOOKS,
                 topicOrTitle = topic.trim(),
@@ -1024,7 +1059,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 targetWpm = currentSettings.targetWordsPerMinute,
                 targetSecondsPerCut = currentSettings.targetSecondsPerCut,
             )
-            val result = aiScriptService.runAction(request, currentSettings)
+            val result = aiScriptService.runAction(
+                request = request,
+                settings = currentSettings,
+                entitlement = entitlement,
+                onQuotaUpdated = { entitlementRepository.syncServerQuota(it) },
+            )
             result.onSuccess { res ->
                 _aiStudioState.value = _aiStudioState.value.copy(
                     isGenerating = false,
@@ -1038,17 +1078,76 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 _aiStudioState.value = _aiStudioState.value.copy(
                     isGenerating = false,
                     error = err.localizedMessage ?: "Hook generation failed",
+                    showUpgradePaywall = err is ManagedAiQuotaExceededException,
                 )
             }
         }
     }
 
     fun updateStudioDraftVpml(vpml: String) {
-        val (shotCount, estSec) = inspectVpmlStats(vpml, settings.value)
-        _aiStudioState.value = _aiStudioState.value.copy(
+        val current = _aiStudioState.value
+        val currentSettings = settings.value
+        val (shotCount, estSec) = inspectVpmlStats(vpml, currentSettings)
+        val report = if (vpml.contains("<shot", ignoreCase = true)) {
+            TransitionVarietyChecker.check(
+                vpml = vpml,
+                tone = current.lastTone,
+                targetWpm = currentSettings.targetWordsPerMinute,
+            )
+        } else {
+            null
+        }
+        _aiStudioState.value = current.copy(
             generatedVpml = vpml,
             parsedShotCount = shotCount,
             estimatedDurationSec = estSec,
+            transitionReport = report,
+            originalVpmlBeforeRewrite = null,
+            varietyChangesApplied = 0,
+        )
+    }
+
+    fun undoStudioVarietyRewrite() {
+        val current = _aiStudioState.value
+        val original = current.originalVpmlBeforeRewrite ?: return
+        val currentSettings = settings.value
+        val (shotCount, estSec) = inspectVpmlStats(original, currentSettings)
+        val report = if (original.contains("<shot", ignoreCase = true)) {
+            TransitionVarietyChecker.check(
+                vpml = original,
+                tone = current.lastTone,
+                targetWpm = currentSettings.targetWordsPerMinute,
+            )
+        } else {
+            null
+        }
+        _aiStudioState.value = current.copy(
+            generatedVpml = original,
+            parsedShotCount = shotCount,
+            estimatedDurationSec = estSec,
+            transitionReport = report,
+            originalVpmlBeforeRewrite = null,
+            varietyChangesApplied = 0,
+        )
+    }
+
+    fun fixStudioTransitionVariety() {
+        val current = _aiStudioState.value
+        if (current.generatedVpml.isBlank()) return
+        val currentSettings = settings.value
+        val rewrite = TransitionVarietyChecker.rewrite(
+            vpml = current.generatedVpml,
+            tone = current.lastTone,
+            targetWpm = currentSettings.targetWordsPerMinute,
+        )
+        val (shotCount, estSec) = inspectVpmlStats(rewrite.rewrittenVpml, currentSettings)
+        _aiStudioState.value = current.copy(
+            generatedVpml = rewrite.rewrittenVpml,
+            parsedShotCount = shotCount,
+            estimatedDurationSec = estSec,
+            transitionReport = rewrite.finalReport,
+            originalVpmlBeforeRewrite = if (rewrite.wasModified) rewrite.originalVpml else null,
+            varietyChangesApplied = rewrite.changesApplied,
         )
     }
 
@@ -1056,6 +1155,23 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         aiStudioJob?.cancel()
         aiStudioJob = null
         _aiStudioState.value = AiStudioUiState()
+    }
+
+    fun openUpgradePaywall() {
+        playBillingManager.clearTransientMessages()
+        _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = true)
+    }
+
+    fun dismissUpgradePaywall() {
+        _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = false)
+    }
+
+    fun launchStudioPurchase(activity: Activity, offer: PlanOffer) {
+        playBillingManager.launchPurchase(activity, offer)
+    }
+
+    fun restoreStudioPurchases() {
+        playBillingManager.restorePurchases()
     }
 
     fun switchToAutoCloudEngine(onSwitched: () -> Unit = {}) {
@@ -1085,6 +1201,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             _isEditorAiBusy.value = true
             try {
                 val currentSettings = preferencesRepository.getSettings()
+                val entitlement = entitlementRepository.getEntitlement()
                 val currentWords = ScriptMarkupParser.parse(currentScript).spokenScript
                     .trim()
                     .split(Regex("\\s+"))
@@ -1100,7 +1217,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     targetWpm = currentSettings.targetWordsPerMinute,
                     targetSecondsPerCut = currentSettings.targetSecondsPerCut,
                 )
-                val result = aiScriptService.runAction(request, currentSettings)
+                val result = aiScriptService.runAction(
+                    request = request,
+                    settings = currentSettings,
+                    entitlement = entitlement,
+                    onQuotaUpdated = { entitlementRepository.syncServerQuota(it) },
+                )
                 result.onSuccess { res ->
                     if (action == AiScriptAction.GENERATE_HOOKS) {
                         onHooksReady(res.hooks)

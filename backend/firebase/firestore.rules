@@ -1,0 +1,28 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Users may only read their own server-managed entitlement & AI quota snapshot.
+    // All creates, updates, and deletes are strictly forbidden from client SDKs —
+    // only Firebase Cloud Functions (Admin SDK) may mutate entitlements or quota counts.
+    match /users/{uid}/entitlement/{docId} {
+      allow get: if request.auth != null
+        && request.auth.uid == uid
+        && docId == 'current';
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // Internal mapping of hashed Google Play purchase tokens -> Firebase UID.
+    // Strictly server-side (Cloud Functions Admin SDK only).
+    match /playPurchaseTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // Default deny everything else.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

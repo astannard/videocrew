@@ -42,6 +42,7 @@ class PreferencesRepository(private val context: Context) {
         val AI_ENGINE_MODE = stringPreferencesKey("ai_engine_mode")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL_NAME = stringPreferencesKey("gemini_model_name")
+        val MANAGED_AI_ENDPOINT_URL = stringPreferencesKey("managed_ai_endpoint_url")
     }
 
     val settings: Flow<TeleprompterSettings> = context.teleprompterDataStore.data.map { prefs ->
@@ -83,6 +84,7 @@ class PreferencesRepository(private val context: Context) {
             aiEngineMode = prefs[Keys.AI_ENGINE_MODE] ?: TeleprompterSettings.DEFAULT_AI_ENGINE_MODE,
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             geminiModelName = TeleprompterSettings.normalizeGeminiModelName(prefs[Keys.GEMINI_MODEL_NAME]),
+            managedAiEndpointUrl = prefs[Keys.MANAGED_AI_ENDPOINT_URL] ?: "",
         )
     }
 
@@ -179,6 +181,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun updateGeminiModelName(modelName: String) {
         context.teleprompterDataStore.edit { it[Keys.GEMINI_MODEL_NAME] = modelName.trim() }
+    }
+
+    suspend fun updateManagedAiEndpointUrl(url: String) {
+        context.teleprompterDataStore.edit { it[Keys.MANAGED_AI_ENDPOINT_URL] = url.trim() }
     }
 
     suspend fun resetToDefaults() {

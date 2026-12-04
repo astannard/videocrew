@@ -782,3 +782,109 @@ fun formatDuration(durationMs: Long): String {
     val seconds = totalSeconds % 60L
     return String.format(Locale.US, "%02d:%02d", minutes, seconds)
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Takes Review & Selection",
+    device = "spec:width=412dp,height=915dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun SceneTakesScreenPreview() {
+    val takes = listOf(
+        Take(
+            id = "t2",
+            sceneId = "s1",
+            takeNumber = 2,
+            displayName = "LightingTips_Shot1_Take2.mp4",
+            filePath = "",
+            durationMs = 11_400L,
+            fileSizeBytes = 14_600_000L,
+            createdAtEpochMs = 1_733_000_240_000L,
+            isExportedToPhotos = true,
+            isFavorite = true,
+        ),
+        Take(
+            id = "t1",
+            sceneId = "s1",
+            takeNumber = 1,
+            displayName = "LightingTips_Shot1_Take1.mp4",
+            filePath = "",
+            durationMs = 12_900L,
+            fileSizeBytes = 16_200_000L,
+            createdAtEpochMs = 1_733_000_000_000L,
+            isExportedToPhotos = false,
+            isFavorite = false,
+        ),
+    )
+    val sampleScene = Scene(
+        id = "s1",
+        title = "Hook — Window Key Light",
+        rawScript = "",
+        spokenScript = "Stop buying expensive studio lights before you try one simple window trick. Step forty-five degrees to a bright window and watch your skin tones come alive.",
+        startDirections = listOf("Smile & lean slightly into lens"),
+        cueMarkers = listOf(com.uppergrades.videoprodpro.data.CueMarker("Punch-in 1.25x", 0.5f)),
+        endDirections = listOf("Hold 0.4s for clean cut"),
+        takes = takes,
+        shotNumber = 1,
+        totalShotsInScene = 3,
+    )
+    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("Hook — Window Key Light", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("2 takes • Starred take used in assembly", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = {}) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {}) {
+                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Script")
+                        }
+                        IconButton(onClick = {}) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                )
+            },
+        ) { innerPadding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    SceneSummaryHeader(
+                        scene = sampleScene,
+                        nextActionLabel = "Next Shot",
+                        nextSceneTitle = "Shot 2: Lock Phone Exposure",
+                        onFilm = {},
+                        onNextScene = {},
+                        onExportAll = {},
+                        onShareAll = {},
+                    )
+                }
+                items(takes, key = { it.id }) { take ->
+                    TakeCard(
+                        take = take,
+                        onPlay = {},
+                        onToggleFavorite = {},
+                        onExport = {},
+                        onShare = {},
+                        onDelete = {},
+                    )
+                }
+            }
+        }
+    }
+}

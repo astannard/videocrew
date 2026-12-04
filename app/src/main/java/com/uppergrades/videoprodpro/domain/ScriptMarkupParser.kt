@@ -722,13 +722,53 @@ object ScriptMarkupParser {
         if (!customNote.isNullOrBlank()) return customNote
         val dirSuffix = dir?.let { " ($it)" }.orEmpty()
         return when (role) {
-            "entry" -> "${transition.title}$dirSuffix — ${transition.entryCue}"
-            "exit" -> "${transition.title}$dirSuffix — ${transition.exitCue}"
+            "entry" -> when (transition.tag) {
+                "exit-enter" -> if (dir != null) {
+                    "Frame Entry ($dir) — Start with an empty frame (0.5s), then walk in from the $dir."
+                } else {
+                    "${transition.title} — ${transition.entryCue}"
+                }
+                "look-off" -> if (dir != null) {
+                    "Look-Off Entry ($dir) — Start framed from the $dir, looking into the lens."
+                } else {
+                    "${transition.title} — ${transition.entryCue}"
+                }
+                "whip-pan" -> if (dir != null) {
+                    "Whip Pan Entry ($dir) — Fast pan in from the $dir, landing on your face."
+                } else {
+                    "${transition.title} — ${transition.entryCue}"
+                }
+                "angle-30" -> if (dir != null) {
+                    "30° Angle Cut ($dir) — Cut to camera angled 30°–45° $dir."
+                } else {
+                    "${transition.title} — ${transition.entryCue}"
+                }
+                else -> "${transition.title}$dirSuffix — ${transition.entryCue}"
+            }
+            "exit" -> when (transition.tag) {
+                "exit-enter" -> if (dir != null) {
+                    "Frame Exit ($dir) — Walk out of frame to the $dir."
+                } else {
+                    "${transition.title} — ${transition.exitCue}"
+                }
+                "look-off" -> if (dir != null) {
+                    "Look-Off Exit ($dir) — Glance sharply off-camera to the $dir."
+                } else {
+                    "${transition.title} — ${transition.exitCue}"
+                }
+                "whip-pan" -> if (dir != null) {
+                    "Whip Pan Exit ($dir) — Quickly pan the camera $dir on the final word."
+                } else {
+                    "${transition.title} — ${transition.exitCue}"
+                }
+                else -> "${transition.title}$dirSuffix — ${transition.exitCue}"
+            }
             else -> when (transition.tag) {
                 "punch-in" -> "Punch-In ${formatZoomLabel(zoomRatio ?: 1.5f)}"
                 "pull-back" -> "Pull-Back ${formatZoomLabel(zoomRatio ?: 1.0f)}"
                 "look-off" -> if (dir != null) "Look $dir off-camera" else transition.exitCue
                 "whip-pan" -> if (dir != null) "Whip pan $dir" else transition.exitCue
+                "exit-enter" -> if (dir != null) "Walk out of frame to the $dir" else transition.exitCue
                 else -> "${transition.title}$dirSuffix — ${transition.exitCue}"
             }
         }

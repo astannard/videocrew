@@ -1,8 +1,26 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+val managedAiEndpointUrl = (
+    providers.gradleProperty("MANAGED_AI_ENDPOINT_URL").orNull
+        ?: localProps.getProperty("managedAiEndpointUrl")
+        ?: ""
+    ).trim().replace("\"", "\\\"")
 
 android {
     namespace = "com.uppergrades.videoprodpro"
@@ -16,6 +34,8 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "1.0"
+
+        buildConfigField("String", "MANAGED_AI_ENDPOINT_URL", "\"$managedAiEndpointUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -31,6 +51,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
@@ -43,6 +64,10 @@ dependencies {
     implementation(project(":shared"))
     implementation(libs.play.services.wearable)
     implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.play.billing.ktx)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.appcheck.playintegrity)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

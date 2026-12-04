@@ -6,6 +6,8 @@ import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.GenerativeModel
 import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generateContentRequest
+import com.uppergrades.videoprodpro.billing.AiQuotaSnapshot
+import com.uppergrades.videoprodpro.billing.UserEntitlement
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -72,7 +74,8 @@ enum class AiScriptAction(val label: String) {
 }
 
 enum class AiEngineUsed(val displayLabel: String) {
-    CLOUD_GEMINI("Cloud Gemini"),
+    MANAGED_CLOUD("VideoProdPro Cloud AI"),
+    CLOUD_GEMINI("Cloud Gemini (BYOK)"),
     ON_DEVICE_NANO("Gemini Nano (On-Device)"),
     OFFLINE_DIRECTOR("Offline Template (No AI)"),
 }
@@ -124,6 +127,9 @@ data class AiScriptResult(
     val engineUsed: AiEngineUsed,
     val hooks: List<HookVariation> = emptyList(),
     val note: String? = null,
+    val transitionReport: TransitionVarietyReport? = null,
+    val originalVpmlBeforeRewrite: String? = null,
+    val varietyChangesApplied: Int = 0,
 )
 
 /**
@@ -201,6 +207,11 @@ camera: front
             .coerceIn(4, maxShots)
         val wordsPerShot = (targetWords / shotCount).coerceIn(10, 32)
         val example = if (forCloud) CLOUD_VPML_EXAMPLE else COMPACT_VPML_EXAMPLE
+        val varietyBudget = TransitionBudget.compute(
+            runtimeSec = safeDuration,
+            shotCount = shotCount,
+            tone = request.tone,
+        )
 
         return when (request.action) {
             AiScriptAction.GENERATE_FROM_IDEA -> buildString {
@@ -215,10 +226,12 @@ camera: front
                     appendLine("- Story arc: Shot 1 = compelling specific hook; middle shots = crisp, concrete points with real examples/insights; final shot = memorable takeaway or natural CTA.")
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
                     appendLine("## VPML Directing Rules")
-                    appendLine("- Alternate `zoom` across consecutive shots (1.0x, 1.3x, 1.5x) so every cut feels intentional.")
+                    appendLine("- Vary `zoom` across consecutive shots (1.0x, 1.3x, 1.5x) so every cut feels intentional.")
                     appendLine("- Use short, practical `<dir when=\"start\" tone=\"${request.tone.directionTone}\">...</dir>` performance cues on key emotional shifts (not identical on every shot).")
-                    appendLine("- Vary visual transitions cleanly between shots using paired tags (`<look-off role=\"exit\" dir=\"left\" />` -> `<look-off role=\"entry\" dir=\"left\" />`, `<angle-30 role=\"exit\" dir=\"left\" />` -> `<angle-30 role=\"entry\" dir=\"left\" />`) or single tags (`<punch-in />`, `<pull-back />`, `<nod-cut />`).")
+                    appendLine("- Use paired tags for directional transitions (`<look-off role=\"exit\" dir=\"left\" />` -> `<look-off role=\"entry\" dir=\"left\" />`, `<angle-30 role=\"exit\" dir=\"left\" />` -> `<angle-30 role=\"entry\" dir=\"left\" />`, or `<exit-enter role=\"exit\" dir=\"right\" />` -> `<exit-enter role=\"entry\" dir=\"left\" />`) or single framing tags (`<punch-in />`, `<pull-back />`, `<high-low />`).")
                     appendLine("- End the final shot with `<hold sec=\"0.6\" end=\"true\" />`.")
+                    appendLine("## Transition Variety")
+                    appendLine(varietyBudget.toCloudPromptBlock())
                     appendLine("## Example Output")
                     appendLine(example)
                     appendLine("## Topic")
@@ -233,11 +246,11 @@ camera: front
                     appendLine("## Rules")
                     appendLine("- Output ONLY raw VPML (no markdown fences, no commentary).")
                     appendLine("- Start with YAML frontmatter (title, camera: front).")
-                    appendLine("- Write $shotCount sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.5x\"> blocks.")
-                    appendLine("- Alternate zoom between 1.0x and 1.5x across consecutive shots.")
+                    appendLine("- Write $shotCount sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks.")
                     appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, ${safeDuration}s at $safeWpm WPM).")
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
-                    appendLine("- Include <dir when=\"start\" tone=\"${request.tone.directionTone}\"> on shot 1, natural transition tags like <look-off /> or <punch-in />, and <hold sec=\"0.5\" end=\"true\" /> on the final shot.")
+                    appendLine("- ${varietyBudget.toNanoCompactPromptBlock()}")
+                    appendLine("- Include <dir when=\"start\" tone=\"${request.tone.directionTone}\"> on shot 1 and <hold sec=\"0.5\" end=\"true\" /> on the final shot.")
                     appendLine("## Format Example")
                     appendLine(example)
                     appendLine("## Topic")
@@ -256,7 +269,13 @@ camera: front
                 appendLine("- Preserve the speaker's exact voice, meaning, and wording — only break into visual beats.")
                 appendLine("- Output ONLY raw VPML (no markdown fences or explanation).")
                 appendLine("- Split into sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks of ~${wordsPerShot} words each, breaking at natural thought boundaries.")
-                appendLine("- Alternate zoom between 1.0x, 1.3x, and 1.5x; add concise <dir when=\"start\" tone=\"${request.tone.directionTone}\"> cues, varied transitions (<look-off />, <punch-in />, <angle-30 />, <nod-cut />), and <hold sec=\"0.6\" end=\"true\" /> on the last shot.")
+                appendLine("- Add concise <dir when=\"start\" tone=\"${request.tone.directionTone}\"> cues and <hold sec=\"0.6\" end=\"true\" /> on the last shot.")
+                if (forCloud) {
+                    appendLine("## Transition Variety")
+                    appendLine(varietyBudget.toCloudPromptBlock())
+                } else {
+                    appendLine("- ${varietyBudget.toNanoCompactPromptBlock()}")
+                }
                 appendLine("## Format Example")
                 appendLine(example)
                 appendLine("## Title")
@@ -627,6 +646,7 @@ object OfflineVpmlDirector {
             title = topic,
             tone = request.tone,
             shots = sections,
+            targetWpm = request.targetWpm,
         )
     }
 
@@ -714,6 +734,7 @@ object OfflineVpmlDirector {
             title = effectiveTitle,
             tone = tone,
             shots = labeledShots,
+            targetWpm = targetWpm,
         )
     }
 
@@ -887,10 +908,16 @@ object OfflineVpmlDirector {
             .trim()
     }
 
+    private data class PlannedBoundary(
+        val tag: String, // "cut", "hold", framing, gesture, or signature tag
+        val dir: String? = null,
+    )
+
     private fun formatMultiShotVpml(
         title: String,
         tone: AiTone,
         shots: List<Pair<String, String>>,
+        targetWpm: Int = TeleprompterSettings.DEFAULT_TARGET_WPM,
     ): String {
         val safeSlug = title.lowercase(Locale.US)
             .replace(Regex("""[^a-z0-9]+"""), "-")
@@ -898,7 +925,209 @@ object OfflineVpmlDirector {
             .ifBlank { "scene" }
             .take(36)
 
-        return buildString {
+        val boundaryCount = (shots.size - 1).coerceAtLeast(0)
+        val wpmPerSec = targetWpm.coerceIn(60, 260) / 60f
+        val estRuntimeSec = shots.sumOf { (_, text) ->
+            max(2.5, countWords(text).toDouble() / wpmPerSec.toDouble())
+        }.roundToInt().coerceAtLeast(1)
+        val budget = TransitionBudget.compute(
+            runtimeSec = estRuntimeSec,
+            shotCount = shots.size,
+            tone = tone,
+        )
+
+        // Seeded deterministic rotation deck per tone — reproducible for a given topic title
+        val rng = java.util.Random(title.lowercase(Locale.US).hashCode().toLong() * 31L + shots.size)
+        val framingDeck = mutableListOf("punch-in", "angle-30", "pull-back", "high-low").apply {
+            shuffle(rng)
+        }
+        val gestureDeck = mutableListOf("look-off", "nod-cut", "turn-to-cam", "step-in").apply {
+            shuffle(rng)
+        }
+        val tierWeights = when (tone) {
+            AiTone.CALM_EXPLAINER -> listOf(
+                TransitionTier.PLAIN, TransitionTier.PLAIN, TransitionTier.PLAIN,
+                TransitionTier.PLAIN, TransitionTier.PLAIN, TransitionTier.PLAIN,
+                TransitionTier.FRAMING, TransitionTier.FRAMING, TransitionTier.FRAMING,
+                TransitionTier.GESTURE,
+            )
+            AiTone.ENERGETIC_SHORT -> listOf(
+                TransitionTier.PLAIN, TransitionTier.PLAIN, TransitionTier.PLAIN, TransitionTier.PLAIN,
+                TransitionTier.FRAMING, TransitionTier.FRAMING, TransitionTier.FRAMING, TransitionTier.FRAMING,
+                TransitionTier.GESTURE, TransitionTier.GESTURE,
+            )
+            AiTone.WARM_CONFIDENT, AiTone.STORYTELLING -> listOf(
+                TransitionTier.PLAIN, TransitionTier.PLAIN, TransitionTier.PLAIN,
+                TransitionTier.PLAIN, TransitionTier.PLAIN,
+                TransitionTier.FRAMING, TransitionTier.FRAMING, TransitionTier.FRAMING,
+                TransitionTier.GESTURE, TransitionTier.GESTURE,
+            )
+        }.toMutableList().apply { shuffle(rng) }
+
+        val planned = MutableList(boundaryCount) { PlannedBoundary("cut") }
+        if (boundaryCount > 0) {
+            var remainingPlainNeeded = budget.plainMin
+            var gestureAndSigUsed = 0
+            var signatureUsed = 0
+            var framingCursor = 0
+            var gestureCursor = 0
+            val tagUseCounts = mutableMapOf<String, Int>()
+            val maxSingleTagUses = max(1, kotlin.math.floor(boundaryCount * 0.40).toInt())
+            val dirHistory = mutableListOf<String?>()
+
+            fun nextDirection(): String {
+                val recent = dirHistory.takeLast(3)
+                val preferred = if (dirHistory.count { it != null } % 2 == 0) "left" else "right"
+                val alt = TransitionVarietyChecker.oppositeDirection(preferred) ?: "right"
+                return when {
+                    preferred !in recent -> preferred
+                    alt !in recent -> alt
+                    else -> preferred
+                }
+            }
+
+            fun pickFraming(prevTag: String?): PlannedBoundary? {
+                for (attempt in framingDeck.indices) {
+                    val tag = framingDeck[(framingCursor + attempt) % framingDeck.size]
+                    val used = tagUseCounts[tag] ?: 0
+                    if (tag != prevTag && used < maxSingleTagUses) {
+                        val isDirTag = tag == "angle-30"
+                        val recentDirs = dirHistory.takeLast(3)
+                        if (isDirTag && "left" in recentDirs && "right" in recentDirs) {
+                            continue
+                        }
+                        framingCursor = (framingCursor + attempt + 1) % framingDeck.size
+                        tagUseCounts[tag] = used + 1
+                        val dir = if (isDirTag) nextDirection() else null
+                        return PlannedBoundary(tag, dir)
+                    }
+                }
+                return null
+            }
+
+            val motivatedTitleRegex = Regex(
+                """\b(?:tip|step|point|rule|secret|mistake|fix|solution|cause|reveal|twist|payoff|cta|wrap|summary|sign.?off|conclusion|bonus|scene|part|chapter|reason|lesson|example|proof|hook|intro|outro)\b""",
+                RegexOption.IGNORE_CASE,
+            )
+
+            fun isMotivatedBoundary(idx: Int): Boolean {
+                val (titleA, spokenA) = shots[idx]
+                val (titleB, _) = shots[idx + 1]
+                return idx == 0 ||
+                    idx == boundaryCount - 1 ||
+                    spokenA.trimEnd().endsWith("?") ||
+                    motivatedTitleRegex.containsMatchIn(titleB) ||
+                    (titleA != titleB && Regex("""\b(?:hook|intro)\b""", RegexOption.IGNORE_CASE).containsMatchIn(titleA))
+            }
+
+            for (i in 0 until boundaryCount) {
+                val prevTag = if (i > 0) planned[i - 1].tag else null
+                val remainingSlots = boundaryCount - i
+                val mustBePlain = remainingPlainNeeded >= remainingSlots
+
+                val chosen: PlannedBoundary = if (mustBePlain) {
+                    remainingPlainNeeded--
+                    PlannedBoundary(if (i == 0) "hold" else "cut")
+                } else {
+                    // Place at most 1 signature move on a strong final payoff boundary on longer scripts
+                    val canPlaceSignature = boundaryCount >= 5 &&
+                        i == boundaryCount - 1 &&
+                        signatureUsed < budget.signatureMax &&
+                        gestureAndSigUsed < budget.gestureAndSignatureMax &&
+                        isMotivatedBoundary(i) &&
+                        !("left" in dirHistory.takeLast(3) && "right" in dirHistory.takeLast(3))
+
+                    if (canPlaceSignature) {
+                        signatureUsed++
+                        gestureAndSigUsed++
+                        val exitDir = nextDirection()
+                        tagUseCounts["exit-enter"] = (tagUseCounts["exit-enter"] ?: 0) + 1
+                        PlannedBoundary("exit-enter", exitDir)
+                    } else {
+                        val desiredTier = tierWeights[i % tierWeights.size]
+                        when (desiredTier) {
+                            TransitionTier.PLAIN -> {
+                                remainingPlainNeeded = (remainingPlainNeeded - 1).coerceAtLeast(0)
+                                PlannedBoundary(if (i == 0) "hold" else "cut")
+                            }
+                            TransitionTier.GESTURE -> {
+                                val canGesture = gestureAndSigUsed < budget.gestureAndSignatureMax &&
+                                    isMotivatedBoundary(i)
+                                if (canGesture) {
+                                    var picked: PlannedBoundary? = null
+                                    for (attempt in gestureDeck.indices) {
+                                        val tag = gestureDeck[(gestureCursor + attempt) % gestureDeck.size]
+                                        val used = tagUseCounts[tag] ?: 0
+                                        val isDirTag = tag == "look-off"
+                                        val dirBlocked = isDirTag &&
+                                            "left" in dirHistory.takeLast(3) &&
+                                            "right" in dirHistory.takeLast(3)
+                                        if (tag != prevTag && used < maxSingleTagUses && !dirBlocked) {
+                                            gestureCursor = (gestureCursor + attempt + 1) % gestureDeck.size
+                                            tagUseCounts[tag] = used + 1
+                                            gestureAndSigUsed++
+                                            val dir = if (isDirTag) nextDirection() else null
+                                            picked = PlannedBoundary(tag, dir)
+                                            break
+                                        }
+                                    }
+                                    picked ?: pickFraming(prevTag) ?: run {
+                                        remainingPlainNeeded = (remainingPlainNeeded - 1).coerceAtLeast(0)
+                                        PlannedBoundary("cut")
+                                    }
+                                } else {
+                                    pickFraming(prevTag) ?: run {
+                                        remainingPlainNeeded = (remainingPlainNeeded - 1).coerceAtLeast(0)
+                                        PlannedBoundary("cut")
+                                    }
+                                }
+                            }
+                            else -> {
+                                pickFraming(prevTag) ?: run {
+                                    remainingPlainNeeded = (remainingPlainNeeded - 1).coerceAtLeast(0)
+                                    PlannedBoundary("cut")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                planned[i] = chosen
+                dirHistory.add(chosen.dir)
+            }
+
+            // Guarantee >= 3 distinct transition types when boundaries >= 6 (R5 diversity)
+            if (boundaryCount >= 6) {
+                var distinct = planned.map {
+                    if (TransitionVarietyChecker.tierForTag(it.tag) == TransitionTier.PLAIN) "plain" else it.tag
+                }.toSet()
+                var plainCountNow = planned.count { TransitionVarietyChecker.tierForTag(it.tag) == TransitionTier.PLAIN }
+                for (tag in listOf("punch-in", "pull-back", "high-low", "angle-30")) {
+                    if (distinct.size >= 3) break
+                    if (tag in distinct) continue
+                    val targetIdx = planned.indices.firstOrNull { idx ->
+                        val isPlain = TransitionVarietyChecker.tierForTag(planned[idx].tag) == TransitionTier.PLAIN
+                        val canReplace = if (isPlain) plainCountNow > budget.plainMin else (tagUseCounts[planned[idx].tag] ?: 0) > 1
+                        val prevOk = idx == 0 || planned[idx - 1].tag != tag
+                        val nextOk = idx == boundaryCount - 1 || planned[idx + 1].tag != tag
+                        canReplace && prevOk && nextOk
+                    } ?: continue
+                    if (TransitionVarietyChecker.tierForTag(planned[targetIdx].tag) == TransitionTier.PLAIN) {
+                        plainCountNow--
+                    }
+                    planned[targetIdx] = PlannedBoundary(tag, dir = null)
+                    tagUseCounts[tag] = (tagUseCounts[tag] ?: 0) + 1
+                    distinct = planned.map {
+                        if (TransitionVarietyChecker.tierForTag(it.tag) == TransitionTier.PLAIN) "plain" else it.tag
+                    }.toSet()
+                }
+            }
+        }
+
+        // Cycle 3 zoom presets (1.0x -> 1.5x -> 1.3x) so shot 1=1.0x, shot 2=1.5x and R8 never ping-pongs
+        val zoomCycle = listOf("1.0x", "1.5x", "1.3x")
+
+        val rawVpml = buildString {
             appendLine("---")
             appendLine("title: $title")
             appendLine("output: $safeSlug.mp4")
@@ -908,19 +1137,33 @@ object OfflineVpmlDirector {
                 val shotNum = idx + 1
                 val isFirst = idx == 0
                 val isLast = idx == shots.lastIndex
-                val zoom = if (idx % 2 == 0) "1.0x" else "1.5x"
-                val lookDir = if ((idx / 2) % 2 == 0) "left" else "right"
+                val zoom = zoomCycle[idx % zoomCycle.size]
+                val incoming = if (idx > 0) planned[idx - 1] else null
+                val outgoing = if (idx < boundaryCount) planned[idx] else null
 
                 appendLine("""<shot id="$shotNum" title="$shotTitle" zoom="$zoom">""")
                 when {
                     isFirst -> {
                         appendLine("""  <dir when="start" tone="${tone.directionTone}">Direct eye contact into lens</dir>""")
                     }
-                    idx == 1 && shots.size >= 3 -> {
-                        appendLine("""  <look-off role="entry" dir="$lookDir" />""")
+                    incoming?.tag == "exit-enter" -> {
+                        val entryDir = TransitionVarietyChecker.oppositeDirection(incoming.dir) ?: "left"
+                        appendLine("""  <exit-enter role="entry" dir="$entryDir" />""")
+                    }
+                    incoming?.tag == "look-off" -> {
+                        val entryDir = incoming.dir ?: "left"
+                        appendLine("""  <look-off role="entry" dir="$entryDir" />""")
+                    }
+                    incoming?.tag == "angle-30" -> {
+                        val dirAttr = incoming.dir?.let { """ dir="$it"""" }.orEmpty()
+                        appendLine("""  <angle-30 role="entry"$dirAttr />""")
                     }
                     else -> {
-                        val energyHint = if (zoom == "1.5x") "Lean in slightly for emphasis" else "Relaxed posture, open framing"
+                        val energyHint = when (zoom) {
+                            "1.5x" -> "Lean in slightly for emphasis"
+                            "1.3x" -> "Direct to lens, steady energy"
+                            else -> "Relaxed posture, open framing"
+                        }
                         appendLine("""  <dir when="start" tone="${tone.directionTone}">$energyHint</dir>""")
                     }
                 }
@@ -929,17 +1172,34 @@ object OfflineVpmlDirector {
                     isLast -> {
                         appendLine("""  <hold sec="0.5" end="true" />""")
                     }
-                    isFirst && shots.size >= 3 -> {
-                        appendLine("""  <look-off role="exit" dir="$lookDir" />""")
+                    outgoing == null || outgoing.tag == "cut" -> {
+                        // Clean straight cut — no trailing transition tag
+                    }
+                    outgoing.tag == "hold" -> {
+                        appendLine("""  <hold sec="0.4" end="true" />""")
+                    }
+                    outgoing.tag == "exit-enter" -> {
+                        val exitDir = outgoing.dir ?: "right"
+                        appendLine("""  <exit-enter role="exit" dir="$exitDir" />""")
+                    }
+                    outgoing.tag == "look-off" -> {
+                        val exitDir = outgoing.dir ?: "left"
+                        appendLine("""  <look-off role="exit" dir="$exitDir" />""")
+                    }
+                    outgoing.tag == "angle-30" -> {
+                        val dirAttr = outgoing.dir?.let { """ dir="$it"""" }.orEmpty()
+                        appendLine("""  <angle-30 role="exit"$dirAttr />""")
                     }
                     else -> {
-                        appendLine("""  <nod-cut />""")
+                        appendLine("""  <${outgoing.tag} />""")
                     }
                 }
                 appendLine("</shot>")
                 if (!isLast) appendLine()
             }
         }.trimEnd()
+
+        return rawVpml
     }
 
     private fun ensureSentencePunctuation(text: String): String {
@@ -958,13 +1218,19 @@ object OfflineVpmlDirector {
 
 /**
  * Hybrid AI scripting orchestrator:
- * 1. On-Device Gemini Nano (ML Kit GenAI Prompt API) — private, zero-cost, offline-capable.
- * 2. Optional Cloud Gemini API (user-configured key) — rich long-context scripting.
- * 3. Offline VPML Auto-Director — guaranteed deterministic fallback with zero external dependencies.
+ * 1. Managed VideoProdPro Cloud AI (zero-setup trial & Studio subscription via Firebase proxy).
+ * 2. Optional Bring-Your-Own-Key (BYOK) Cloud Gemini API for power users.
+ * 3. On-Device Gemini Nano (ML Kit GenAI Prompt API) — private, zero-cost, offline-capable.
+ * 4. Offline VPML Auto-Director — guaranteed deterministic fallback with zero external dependencies.
  *
  * Always call [close] when the owning ViewModel is cleared to release ML Kit resources.
  */
-class AiScriptService {
+class AiScriptService(
+    private val managedAiTransport: ManagedAiTransport? = null,
+    private val defaultManagedEndpointUrl: () -> String = {
+        HttpManagedAiTransport.resolveEndpointUrl("")
+    },
+) {
 
     @Volatile
     private var nanoModel: GenerativeModel? = null
@@ -1019,20 +1285,42 @@ class AiScriptService {
     suspend fun runAction(
         request: AiScriptRequest,
         settings: TeleprompterSettings,
+        entitlement: UserEntitlement? = null,
+        onQuotaUpdated: (suspend (AiQuotaSnapshot) -> Unit)? = null,
     ): Result<AiScriptResult> = withContext(Dispatchers.IO) {
         val hasApiKey = settings.geminiApiKey.trim().isNotBlank()
+        val managedEndpoint = settings.managedAiEndpointUrl.trim()
+            .ifBlank { defaultManagedEndpointUrl().trim() }
+        val hasManagedBackend = managedAiTransport != null && managedEndpoint.isNotBlank()
         val mode = settings.aiEngineMode
 
         when (mode) {
             TeleprompterSettings.AI_ENGINE_OFFLINE -> {
-                Result.success(OfflineVpmlDirector.run(request))
+                Result.success(enforceTransitionVariety(OfflineVpmlDirector.run(request), request))
+            }
+
+            TeleprompterSettings.AI_ENGINE_MANAGED_CLOUD -> {
+                if (!hasManagedBackend) {
+                    Result.failure(
+                        IllegalStateException(
+                            "VideoProdPro Managed Cloud AI endpoint is not configured yet. Deploy the Firebase proxy or add your own Gemini API key in Settings → Advanced.",
+                        ),
+                    )
+                } else {
+                    runManagedCloudAi(
+                        endpointUrl = managedEndpoint,
+                        request = request,
+                        entitlement = entitlement ?: UserEntitlement(),
+                        onQuotaUpdated = onQuotaUpdated,
+                    )
+                }
             }
 
             TeleprompterSettings.AI_ENGINE_CLOUD -> {
                 if (!hasApiKey) {
                     Result.failure(
                         IllegalStateException(
-                            "Cloud Gemini selected, but no Gemini API key is configured in Settings.",
+                            "Cloud Gemini (BYOK) selected, but no Gemini API key is configured in Settings → Advanced.",
                         ),
                     )
                 } else {
@@ -1046,7 +1334,7 @@ class AiScriptService {
                     nanoResult
                 } else {
                     val reason = nanoResult.exceptionOrNull()?.localizedMessage ?: "Gemini Nano unavailable"
-                    val offline = OfflineVpmlDirector.run(request)
+                    val offline = enforceTransitionVariety(OfflineVpmlDirector.run(request), request)
                     Result.success(
                         offline.copy(
                             note = "Used Offline Director ($reason)",
@@ -1056,7 +1344,11 @@ class AiScriptService {
             }
 
             else -> {
-                // AUTO: Cloud Gemini (if API key set) -> On-Device Gemini Nano -> Offline Director
+                // AUTO:
+                // 1. Personal BYOK Cloud Gemini key (if explicitly configured by a power user)
+                // 2. Managed VideoProdPro Cloud AI (if backend endpoint configured & trial/Studio available)
+                // 3. On-Device Gemini Nano (if supported & downloaded)
+                // 4. Offline VPML Auto-Director (guaranteed fallback)
                 var fallbackReason: String? = null
                 if (hasApiKey) {
                     val cloudResult = runCloudGemini(
@@ -1066,6 +1358,41 @@ class AiScriptService {
                     )
                     if (cloudResult.isSuccess) return@withContext cloudResult
                     fallbackReason = cloudResult.exceptionOrNull()?.localizedMessage
+                }
+
+                if (hasManagedBackend) {
+                    val effectiveEntitlement = entitlement ?: UserEntitlement()
+                    if (effectiveEntitlement.canUseManagedCloudAi) {
+                        val managedResult = runManagedCloudAi(
+                            endpointUrl = managedEndpoint,
+                            request = request,
+                            entitlement = effectiveEntitlement,
+                            onQuotaUpdated = onQuotaUpdated,
+                        )
+                        if (managedResult.isSuccess) return@withContext managedResult
+                        val err = managedResult.exceptionOrNull()
+                        if (err is ManagedAiQuotaExceededException) {
+                            // Try free on-device Gemini Nano before prompting for Studio upgrade.
+                            val nanoResult = runOnDeviceNano(request)
+                            if (nanoResult.isSuccess) return@withContext nanoResult
+                            return@withContext Result.failure(err)
+                        }
+                        fallbackReason = err?.localizedMessage
+                    } else {
+                        // Trial/monthly quota exhausted locally — try free on-device Nano, else surface quota exception.
+                        val nanoResult = runOnDeviceNano(request)
+                        if (nanoResult.isSuccess) return@withContext nanoResult
+                        return@withContext Result.failure(
+                            ManagedAiQuotaExceededException(
+                                quota = effectiveEntitlement.quota,
+                                message = if (effectiveEntitlement.hasStudioSubscription) {
+                                    "You've reached your monthly Studio AI script limit. Quota resets automatically next billing cycle."
+                                } else {
+                                    "You've used all ${effectiveEntitlement.quota.limit} free Cloud AI scripts. Upgrade to Studio for 200 scripts/month."
+                                },
+                            ),
+                        )
+                    }
                 }
 
                 val nanoResult = runOnDeviceNano(request)
@@ -1080,7 +1407,7 @@ class AiScriptService {
                     )
                 }
 
-                val offline = OfflineVpmlDirector.run(request)
+                val offline = enforceTransitionVariety(OfflineVpmlDirector.run(request), request)
                 val note = when {
                     fallbackReason != null -> "Cloud error ($fallbackReason); used Offline VPML Director"
                     else -> null
@@ -1088,6 +1415,84 @@ class AiScriptService {
                 Result.success(offline.copy(note = note))
             }
         }
+    }
+
+    private suspend fun runManagedCloudAi(
+        endpointUrl: String,
+        request: AiScriptRequest,
+        entitlement: UserEntitlement,
+        onQuotaUpdated: (suspend (AiQuotaSnapshot) -> Unit)?,
+    ): Result<AiScriptResult> {
+        val transport = managedAiTransport
+            ?: return Result.failure(IllegalStateException("Managed Cloud AI transport unavailable"))
+
+        val responseResult = transport.generateScript(
+            endpointUrl = endpointUrl,
+            request = request,
+            entitlement = entitlement,
+        )
+        return responseResult.fold(
+            onSuccess = { proxyRes ->
+                proxyRes.quota?.let { onQuotaUpdated?.invoke(it) }
+                val fallbackTitle = request.topicOrTitle.trim().ifBlank { "AI Script" }
+                val normalized = when (request.action) {
+                    AiScriptAction.GENERATE_HOOKS -> {
+                        val hooks = proxyRes.hooks.ifEmpty {
+                            HookOptionsParser.parse(proxyRes.vpmlScript)
+                        }.ifEmpty {
+                            OfflineVpmlDirector.generateHooks(
+                                topic = fallbackTitle,
+                                context = request.notesOrScript,
+                                tone = request.tone,
+                            )
+                        }
+                        AiScriptResult(
+                            vpmlScript = hooks.joinToString("\n") { "${it.style} | ${it.text}" },
+                            suggestedTitle = proxyRes.suggestedTitle.ifBlank { fallbackTitle },
+                            engineUsed = AiEngineUsed.MANAGED_CLOUD,
+                            hooks = hooks,
+                        )
+                    }
+                    AiScriptAction.GENERATE_FROM_IDEA,
+                    AiScriptAction.AUTO_DIRECT_SHOTS,
+                    -> {
+                        val vpml = VpmlSanitizer.ensureMultiShotVpml(
+                            rawOutput = proxyRes.vpmlScript,
+                            fallbackTitle = proxyRes.suggestedTitle.ifBlank { fallbackTitle },
+                            request = request,
+                        )
+                        enforceTransitionVariety(
+                            AiScriptResult(
+                                vpmlScript = vpml,
+                                suggestedTitle = VpmlSanitizer.extractTitle(vpml, proxyRes.suggestedTitle),
+                                engineUsed = AiEngineUsed.MANAGED_CLOUD,
+                            ),
+                            request,
+                        )
+                    }
+                    AiScriptAction.TIGHTEN_TO_DURATION,
+                    AiScriptAction.POLISH_DELIVERY,
+                    -> {
+                        val cleaned = VpmlSanitizer.cleanResponse(proxyRes.vpmlScript)
+                        enforceTransitionVariety(
+                            AiScriptResult(
+                                vpmlScript = cleaned,
+                                suggestedTitle = VpmlSanitizer.extractTitle(cleaned, proxyRes.suggestedTitle),
+                                engineUsed = AiEngineUsed.MANAGED_CLOUD,
+                            ),
+                            request,
+                        )
+                    }
+                }
+                Result.success(normalized)
+            },
+            onFailure = { err ->
+                if (err is ManagedAiQuotaExceededException) {
+                    err.quota?.let { onQuotaUpdated?.invoke(it) }
+                }
+                Result.failure(err)
+            },
+        )
     }
 
     private suspend fun runOnDeviceNano(request: AiScriptRequest): Result<AiScriptResult> {
@@ -1157,11 +1562,35 @@ class AiScriptService {
             )
             if (attempt.isSuccess) {
                 val rawText = attempt.getOrThrow()
-                val baseResult = postProcessModelOutput(rawText, request, AiEngineUsed.CLOUD_GEMINI)
+                val baseResult = postProcessModelOutput(
+                    rawText = rawText,
+                    request = request,
+                    engine = AiEngineUsed.CLOUD_GEMINI,
+                    cloudRepairer = if (request.action == AiScriptAction.GENERATE_FROM_IDEA ||
+                        request.action == AiScriptAction.AUTO_DIRECT_SHOTS
+                    ) {
+                        { vpml, violations ->
+                            val repairPrompt = TransitionVarietyChecker.buildRepairPrompt(vpml, violations)
+                            val repairBody = CloudGeminiJsonCodec.encodeGenerateContentBody(
+                                prompt = repairPrompt,
+                                temperature = 0.2f,
+                                maxOutputTokens = 4096,
+                                systemInstruction = AiPromptBuilder.CLOUD_SYSTEM_INSTRUCTION,
+                            )
+                            callCloudGeminiModel(
+                                model = candidateModel,
+                                apiKey = apiKey,
+                                requestBody = repairBody,
+                            ).getOrNull()?.let { VpmlSanitizer.cleanResponse(it) }
+                        }
+                    } else {
+                        null
+                    },
+                )
                 val fallbackNote = if (index > 0) {
                     "Used $candidateModel ($primaryModel was temporarily unavailable)"
                 } else {
-                    null
+                    baseResult.note
                 }
                 return Result.success(baseResult.copy(note = fallbackNote))
             }
@@ -1227,6 +1656,7 @@ class AiScriptService {
         rawText: String,
         request: AiScriptRequest,
         engine: AiEngineUsed,
+        cloudRepairer: ((vpml: String, violations: List<TransitionViolation>) -> String?)? = null,
     ): AiScriptResult {
         val fallbackTitle = request.topicOrTitle.trim().ifBlank { "AI Script" }
         return when (request.action) {
@@ -1238,10 +1668,14 @@ class AiScriptService {
                     fallbackTitle = fallbackTitle,
                     request = request,
                 )
-                AiScriptResult(
-                    vpmlScript = vpml,
-                    suggestedTitle = VpmlSanitizer.extractTitle(vpml, fallbackTitle),
-                    engineUsed = engine,
+                enforceTransitionVariety(
+                    result = AiScriptResult(
+                        vpmlScript = vpml,
+                        suggestedTitle = VpmlSanitizer.extractTitle(vpml, fallbackTitle),
+                        engineUsed = engine,
+                    ),
+                    request = request,
+                    cloudRepairer = cloudRepairer,
                 )
             }
 
@@ -1265,13 +1699,78 @@ class AiScriptService {
             AiScriptAction.POLISH_DELIVERY,
             -> {
                 val cleaned = VpmlSanitizer.cleanResponse(rawText)
-                AiScriptResult(
-                    vpmlScript = cleaned,
-                    suggestedTitle = VpmlSanitizer.extractTitle(cleaned, fallbackTitle),
-                    engineUsed = engine,
+                enforceTransitionVariety(
+                    result = AiScriptResult(
+                        vpmlScript = cleaned,
+                        suggestedTitle = VpmlSanitizer.extractTitle(cleaned, fallbackTitle),
+                        engineUsed = engine,
+                    ),
+                    request = request,
                 )
             }
         }
+    }
+
+    private fun enforceTransitionVariety(
+        result: AiScriptResult,
+        request: AiScriptRequest,
+        cloudRepairer: ((vpml: String, violations: List<TransitionViolation>) -> String?)? = null,
+    ): AiScriptResult {
+        if (request.action == AiScriptAction.GENERATE_HOOKS) return result
+        if (!result.vpmlScript.contains("<shot", ignoreCase = true)) return result
+
+        val rawBefore = result.vpmlScript
+        val initialCheck = TransitionVarietyChecker.check(
+            vpml = rawBefore,
+            tone = request.tone,
+            targetWpm = request.targetWpm,
+        )
+        if (initialCheck.isPassing) {
+            return result.copy(transitionReport = initialCheck)
+        }
+
+        // Single optional cloud repair attempt for BYOK Cloud Gemini before deterministic rewrite
+        var candidateVpml = rawBefore
+        var repairedViaCloud = false
+        if (cloudRepairer != null) {
+            val repaired = runCatching { cloudRepairer(rawBefore, initialCheck.violations) }.getOrNull()
+            if (!repaired.isNullOrBlank() && repaired.contains("<shot", ignoreCase = true)) {
+                val repairCheck = TransitionVarietyChecker.check(
+                    vpml = repaired,
+                    tone = request.tone,
+                    targetWpm = request.targetWpm,
+                )
+                if (repairCheck.isPassing) {
+                    return result.copy(
+                        vpmlScript = repaired,
+                        transitionReport = repairCheck,
+                        originalVpmlBeforeRewrite = rawBefore,
+                        varietyChangesApplied = initialCheck.violations.size,
+                    )
+                }
+                if (repairCheck.violations.size < initialCheck.violations.size) {
+                    candidateVpml = repaired
+                    repairedViaCloud = true
+                }
+            }
+        }
+
+        val rewrite = TransitionVarietyChecker.rewrite(
+            vpml = candidateVpml,
+            tone = request.tone,
+            targetWpm = request.targetWpm,
+        )
+        val totalChanges = if (repairedViaCloud) {
+            max(rewrite.changesApplied, initialCheck.violations.size)
+        } else {
+            rewrite.changesApplied
+        }
+        return result.copy(
+            vpmlScript = rewrite.rewrittenVpml,
+            transitionReport = rewrite.finalReport,
+            originalVpmlBeforeRewrite = if (rewrite.rewrittenVpml != rawBefore) rawBefore else null,
+            varietyChangesApplied = totalChanges,
+        )
     }
 
     fun close() {

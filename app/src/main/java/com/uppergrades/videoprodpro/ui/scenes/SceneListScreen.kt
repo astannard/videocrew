@@ -131,6 +131,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.uppergrades.videoprodpro.billing.BillingUiState
+import com.uppergrades.videoprodpro.billing.PlanOffer
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
 import com.uppergrades.videoprodpro.data.IntroClip
 import com.uppergrades.videoprodpro.data.MusicTrack
@@ -146,7 +148,9 @@ import com.uppergrades.videoprodpro.domain.SceneListEntry
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.SkinToneColorLut
+import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
+import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
 import com.uppergrades.videoprodpro.ui.takes.formatDuration
 import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
@@ -172,6 +176,7 @@ fun SceneListScreen(
 ) {
     val scenes by viewModel.scenes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val billingState by viewModel.billingState.collectAsStateWithLifecycle()
     val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
     val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
@@ -523,6 +528,7 @@ fun SceneListScreen(
         AiScriptStudioDialog(
             studioState = aiStudioState,
             settings = settings,
+            billingState = billingState,
             onGenerateScript = { topic, bullets, durationSec, tone ->
                 viewModel.generateVpmlFromIdea(topic, bullets, durationSec, tone)
             },
@@ -532,7 +538,20 @@ fun SceneListScreen(
             onSwitchToAutoCloud = { onDone ->
                 viewModel.switchToAutoCloudEngine(onDone)
             },
+            onOpenUpgradePaywall = viewModel::openUpgradePaywall,
+            onDismissUpgradePaywall = viewModel::dismissUpgradePaywall,
+            onPurchaseOffer = { activity, offer ->
+                viewModel.launchStudioPurchase(activity, offer)
+            },
+            onRestorePurchases = viewModel::restoreStudioPurchases,
+            onOpenSettingsForApiKey = {
+                viewModel.dismissUpgradePaywall()
+                showAiStudio = false
+                onOpenSettings()
+            },
             onDraftVpmlChange = viewModel::updateStudioDraftVpml,
+            onUndoVarietyRewrite = viewModel::undoStudioVarietyRewrite,
+            onFixVariety = viewModel::fixStudioTransitionVariety,
             onCreateScene = { title, vpml ->
                 viewModel.createScene(title, vpml)
                 viewModel.clearAiStudioState()
@@ -2910,6 +2929,71 @@ fun SceneEditorDialog(
                     }
                 }
 
+                // Non-destructive Transition Variety check for multi-shot manual edits
+                val editorVarietyReport = remember(script, settings.targetWordsPerMinute) {
+                    if (script.contains("<shot", ignoreCase = true)) {
+                        TransitionVarietyChecker.check(
+                            vpml = script,
+                            targetWpm = settings.targetWordsPerMinute,
+                        )
+                    } else {
+                        null
+                    }
+                }
+                if (editorVarietyReport != null && editorVarietyReport.counts.totalBoundaries > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (editorVarietyReport.isPassing) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        } else {
+                            DirectionStartAmber.copy(alpha = 0.14f)
+                        },
+                        border = if (editorVarietyReport.isPassing) {
+                            null
+                        } else {
+                            BorderStroke(1.dp, DirectionStartAmber.copy(alpha = 0.55f))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = editorVarietyReport.counts.formatBadge(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            if (!editorVarietyReport.isPassing) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "${editorVarietyReport.violations.size} variety ${if (editorVarietyReport.violations.size == 1) "issue" else "issues"}: ${editorVarietyReport.violations.first().message}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            script = TransitionVarietyChecker.rewrite(
+                                                vpml = script,
+                                                targetWpm = settings.targetWordsPerMinute,
+                                            ).rewrittenVpml
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Fix Variety", fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Edit vs Visual Preview toggle
                 if (script.isNotBlank()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3015,10 +3099,18 @@ fun SceneEditorDialog(
 private fun AiScriptStudioDialog(
     studioState: AiStudioUiState,
     settings: TeleprompterSettings,
+    billingState: BillingUiState,
     onGenerateScript: (topic: String, bullets: String, durationSec: Int, tone: AiTone) -> Unit,
     onGenerateHooks: (topic: String, notes: String, tone: AiTone) -> Unit,
     onSwitchToAutoCloud: (onSwitched: () -> Unit) -> Unit,
+    onOpenUpgradePaywall: () -> Unit,
+    onDismissUpgradePaywall: () -> Unit,
+    onPurchaseOffer: (android.app.Activity, PlanOffer) -> Unit,
+    onRestorePurchases: () -> Unit,
+    onOpenSettingsForApiKey: () -> Unit,
     onDraftVpmlChange: (String) -> Unit,
+    onUndoVarietyRewrite: () -> Unit,
+    onFixVariety: () -> Unit,
     onCreateScene: (title: String, vpml: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -3127,6 +3219,40 @@ private fun AiScriptStudioDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     val hasCloudKey = settings.geminiApiKey.trim().isNotBlank()
+
+                    // Compact entitlement / quota status bar
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (hasCloudKey) {
+                                    "Using your Gemini API key (BYOK)"
+                                } else {
+                                    billingState.entitlement.quota.badgeSummary()
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!hasCloudKey && !billingState.entitlement.hasStudioSubscription) {
+                                TextButton(
+                                    onClick = onOpenUpgradePaywall,
+                                ) {
+                                    Text("Upgrade", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
                     val cloudBypassedByMode = hasCloudKey && (
                         settings.aiEngineMode == TeleprompterSettings.AI_ENGINE_ON_DEVICE ||
                             settings.aiEngineMode == TeleprompterSettings.AI_ENGINE_OFFLINE
@@ -3405,6 +3531,80 @@ private fun AiScriptStudioDialog(
                         )
                     }
 
+                    // Transition variety summary + Undo / Fix Variety banner
+                    val varietyReport = studioState.transitionReport
+                    if (!studioModeHooks && varietyReport != null && varietyReport.counts.totalBoundaries > 0) {
+                        val hasViolations = !varietyReport.isPassing
+                        val wasBalanced = studioState.originalVpmlBeforeRewrite != null &&
+                            studioState.varietyChangesApplied > 0
+                        Surface(
+                            color = when {
+                                hasViolations -> DirectionStartAmber.copy(alpha = 0.14f)
+                                wasBalanced -> StudioTertiary.copy(alpha = 0.12f)
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = when {
+                                hasViolations -> BorderStroke(1.dp, DirectionStartAmber.copy(alpha = 0.55f))
+                                wasBalanced -> BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.45f))
+                                else -> null
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = varietyReport.counts.formatBadge(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (wasBalanced) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "Balanced ${studioState.varietyChangesApplied} repeated ${if (studioState.varietyChangesApplied == 1) "transition" else "transitions"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = StudioTertiary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = onUndoVarietyRewrite,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("Undo")
+                                        }
+                                    }
+                                } else if (hasViolations) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "${varietyReport.violations.size} variety ${if (varietyReport.violations.size == 1) "issue" else "issues"}: ${varietyReport.violations.first().message}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = onFixVariety,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("Fix Variety", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Hook variations result
                     if (studioModeHooks && studioState.hooks.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3622,6 +3822,16 @@ private fun AiScriptStudioDialog(
                 }
             }
         }
+    }
+
+    if (studioState.showUpgradePaywall) {
+        StudioPaywallSheet(
+            billingState = billingState,
+            onPurchaseOffer = onPurchaseOffer,
+            onRestorePurchases = onRestorePurchases,
+            onUseOwnApiKey = onOpenSettingsForApiKey,
+            onDismiss = onDismissUpgradePaywall,
+        )
     }
 }
 
@@ -3913,6 +4123,823 @@ private fun AssembledVideoDialog(
                                     Text(".SRT", maxLines = 1)
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val PreviewSampleVpml = """
+    <scene title="3 Lighting Tips for Solo Creators" topic="YouTube Shorts • Creator Lighting">
+      <shot id="shot_1" title="Hook — Window Key Light" camera="rear" zoom="1.0x">
+        <dir when="start" tone="warm">Smile &amp; lean slightly into lens</dir>
+        Stop buying expensive studio lights before you try one simple window trick.
+        <punch-in to="1.25x" />
+        Step forty-five degrees to a bright window and watch your skin tones come alive.
+        <hold sec="0.4" end="true" />
+      </shot>
+      <shot id="shot_2" title="Lock Phone Exposure" camera="rear" zoom="1.0x">
+        <dir when="start" tone="confident">Point toward phone lens</dir>
+        Next, tap and hold your face to lock exposure so your brightness never flickers mid-sentence.
+        <look-off dir="left" />
+        <dir when="end">Brief nod &amp; pause</dir>
+      </shot>
+      <shot id="shot_3" title="5-Second Cut Pacing" camera="rear" zoom="1.15x">
+        <dir when="start" tone="energetic">Crisp delivery</dir>
+        Finally, keep every cut under five seconds so viewers stay locked in until your call to action.
+        <hold sec="0.5" end="true" />
+      </shot>
+    </scene>
+""".trimIndent()
+
+private fun previewSampleMultiShotScenes(): List<Scene> {
+    val sampleTake1 = com.uppergrades.videoprodpro.data.Take(
+        id = "t1",
+        sceneId = "shot_1",
+        takeNumber = 1,
+        displayName = "LightingTips_Shot1_Take1.mp4",
+        filePath = "",
+        durationMs = 11_400L,
+        fileSizeBytes = 14_200_000L,
+        createdAtEpochMs = 1_733_000_000_000L,
+        isFavorite = true,
+    )
+    val sampleTake2 = sampleTake1.copy(
+        id = "t2",
+        sceneId = "shot_2",
+        takeNumber = 1,
+        displayName = "LightingTips_Shot2_Take1.mp4",
+        durationMs = 9_800L,
+    )
+    return listOf(
+        Scene(
+            id = "shot_1",
+            title = "Hook — Window Key Light",
+            rawScript = PreviewSampleVpml,
+            spokenScript = "Stop buying expensive studio lights before you try one simple window trick. Step forty-five degrees to a bright window and watch your skin tones come alive.",
+            topic = "YouTube Shorts • Creator Lighting",
+            initialZoomRatio = 1.0f,
+            startDirections = listOf("Smile & lean slightly into lens"),
+            endDirections = listOf("Hold 0.4s for clean cut"),
+            takes = listOf(sampleTake1),
+            parentSceneTitle = "3 Lighting Tips for Solo Creators",
+            shotId = "shot_1",
+            shotNumber = 1,
+            totalShotsInScene = 3,
+        ),
+        Scene(
+            id = "shot_2",
+            title = "Lock Phone Exposure",
+            rawScript = "",
+            spokenScript = "Next, tap and hold your face to lock exposure so your brightness never flickers mid-sentence.",
+            topic = "YouTube Shorts • Creator Lighting",
+            startDirections = listOf("Point toward phone lens"),
+            endDirections = listOf("Brief nod & pause"),
+            takes = listOf(sampleTake2),
+            parentSceneTitle = "3 Lighting Tips for Solo Creators",
+            shotId = "shot_2",
+            shotNumber = 2,
+            totalShotsInScene = 3,
+        ),
+        Scene(
+            id = "shot_3",
+            title = "5-Second Cut Pacing",
+            rawScript = "",
+            spokenScript = "Finally, keep every cut under five seconds so viewers stay locked in until your call to action.",
+            topic = "YouTube Shorts • Creator Lighting",
+            initialZoomRatio = 1.15f,
+            startDirections = listOf("Crisp delivery"),
+            takes = emptyList(),
+            parentSceneTitle = "3 Lighting Tips for Solo Creators",
+            shotId = "shot_3",
+            shotNumber = 3,
+            totalShotsInScene = 3,
+        ),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Scenes Hub",
+    device = "spec:width=412dp,height=915dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun ScenesHubPreview() {
+    val shots = remember { previewSampleMultiShotScenes() }
+    val multiShotEntry = remember(shots) {
+        SceneListEntry.MultiShotScene(
+            stableKey = "multi_1",
+            title = "3 Lighting Tips for Solo Creators",
+            topic = "YouTube Shorts • Creator Lighting",
+            firstShotId = shots.first().id,
+            shots = shots,
+        )
+    }
+    val soloScene = remember {
+        Scene(
+            id = "solo_1",
+            title = "Channel Trailer — Welcome",
+            rawScript = "",
+            spokenScript = "Hey creators! Every week on this channel I share practical camera, audio, and scripting workflows you can film solo with just your phone.",
+            topic = "Channel Intro • 16:9",
+            initialZoomRatio = 1.1f,
+            startDirections = listOf("Warm smile into lens"),
+            cueMarkers = listOf(com.uppergrades.videoprodpro.data.CueMarker("Punch-in 1.25x", 0.5f)),
+            endDirections = listOf("Point down to Subscribe"),
+            takes = listOf(
+                com.uppergrades.videoprodpro.data.Take(
+                    id = "st1",
+                    sceneId = "solo_1",
+                    takeNumber = 1,
+                    displayName = "Trailer_Take1.mp4",
+                    filePath = "",
+                    durationMs = 14_200L,
+                    fileSizeBytes = 18_500_000L,
+                    createdAtEpochMs = 1_733_000_000_000L,
+                ),
+                com.uppergrades.videoprodpro.data.Take(
+                    id = "st2",
+                    sceneId = "solo_1",
+                    takeNumber = 2,
+                    displayName = "Trailer_Take2.mp4",
+                    filePath = "",
+                    durationMs = 13_800L,
+                    fileSizeBytes = 17_900_000L,
+                    createdAtEpochMs = 1_733_000_120_000L,
+                    isFavorite = true,
+                ),
+            ),
+        )
+    }
+    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("VideoProdPro", fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "2 scenes",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                    actions = {
+                        FilledTonalIconButton(
+                            onClick = {},
+                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "New scene")
+                        }
+                        IconButton(onClick = {}) {
+                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Script")
+                        }
+                        IconButton(onClick = {}) {
+                            Icon(Icons.Default.Settings, contentDescription = "Settings")
+                        }
+                        IconButton(onClick = {}) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More")
+                        }
+                    },
+                )
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                MultiShotSceneCard(
+                    entry = multiShotEntry,
+                    settings = TeleprompterSettings(),
+                    isAssembling = false,
+                    onOpenShots = {},
+                    onReadScript = {},
+                    onAssemble = {},
+                    onDelete = {},
+                )
+                SceneCard(
+                    scene = soloScene,
+                    settings = TeleprompterSettings(),
+                    index = 1,
+                    totalCount = 2,
+                    canMoveUp = true,
+                    canMoveDown = false,
+                    onFilm = {},
+                    onOpenTakes = {},
+                    onReadScript = {},
+                    onEdit = {},
+                    onDelete = {},
+                    onMoveUp = {},
+                    onMoveDown = {},
+                )
+            }
+        }
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Create Scene Sheet",
+    device = "spec:width=412dp,height=520dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun CreateSceneSheetPreview() {
+    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "New Scene",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Choose how you want to create your next scene",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(2.dp))
+                CreateSceneOptionRow(
+                    icon = Icons.Default.AutoAwesome,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    title = "Create with AI",
+                    subtitle = "Turn a topic or bullets into a multi-shot VPML script or 3 hooks",
+                    highlighted = true,
+                    onClick = {},
+                )
+                CreateSceneOptionRow(
+                    icon = Icons.Default.Edit,
+                    iconTint = MaterialTheme.colorScheme.secondary,
+                    title = "Write or Paste Script",
+                    subtitle = "Open a blank scene editor (with AI Enhance & Visual Pills)",
+                    onClick = {},
+                )
+                CreateSceneOptionRow(
+                    icon = Icons.Default.Description,
+                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    title = "Import Script (.md / .txt)",
+                    subtitle = "Load a single plain text or VPML Markdown file",
+                    onClick = {},
+                )
+                CreateSceneOptionRow(
+                    icon = Icons.Default.FolderZip,
+                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    title = "Import Scripts ZIP",
+                    subtitle = "Batch-import a .zip pack of scene scripts",
+                    onClick = {},
+                )
+            }
+        }
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "AI Script Studio — Prompt",
+    device = "spec:width=412dp,height=915dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun AiScriptStudioPromptPreview() {
+    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column {
+                            Text(
+                                text = "AI Script Studio",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Topic & bullets → ready-to-film shots (150 WPM)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    IconButton(onClick = {}) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Free Trial · 4/5 AI scripts left",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TextButton(onClick = {}) {
+                                Text("Upgrade", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = true, onClick = {}, label = { Text("Multi-Shot Script") })
+                        FilterChip(selected = false, onClick = {}, label = { Text("3 Opening Hooks") })
+                    }
+                    OutlinedTextField(
+                        value = "3 Lighting Tips for Solo Creators",
+                        onValueChange = {},
+                        label = { Text("Topic or Working Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = "- Face a window at 45 degrees for soft key light\n- Lock phone exposure once per scene\n- Keep shots under 5 seconds for retention",
+                        onValueChange = {},
+                        label = { Text("Key Points or Rough Notes (one bullet per line)") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Target Length",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(30, 45, 60, 90).forEach { sec ->
+                                FilterChip(
+                                    selected = sec == 45,
+                                    onClick = {},
+                                    label = { Text("${sec}s") },
+                                )
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Delivery Tone",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AiTone.entries.forEach { tone ->
+                                FilterChip(
+                                    selected = tone == AiTone.WARM_CONFIDENT,
+                                    onClick = {},
+                                    label = { Text(tone.displayName) },
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    ) {
+                        Button(onClick = {}, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Generate Multi-Shot Script")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "AI Script Studio — Visual Result",
+    device = "spec:width=412dp,height=915dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun AiScriptStudioResultPreview() {
+    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column {
+                            Text(
+                                text = "AI Script Studio",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "Generated via Managed Cloud AI · 3 shots · ~38s",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioTertiary,
+                            )
+                        }
+                    }
+                    IconButton(onClick = {}) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "3 Lighting Tips for Solo Creators",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "45s · Warm & Confident",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = {}) { Text("Edit Prompt") }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = true,
+                            onClick = {},
+                            leadingIcon = { Icon(Icons.Default.Visibility, null, Modifier.size(16.dp)) },
+                            label = { Text("Visual Script") },
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {},
+                            leadingIcon = { Icon(Icons.Default.Code, null, Modifier.size(16.dp)) },
+                            label = { Text("Raw Markup") },
+                        )
+                    }
+                    VisualVpmlPreview(
+                        rawVpml = PreviewSampleVpml,
+                        settings = TeleprompterSettings(),
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        OutlinedButton(onClick = {}, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Refresh, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Regenerate")
+                        }
+                        Button(onClick = {}, modifier = Modifier.weight(1.3f)) {
+                            Icon(Icons.Default.CheckCircle, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Create Scene")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@androidx.compose.ui.tooling.preview.Preview(
+    name = "Assembly Studio",
+    device = "spec:width=412dp,height=915dp,dpi=420",
+    showBackground = true,
+)
+@Composable
+private fun AssemblyStudioPreview() {
+    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Assemble Scene Video",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "3 Lighting Tips for Solo Creators",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = {}) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                // Stylized Live GPU Preview Box
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(195.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF151C26)),
+                ) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Text(
+                            text = "Live Media3 GPU Preview · 1080×1920",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                    }
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.62f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp),
+                    ) {
+                        Text(
+                            text = "Preview: Shot 1 · Hook — Window Key Light",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    Surface(
+                        color = StudioTertiary.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Default.Compare, null, tint = Color.Black, modifier = Modifier.size(14.dp))
+                            Text("Graded", color = Color.Black, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                // Trim Bar
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Shot 1 trim: 0.4s → 10.9s (10.5s kept)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Auto-trimmed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioTertiary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    RangeSlider(
+                        value = 0.04f..0.94f,
+                        onValueChange = {},
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp),
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // Skin Tone & Color Card
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Default.Tune, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text("Skin Tone & Color", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Match color across shots", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text("Evens out white balance & exposure between cuts.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(checked = true, onCheckedChange = {})
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Skin Redness Reduction", style = MaterialTheme.typography.labelSmall)
+                                Text("24%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            Slider(value = 0.24f, onValueChange = {}, modifier = Modifier.height(24.dp))
+                        }
+                    }
+
+                    // Pacing & Cuts Card
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Default.ContentCut, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text("Silence Trim & Cut Tightness", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(selected = false, onClick = {}, label = { Text("Tight") })
+                                FilterChip(selected = true, onClick = {}, label = { Text("Natural") })
+                                FilterChip(selected = false, onClick = {}, label = { Text("Relaxed") })
+                            }
+                        }
+                    }
+
+                    // Audio & Captions Card
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text("Audio Polish, Music & Captions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Normalize loudness & wind filter", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Switch(checked = true, onCheckedChange = {})
+                            }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Burn captions + export .SRT", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                Switch(checked = true, onCheckedChange = {})
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("3 shots · ~28s total", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Text("100% on-device Media3 export", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Button(onClick = {}, shape = RoundedCornerShape(12.dp)) {
+                            Icon(Icons.Default.MovieCreation, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Assemble")
                         }
                     }
                 }

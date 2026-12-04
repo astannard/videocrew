@@ -1,0 +1,458 @@
+package com.uppergrades.videoprodpro.billing
+
+import android.app.Activity
+import android.content.Context
+import android.util.Log
+import com.android.billingclient.api.AcknowledgePurchaseParams
+import com.android.billingclient.api.BillingClient
+import com.android.billingclient.api.BillingClientStateListener
+import com.android.billingclient.api.BillingFlowParams
+import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.PendingPurchasesParams
+import com.android.billingclient.api.ProductDetails
+import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.PurchasesUpdatedListener
+import com.android.billingclient.api.QueryProductDetailsParams
+import com.android.billingclient.api.QueryPurchasesParams
+import com.android.billingclient.api.acknowledgePurchase
+import com.android.billingclient.api.queryProductDetails
+import com.android.billingclient.api.queryPurchasesAsync
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * Google Play Billing Library 9.x manager for VideoProdPro subscriptions & one-time unlocks.
+ *
+ * Uses [BillingClient.Builder.enableAutoServiceReconnection], [PendingPurchasesParams],
+ * [ProductDetails] + subscription offer tokens, mandatory purchase acknowledgment, and
+ * PBL 9 sub-response code handling.
+ */
+class PlayBillingManager(
+    context: Context,
+    private val entitlementRepository: EntitlementRepository,
+) : PurchasesUpdatedListener {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _uiState = MutableStateFlow(BillingUiState())
+    val uiState: StateFlow<BillingUiState> = _uiState.asStateFlow()
+
+    private var billingClient: BillingClient? = null
+
+    init {
+        scope.launch {
+            entitlementRepository.entitlement.collect { ent ->
+                _uiState.update { it.copy(entitlement = ent) }
+            }
+        }
+    }
+
+    fun start() {
+        if (billingClient != null) {
+            refreshCatalogAndPurchases()
+            return
+        }
+        val client = BillingClient.newBuilder(appContext)
+            .setListener(this)
+            .enablePendingPurchases(
+                PendingPurchasesParams.newBuilder()
+                    .enableOneTimeProducts()
+                    .enablePrepaidPlans()
+                    .build(),
+            )
+            .enableAutoServiceReconnection()
+            .build()
+        billingClient = client
+
+        client.startConnection(
+            object : BillingClientStateListener {
+                override fun onBillingSetupFinished(billingResult: BillingResult) {
+                    when (billingResult.responseCode) {
+                        BillingClient.BillingResponseCode.OK -> {
+                            _uiState.update {
+                                it.copy(
+                                    isConnected = true,
+                                    billingUnavailable = false,
+                                    errorMessage = null,
+                                )
+                            }
+                            refreshCatalogAndPurchases()
+                        }
+
+                        BillingClient.BillingResponseCode.BILLING_UNAVAILABLE -> {
+                            Log.w(TAG, "Play Billing unavailable: ${billingResult.debugMessage}")
+                            _uiState.update {
+                                it.copy(
+                                    isConnected = false,
+                                    billingUnavailable = true,
+                                    isLoadingProducts = false,
+                                )
+                            }
+                        }
+
+                        else -> {
+                            Log.w(
+                                TAG,
+                                "Play Billing setup code=${billingResult.responseCode}: ${billingResult.debugMessage}",
+                            )
+                            _uiState.update {
+                                it.copy(
+                                    isConnected = false,
+                                    isLoadingProducts = false,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                override fun onBillingServiceDisconnected() {
+                    // Auto-reconnection is enabled on BillingClient; mark disconnected until next call.
+                    _uiState.update { it.copy(isConnected = false) }
+                }
+            },
+        )
+    }
+
+    fun refreshCatalogAndPurchases() {
+        val client = billingClient ?: return
+        scope.launch {
+            _uiState.update { it.copy(isLoadingProducts = true) }
+            val liveOffers = queryAllProductOffers(client)
+            _uiState.update { state ->
+                state.copy(
+                    isLoadingProducts = false,
+                    offers = liveOffers.ifEmpty { BillingCatalog.previewOffers() },
+                )
+            }
+            queryAndSyncActivePurchases(client, showRestoreMessage = false)
+        }
+    }
+
+    fun restorePurchases() {
+        val client = billingClient
+        if (client == null) {
+            start()
+            return
+        }
+        scope.launch {
+            _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
+            queryAndSyncActivePurchases(client, showRestoreMessage = true)
+        }
+    }
+
+    fun launchPurchase(activity: Activity, offer: PlanOffer) {
+        val client = billingClient
+        if (client == null || _uiState.value.billingUnavailable) {
+            _uiState.update {
+                it.copy(errorMessage = "Google Play Billing isn't available on this device.")
+            }
+            return
+        }
+        val details = offer.productDetails
+        if (details == null || !offer.isLiveStoreOffer) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Studio subscriptions will be purchasable once products are published in Google Play Console. You can still use your own Gemini API key in Settings → Advanced.",
+                )
+            }
+            return
+        }
+
+        val productParamsBuilder = BillingFlowParams.ProductDetailsParams.newBuilder()
+            .setProductDetails(details)
+        if (offer.isSubscription) {
+            val token = offer.offerToken
+            if (token.isNullOrBlank()) {
+                _uiState.update {
+                    it.copy(errorMessage = "No eligible subscription offer found for ${offer.title}.")
+                }
+                return
+            }
+            productParamsBuilder.setOfferToken(token)
+        }
+
+        val flowParams = BillingFlowParams.newBuilder()
+            .setProductDetailsParamsList(listOf(productParamsBuilder.build()))
+            .build()
+
+        _uiState.update { it.copy(isPurchasing = true, errorMessage = null, statusMessage = null) }
+        val result = client.launchBillingFlow(activity, flowParams)
+        if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+            _uiState.update {
+                it.copy(
+                    isPurchasing = false,
+                    errorMessage = formatBillingError(result),
+                )
+            }
+        }
+    }
+
+    fun clearTransientMessages() {
+        _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
+    }
+
+    override fun onPurchasesUpdated(
+        billingResult: BillingResult,
+        purchases: MutableList<Purchase>?,
+    ) {
+        scope.launch {
+            when (billingResult.responseCode) {
+                BillingClient.BillingResponseCode.OK -> {
+                    val list = purchases.orEmpty()
+                    if (list.isNotEmpty()) {
+                        processPurchases(list, showActivatedBanner = true)
+                    } else {
+                        _uiState.update { it.copy(isPurchasing = false) }
+                    }
+                }
+
+                BillingClient.BillingResponseCode.USER_CANCELED -> {
+                    _uiState.update {
+                        it.copy(
+                            isPurchasing = false,
+                            statusMessage = "Purchase canceled.",
+                        )
+                    }
+                }
+
+                BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> {
+                    _uiState.update { it.copy(isPurchasing = false) }
+                    billingClient?.let { queryAndSyncActivePurchases(it, showRestoreMessage = true) }
+                }
+
+                else -> {
+                    _uiState.update {
+                        it.copy(
+                            isPurchasing = false,
+                            errorMessage = formatBillingError(billingResult),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun queryAllProductOffers(client: BillingClient): List<PlanOffer> {
+        val resultOffers = mutableListOf<PlanOffer>()
+
+        val subsProducts = BillingCatalog.SUBSCRIPTION_PRODUCT_IDS.map { productId ->
+            QueryProductDetailsParams.Product.newBuilder()
+                .setProductId(productId)
+                .setProductType(BillingClient.ProductType.SUBS)
+                .build()
+        }
+        val subsParams = QueryProductDetailsParams.newBuilder()
+            .setProductList(subsProducts)
+            .build()
+        val subsResult = runCatching { client.queryProductDetails(subsParams) }.getOrNull()
+        if (subsResult?.billingResult?.responseCode == BillingClient.BillingResponseCode.OK) {
+            val detailsList = subsResult.productDetailsList.orEmpty()
+            // Present Annual first (recommended), then Monthly.
+            val ordered = listOf(
+                BillingCatalog.PRODUCT_STUDIO_ANNUAL,
+                BillingCatalog.PRODUCT_STUDIO_MONTHLY,
+            ).mapNotNull { id -> detailsList.firstOrNull { it.productId == id } }
+
+            ordered.forEach { details ->
+                toSubscriptionPlanOffer(details)?.let { resultOffers.add(it) }
+            }
+        }
+
+        val inAppProducts = BillingCatalog.ONE_TIME_PRODUCT_IDS.map { productId ->
+            QueryProductDetailsParams.Product.newBuilder()
+                .setProductId(productId)
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build()
+        }
+        val inAppParams = QueryProductDetailsParams.newBuilder()
+            .setProductList(inAppProducts)
+            .build()
+        val inAppResult = runCatching { client.queryProductDetails(inAppParams) }.getOrNull()
+        if (inAppResult?.billingResult?.responseCode == BillingClient.BillingResponseCode.OK) {
+            inAppResult.productDetailsList.orEmpty().forEach { details ->
+                toOneTimePlanOffer(details)?.let { resultOffers.add(it) }
+            }
+        }
+
+        return resultOffers
+    }
+
+    private fun toSubscriptionPlanOffer(details: ProductDetails): PlanOffer? {
+        val offers = details.subscriptionOfferDetails.orEmpty()
+        if (offers.isEmpty()) return null
+
+        // Prefer an offer containing a free trial phase (priceAmountMicros == 0L) if eligible.
+        val selectedOffer = offers.firstOrNull { offer ->
+            offer.pricingPhases.pricingPhaseList.any { it.priceAmountMicros == 0L }
+        } ?: offers.first()
+
+        val phases = selectedOffer.pricingPhases.pricingPhaseList
+        val recurringPhase = phases.lastOrNull() ?: return null
+        val trialPhase = phases.firstOrNull { it.priceAmountMicros == 0L }
+        val isAnnual = details.productId == BillingCatalog.PRODUCT_STUDIO_ANNUAL
+
+        return PlanOffer(
+            productId = details.productId,
+            title = if (isAnnual) "Studio Annual" else "Studio Monthly",
+            billingPeriodLabel = if (isAnnual) "per year" else "per month",
+            formattedPrice = recurringPhase.formattedPrice,
+            badge = if (isAnnual) "Best Value" else null,
+            trialDescription = trialPhase?.let { formatTrialPeriod(it.billingPeriod) },
+            isSubscription = true,
+            isRecommended = isAnnual,
+            isLiveStoreOffer = true,
+            offerToken = selectedOffer.offerToken,
+            productDetails = details,
+        )
+    }
+
+    private fun toOneTimePlanOffer(details: ProductDetails): PlanOffer? {
+        val oneTime = details.oneTimePurchaseOfferDetails ?: return null
+        return PlanOffer(
+            productId = details.productId,
+            title = "Pro On-Device Unlock",
+            billingPeriodLabel = "one-time",
+            formattedPrice = oneTime.formattedPrice,
+            badge = "No Subscription",
+            trialDescription = null,
+            isSubscription = false,
+            isRecommended = false,
+            isLiveStoreOffer = true,
+            offerToken = null,
+            productDetails = details,
+        )
+    }
+
+    private suspend fun queryAndSyncActivePurchases(
+        client: BillingClient,
+        showRestoreMessage: Boolean,
+    ) {
+        val subsPurchases = runCatching {
+            client.queryPurchasesAsync(
+                QueryPurchasesParams.newBuilder()
+                    .setProductType(BillingClient.ProductType.SUBS)
+                    .build(),
+            ).purchasesList
+        }.getOrDefault(emptyList())
+
+        val inAppPurchases = runCatching {
+            client.queryPurchasesAsync(
+                QueryPurchasesParams.newBuilder()
+                    .setProductType(BillingClient.ProductType.INAPP)
+                    .build(),
+            ).purchasesList
+        }.getOrDefault(emptyList())
+
+        val combined = subsPurchases + inAppPurchases
+        processPurchases(combined, showActivatedBanner = false)
+
+        if (showRestoreMessage) {
+            val activeTier = entitlementRepository.getEntitlement().tier
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (activeTier != SubscriptionTier.FREE) {
+                        "Restored ${activeTier.displayName} plan."
+                    } else {
+                        "No active Google Play subscriptions found for this account."
+                    },
+                )
+            }
+        }
+    }
+
+    private suspend fun processPurchases(
+        purchases: List<Purchase>,
+        showActivatedBanner: Boolean,
+    ) {
+        val client = billingClient
+        val activePurchased = purchases.filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+        val hasPending = purchases.any { it.purchaseState == Purchase.PurchaseState.PENDING }
+
+        // Acknowledge any newly completed purchases (mandatory within 3 days on Google Play).
+        for (purchase in activePurchased) {
+            if (!purchase.isAcknowledged && client != null) {
+                val ackParams = AcknowledgePurchaseParams.newBuilder()
+                    .setPurchaseToken(purchase.purchaseToken)
+                    .build()
+                val ackResult = runCatching { client.acknowledgePurchase(ackParams) }.getOrNull()
+                if (ackResult?.responseCode != BillingClient.BillingResponseCode.OK) {
+                    Log.w(TAG, "Failed to acknowledge purchase: ${ackResult?.debugMessage}")
+                }
+            }
+        }
+
+        val allProductIds = activePurchased.flatMap { it.products }
+        val studioPurchase = activePurchased.firstOrNull { p ->
+            p.products.any {
+                it == BillingCatalog.PRODUCT_STUDIO_ANNUAL ||
+                    it == BillingCatalog.PRODUCT_STUDIO_MONTHLY
+            }
+        }
+        val primaryPurchase = studioPurchase ?: activePurchased.firstOrNull()
+        val primaryProductId = primaryPurchase?.products?.firstOrNull()
+
+        entitlementRepository.updateFromPlayPurchases(
+            activeProductIds = allProductIds,
+            primaryProductId = primaryProductId,
+            primaryPurchaseToken = primaryPurchase?.purchaseToken,
+        )
+
+        val message = when {
+            showActivatedBanner && studioPurchase != null ->
+                "Welcome to VideoProdPro Studio! 200 Cloud AI scripts/month unlocked."
+            showActivatedBanner && activePurchased.isNotEmpty() ->
+                "Purchase activated! Thank you for supporting VideoProdPro."
+            hasPending ->
+                "Your purchase is pending confirmation from Google Play."
+            else -> null
+        }
+
+        _uiState.update {
+            it.copy(
+                isPurchasing = false,
+                statusMessage = message ?: it.statusMessage,
+            )
+        }
+    }
+
+    private fun formatBillingError(result: BillingResult): String {
+        return when (result.responseCode) {
+            BillingClient.BillingResponseCode.BILLING_UNAVAILABLE ->
+                "Google Play Billing is unavailable on this device."
+            BillingClient.BillingResponseCode.SERVICE_UNAVAILABLE,
+            BillingClient.BillingResponseCode.NETWORK_ERROR,
+            -> "Can't reach Google Play right now. Check your internet connection and try again."
+            BillingClient.BillingResponseCode.DEVELOPER_ERROR ->
+                "Subscription catalog is not configured in Play Console yet."
+            else -> {
+                val debug = result.debugMessage.takeIf { it.isNotBlank() }
+                if (debug != null) "Purchase could not be completed: $debug"
+                else "Purchase could not be completed (code ${result.responseCode})."
+            }
+        }
+    }
+
+    private fun formatTrialPeriod(isoPeriod: String): String = when (isoPeriod.uppercase()) {
+        "P3D" -> "3-day free trial"
+        "P7D", "P1W" -> "7-day free trial"
+        "P14D", "P2W" -> "14-day free trial"
+        "P1M" -> "1-month free trial"
+        else -> "Free trial included"
+    }
+
+    fun close() {
+        billingClient?.endConnection()
+        billingClient = null
+    }
+
+    companion object {
+        private const val TAG = "PlayBillingManager"
+    }
+}
