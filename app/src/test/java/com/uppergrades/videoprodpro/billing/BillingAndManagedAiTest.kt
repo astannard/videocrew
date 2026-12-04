@@ -277,4 +277,183 @@ class BillingAndManagedAiTest {
         assertEquals(1, syncedQuotas.size)
         assertTrue(syncedQuotas.first().isExhausted)
     }
+
+    @Test
+    fun shotEditAllowance_formatsHelperTextAcrossFreePaidAndNextCreditStates() {
+        val freeState = ShotEditAllowance(
+            sceneKey = "scene-1",
+            used = 3,
+            freeLimit = 10,
+            freeRemaining = 7,
+            paidBundleSize = 5,
+            paidBundleRemaining = 0,
+            chargedCreditThisRequest = false,
+        )
+        assertEquals("7/10 free shot edits left for this scene", freeState.formatHelperText())
+
+        val paidBundleState = ShotEditAllowance(
+            sceneKey = "scene-1",
+            used = 12,
+            freeLimit = 10,
+            freeRemaining = 0,
+            paidBundleSize = 5,
+            paidBundleRemaining = 3,
+            chargedCreditThisRequest = false,
+        )
+        assertEquals("3/5 shot edits left in this credit pack", paidBundleState.formatHelperText())
+
+        val nextCostsCredit = ShotEditAllowance(
+            sceneKey = "scene-1",
+            used = 10,
+            freeLimit = 10,
+            freeRemaining = 0,
+            paidBundleSize = 5,
+            paidBundleRemaining = 0,
+            chargedCreditThisRequest = false,
+        )
+        assertEquals(
+            "Next shot edit uses 1 credit (includes 5 shot edits)",
+            nextCostsCredit.formatHelperText(),
+        )
+    }
+
+    @Test
+    fun managedAiProxyCodec_encodesReviseRequestAndDecodesShotEditAllowance() {
+        val request = AiScriptRequest(
+            action = AiScriptAction.REVISE_SCRIPT,
+            topicOrTitle = "Audio Fix",
+            notesOrScript = """
+                ---
+                title: Audio Fix
+                camera: front
+                ---
+                <shot id="1" title="Hook" zoom="1.0x">
+                  Wind ruins clips.
+                </shot>
+                <shot id="2" title="Tip" zoom="1.3x">
+                  Use a foam cover.
+                </shot>
+            """.trimIndent(),
+            editInstruction = "Make shot 2 punchier",
+            targetShotIds = listOf("2"),
+            sceneQuotaKey = "scene-audio-1",
+        )
+        assertTrue(request.isSingleShotEdit)
+        assertTrue(request.isMultiShotSpliceEdit)
+
+        val encoded = ManagedAiProxyCodec.encodeRequest(request, UserEntitlement(installId = "inst-1"))
+        assertTrue(encoded.contains("REVISE_SCRIPT"))
+        assertTrue(encoded.contains("Make shot 2 punchier"))
+        assertTrue(encoded.contains("scene-audio-1"))
+        assertTrue(encoded.contains("targetShotIds"))
+
+        val fakeServerJson = """
+            {
+              "vpmlScript": "<shot id=\"2\" title=\"Tip\" zoom=\"1.3x\">\n  Snap on a foam windscreen and drop the noise floor instantly.\n</shot>",
+              "suggestedTitle": "Audio Fix",
+              "modelUsed": "gemini-flash-lite-latest",
+              "quota": {
+                "tier": "FREE",
+                "used": 1,
+                "limit": 5,
+                "remaining": 4
+              },
+              "shotEditAllowance": {
+                "sceneKey": "scene-audio-1",
+                "used": 1,
+                "freeLimit": 10,
+                "freeRemaining": 9,
+                "paidBundleSize": 5,
+                "paidBundleRemaining": 0,
+                "chargedCreditThisRequest": false
+              }
+            }
+        """.trimIndent()
+
+        val decoded = ManagedAiProxyCodec.decodeSuccessResponse(fakeServerJson, "Fallback").getOrThrow()
+        assertNotNull(decoded.shotEditAllowance)
+        assertEquals("scene-audio-1", decoded.shotEditAllowance?.sceneKey)
+        assertEquals(1, decoded.shotEditAllowance?.used)
+        assertEquals(9, decoded.shotEditAllowance?.freeRemaining)
+        assertFalse(decoded.shotEditAllowance?.chargedCreditThisRequest ?: true)
+    }
+
+    @Test
+    fun aiScriptService_singleShotEditBypassesLocalZeroScriptCreditGateAndSplices() = runTest {
+        val originalVpml = """
+            ---
+            title: Lighting Guide
+            camera: front
+            ---
+            <shot id="1" title="Hook" zoom="1.0x">
+              Bad lighting makes good cameras look cheap.
+            </shot>
+
+            <shot id="2" title="Fix" zoom="1.5x">
+              Face a window instead of ceiling LEDs.
+            </shot>
+        """.trimIndent()
+
+        var transportCalled = false
+        val fakeTransport = object : ManagedAiTransport {
+            override suspend fun generateScript(
+                endpointUrl: String,
+                request: AiScriptRequest,
+                entitlement: UserEntitlement,
+            ): Result<ManagedAiProxyResponse> {
+                transportCalled = true
+                return Result.success(
+                    ManagedAiProxyResponse(
+                        vpmlScript = """
+                            <shot id="2" title="Fix" zoom="1.5x">
+                              Turn forty-five degrees toward a bright window and kill the overhead bulb.
+                            </shot>
+                        """.trimIndent(),
+                        suggestedTitle = "Lighting Guide",
+                        modelUsed = "gemini-flash-lite-latest",
+                        quota = AiQuotaSnapshot(tier = SubscriptionTier.FREE, used = 5, limit = 5, isServerSynced = true),
+                        shotEditAllowance = ShotEditAllowance(
+                            sceneKey = "scene-light",
+                            used = 1,
+                            freeLimit = 10,
+                            freeRemaining = 9,
+                            paidBundleSize = 5,
+                            paidBundleRemaining = 0,
+                            chargedCreditThisRequest = false,
+                        ),
+                    ),
+                )
+            }
+        }
+
+        val service = AiScriptService(
+            managedAiTransport = fakeTransport,
+            defaultManagedEndpointUrl = { "https://example.run.app/generateScript" },
+        )
+
+        val result = service.runAction(
+            request = AiScriptRequest(
+                action = AiScriptAction.REVISE_SCRIPT,
+                topicOrTitle = "Lighting Guide",
+                notesOrScript = originalVpml,
+                editInstruction = "Make the tip more specific",
+                targetShotIds = listOf("2"),
+                sceneQuotaKey = "scene-light",
+            ),
+            settings = TeleprompterSettings(
+                aiEngineMode = TeleprompterSettings.AI_ENGINE_AUTO,
+                geminiApiKey = "",
+            ),
+            entitlement = UserEntitlement(
+                tier = SubscriptionTier.FREE,
+                quota = AiQuotaSnapshot(tier = SubscriptionTier.FREE, used = 5, limit = 5),
+            ),
+        ).getOrThrow()
+
+        assertTrue("Single-shot edit should still query server for per-scene free allowance", transportCalled)
+        assertEquals(AiEngineUsed.MANAGED_CLOUD, result.engineUsed)
+        assertTrue(result.vpmlScript.contains("Bad lighting makes good cameras look cheap."))
+        assertTrue(result.vpmlScript.contains("Turn forty-five degrees toward a bright window"))
+        assertEquals(9, result.shotEditAllowance?.freeRemaining)
+    }
 }

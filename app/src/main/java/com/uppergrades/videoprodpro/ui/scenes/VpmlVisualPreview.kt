@@ -1,16 +1,20 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Timer
@@ -46,6 +50,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private data class VisualShotPreviewItem(
+    val shotId: String?,
     val badgeText: String,
     val title: String,
     val parsed: ParsedScript,
@@ -54,6 +59,9 @@ private data class VisualShotPreviewItem(
 /**
  * Renders raw VPML (single-shot or multi-shot `<shot>` script) as clean, human-friendly
  * shot cards with colour-coded direction, zoom, hold, and inline cue pills.
+ *
+ * When [onSelectShotForAiEdit] is provided, each shot card exposes a compact "Edit Shot"
+ * sparkle trigger so creators can surgically ask the AI to revise a single shot.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -61,6 +69,9 @@ fun VisualVpmlPreview(
     rawVpml: String,
     modifier: Modifier = Modifier,
     settings: TeleprompterSettings = TeleprompterSettings(),
+    selectedShotId: String? = null,
+    editedShotIds: Set<String> = emptySet(),
+    onSelectShotForAiEdit: ((shotId: String) -> Unit)? = null,
 ) {
     val shotItems = remember(rawVpml) {
         if (rawVpml.isBlank()) {
@@ -70,6 +81,7 @@ fun VisualVpmlPreview(
             if (multi.isNotEmpty()) {
                 multi.map { shot ->
                     VisualShotPreviewItem(
+                        shotId = shot.shotId,
                         badgeText = "SHOT ${shot.shotNumber}/${shot.totalShots}",
                         title = shot.shotTitle?.takeIf { it.isNotBlank() } ?: "Shot ${shot.shotId}",
                         parsed = shot.parsedScript,
@@ -79,6 +91,7 @@ fun VisualVpmlPreview(
                 val single = ScriptMarkupParser.parse(rawVpml)
                 listOf(
                     VisualShotPreviewItem(
+                        shotId = null,
                         badgeText = "SCENE",
                         title = single.title?.takeIf { it.isNotBlank() } ?: "Script Preview",
                         parsed = single,
@@ -112,6 +125,13 @@ fun VisualVpmlPreview(
             VisualShotPreviewCard(
                 item = item,
                 settings = settings,
+                isSelectedForEdit = item.shotId != null && item.shotId == selectedShotId,
+                isRecentlyEdited = item.shotId != null && item.shotId in editedShotIds,
+                onSelectForAiEdit = if (item.shotId != null && onSelectShotForAiEdit != null) {
+                    { onSelectShotForAiEdit(item.shotId) }
+                } else {
+                    null
+                },
             )
         }
     }
@@ -122,6 +142,9 @@ fun VisualVpmlPreview(
 private fun VisualShotPreviewCard(
     item: VisualShotPreviewItem,
     settings: TeleprompterSettings,
+    isSelectedForEdit: Boolean = false,
+    isRecentlyEdited: Boolean = false,
+    onSelectForAiEdit: (() -> Unit)? = null,
 ) {
     val parsed = item.parsed
     val wordCount = remember(parsed.spokenScript) {
@@ -139,9 +162,20 @@ private fun VisualShotPreviewCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+            containerColor = if (isSelectedForEdit) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+            },
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        border = BorderStroke(
+            width = if (isSelectedForEdit) 1.75.dp else 1.dp,
+            color = when {
+                isSelectedForEdit -> MaterialTheme.colorScheme.primary
+                isRecentlyEdited -> StudioTertiary.copy(alpha = 0.7f)
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+            },
+        ),
     ) {
         Column(
             modifier = Modifier
@@ -149,21 +183,29 @@ private fun VisualShotPreviewCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Shot header + title
+            // Shot header + title + optional Edited badge & AI-edit trigger
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Surface(
                     shape = RoundedCornerShape(7.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = if (isSelectedForEdit) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer
+                    },
                 ) {
                     Text(
                         text = item.badgeText,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = if (isSelectedForEdit) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                 }
@@ -175,6 +217,66 @@ private fun VisualShotPreviewCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (isRecentlyEdited) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = StudioTertiary.copy(alpha = 0.2f),
+                    ) {
+                        Text(
+                            text = "Edited",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = StudioTertiary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (onSelectForAiEdit != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isSelectedForEdit) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelectedForEdit) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                            },
+                        ),
+                        modifier = Modifier.clickable(onClick = onSelectForAiEdit),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Target this shot for AI edit",
+                                tint = if (isSelectedForEdit) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = if (isSelectedForEdit) "Selected" else "Edit",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelectedForEdit) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             // Technical spec pills (zoom, camera, timing, hold)

@@ -26,6 +26,8 @@ object BillingCatalog {
 
     const val FREE_TRIAL_SCRIPT_LIMIT = 5
     const val STUDIO_MONTHLY_SCRIPT_LIMIT = 200
+    const val FREE_SHOT_EDITS_PER_SCENE = 10
+    const val PAID_SHOT_EDITS_PER_CREDIT = 5
     const val MONTHLY_RESET_WINDOW_MS = 30L * 24L * 60L * 60L * 1000L
 
     fun tierForProductId(productId: String?): SubscriptionTier = when (productId) {
@@ -104,6 +106,23 @@ data class AiQuotaSnapshot(
         } else {
             "Free Trial Used · Upgrade to Studio"
         }
+    }
+}
+
+@Serializable
+data class ShotEditAllowance(
+    val sceneKey: String = "",
+    val used: Int = 0,
+    val freeLimit: Int = BillingCatalog.FREE_SHOT_EDITS_PER_SCENE,
+    val freeRemaining: Int = BillingCatalog.FREE_SHOT_EDITS_PER_SCENE,
+    val paidBundleSize: Int = BillingCatalog.PAID_SHOT_EDITS_PER_CREDIT,
+    val paidBundleRemaining: Int = 0,
+    val chargedCreditThisRequest: Boolean = false,
+) {
+    fun formatHelperText(): String = when {
+        freeRemaining > 0 -> "$freeRemaining/$freeLimit free shot edits left for this scene"
+        paidBundleRemaining > 0 -> "$paidBundleRemaining/$paidBundleSize shot edits left in this credit pack"
+        else -> "Next shot edit uses 1 credit (includes $paidBundleSize shot edits)"
     }
 }
 

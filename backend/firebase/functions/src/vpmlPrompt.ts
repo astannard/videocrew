@@ -10,7 +10,8 @@ export type AiScriptAction =
   | "AUTO_DIRECT_SHOTS"
   | "GENERATE_HOOKS"
   | "TIGHTEN_TO_DURATION"
-  | "POLISH_DELIVERY";
+  | "POLISH_DELIVERY"
+  | "REVISE_SCRIPT";
 
 export type AiTone =
   | "WARM_CONFIDENT"
@@ -26,6 +27,15 @@ export interface ScriptGenerationRequest {
   tone: AiTone;
   targetWpm: number;
   targetSecondsPerCut: number;
+  editInstruction?: string;
+  targetShotIds?: string[];
+  sceneQuotaKey?: string;
+}
+
+export interface GeminiUsageMetadata {
+  promptTokens: number;
+  outputTokens: number;
+  totalTokens: number;
 }
 
 export interface HookVariation {
@@ -194,20 +204,78 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         "## Original Script",
         notes,
       ].join("\n");
+
+    case "REVISE_SCRIPT": {
+      const instruction = (req.editInstruction ?? "").trim() || "Improve clarity and spoken flow.";
+      const targets = (req.targetShotIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0);
+      if (targets.length === 1 && notes.includes("<shot")) {
+        const targetId = targets[0];
+        return [
+          "## Task",
+          `Surgically revise ONLY <shot id="${targetId}"> in the VPML v1.1 script below to satisfy the creator's edit request.`,
+          "## Rules",
+          `- Output ONLY the single updated <shot id="${targetId}" ...>...</shot> block (no YAML frontmatter, no other shots, no markdown fences, no commentary).`,
+          `- Keep the shot id="${targetId}" attribute and valid VPML v1.1 tags (<dir>, zoom, transitions, holds).`,
+          `- Tone: ${tone.displayName} (${tone.styleHint}).`,
+          "- Keep transitions compatible with the neighboring shots (avoid repeating adjacent non-plain transitions, preserve opposite exit/entry directions on <exit-enter />).",
+          "## Creator's Edit Request",
+          instruction,
+          "## Full Script (for surrounding context — edit ONLY shot " + targetId + ")",
+          notes,
+        ].join("\n");
+      }
+      if (targets.length === 1) {
+        return [
+          "## Task",
+          "Revise this single-shot teleprompter script according to the creator's edit request.",
+          "## Rules",
+          "- Output ONLY the revised shot script (no markdown code fences, no commentary).",
+          "- Preserve existing YAML frontmatter and VPML tags (<dir>, <hold>, transitions) unless the request asks to change them.",
+          `- Tone: ${tone.displayName} (${tone.styleHint}).`,
+          "## Creator's Edit Request",
+          instruction,
+          "## Current Shot Script",
+          notes,
+        ].join("\n");
+      }
+
+      const targetNote =
+        targets.length > 1
+          ? `- Focus changes on shot IDs [${targets.join(", ")}] and keep all other shots unchanged unless a neighboring entry/exit tag needs to stay paired.`
+          : "- Apply ONLY the requested changes and preserve untouched shots, YAML frontmatter, and VPML v1.1 structure.";
+      return [
+        "## Task",
+        "Revise the VPML v1.1 teleprompter script below according to the creator's edit request.",
+        "## Rules",
+        "- Output ONLY the complete updated raw VPML script (no markdown code fences, no commentary).",
+        targetNote,
+        `- Tone: ${tone.displayName} (${tone.styleHint}).`,
+        "## Transition Variety",
+        formatCloudVarietyPromptBlock(varietyBudget),
+        "## Creator's Edit Request",
+        instruction,
+        "## Current Script",
+        notes,
+      ].join("\n");
+    }
   }
 }
 
 export async function callGeminiWithFallback(
   apiKey: string,
   req: ScriptGenerationRequest,
-): Promise<{ rawText: string; modelUsed: string }> {
+): Promise<{ rawText: string; modelUsed: string; usage?: GeminiUsageMetadata }> {
   const prompt = buildCloudPrompt(req);
+  const isSingleShotEdit =
+    req.action === "REVISE_SCRIPT" && (req.targetShotIds?.length ?? 0) === 1;
   const temperature =
     req.action === "GENERATE_HOOKS"
       ? 0.8
       : req.action === "GENERATE_FROM_IDEA"
         ? 0.7
-        : 0.4;
+        : req.action === "REVISE_SCRIPT"
+          ? 0.45
+          : 0.4;
 
   const requestBody = JSON.stringify({
     systemInstruction: {
@@ -221,7 +289,7 @@ export async function callGeminiWithFallback(
     ],
     generationConfig: {
       temperature,
-      maxOutputTokens: 4096,
+      maxOutputTokens: isSingleShotEdit ? 1024 : 4096,
     },
   });
 
@@ -249,7 +317,11 @@ export async function callGeminiWithFallback(
 
     const extracted = extractTextFromGeminiJson(text);
     if (extracted) {
-      return { rawText: stripCodeFences(extracted), modelUsed: model };
+      return {
+        rawText: stripCodeFences(extracted),
+        modelUsed: model,
+        usage: extractUsageFromGeminiJson(text),
+      };
     }
     lastError = new Error(`Gemini ${model} returned an empty candidate`);
   }
@@ -329,6 +401,69 @@ function extractTextFromGeminiJson(body: string): string | null {
     .join("\n")
     .trim();
   return spoken.length > 0 ? spoken : null;
+}
+
+function extractUsageFromGeminiJson(body: string): GeminiUsageMetadata | undefined {
+  try {
+    const parsed = JSON.parse(body) as {
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      };
+    };
+    const u = parsed.usageMetadata;
+    if (!u) return undefined;
+    const promptTokens = Number(u.promptTokenCount ?? 0);
+    const outputTokens = Number(u.candidatesTokenCount ?? 0);
+    const totalTokens = Number(u.totalTokenCount ?? promptTokens + outputTokens);
+    return { promptTokens, outputTokens, totalTokens };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Splices a model-returned single `<shot id="X">...</shot>` block back into the
+ * original multi-shot VPML, guaranteeing untouched shots remain byte-for-byte identical.
+ */
+export function spliceEditedShotIntoVpml(
+  originalVpml: string,
+  targetShotId: string,
+  modelOutput: string,
+): string {
+  const cleaned = stripCodeFences(modelOutput);
+  const shotRe = /<shot\b([^>]*)>[\s\S]*?<\/shot>/gi;
+  const idAttrRe = /\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'/>]+))/i;
+
+  const extractShotId = (attrStr: string, index1Based: number): string => {
+    const m = attrStr.match(idAttrRe);
+    const val = (m?.[1] ?? m?.[2] ?? m?.[3] ?? "").trim();
+    return val.length > 0 ? val : String(index1Based);
+  };
+
+  // Find replacement block in model output (prefer matching id, else first <shot> block)
+  const outputMatches = [...cleaned.matchAll(shotRe)];
+  if (outputMatches.length === 0) {
+    return originalVpml;
+  }
+  const replacementBlock =
+    outputMatches.find((m, idx) => extractShotId(m[1] ?? "", idx + 1) === targetShotId)?.[0] ??
+    outputMatches[0][0];
+
+  // Replace ONLY the matching shot in originalVpml
+  let shotIndex = 0;
+  let replaced = false;
+  const result = originalVpml.replace(shotRe, (fullMatch, attrs: string) => {
+    shotIndex += 1;
+    if (!replaced && extractShotId(attrs ?? "", shotIndex) === targetShotId) {
+      replaced = true;
+      return replacementBlock;
+    }
+    return fullMatch;
+  });
+
+  return replaced ? result : originalVpml;
 }
 
 export function stripCodeFences(raw: string): string {

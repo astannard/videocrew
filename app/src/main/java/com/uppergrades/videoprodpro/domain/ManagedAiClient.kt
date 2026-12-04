@@ -118,6 +118,7 @@ data class ManagedAiProxyResponse(
     val hooks: List<HookVariation> = emptyList(),
     val modelUsed: String? = null,
     val quota: AiQuotaSnapshot? = null,
+    val shotEditAllowance: com.uppergrades.videoprodpro.billing.ShotEditAllowance? = null,
 )
 
 /**
@@ -140,6 +141,18 @@ object ManagedAiProxyCodec {
             put("tone", request.tone.name)
             put("targetWpm", request.targetWpm)
             put("targetSecondsPerCut", request.targetSecondsPerCut.toDouble())
+            if (request.editInstruction.isNotBlank()) {
+                put("editInstruction", request.editInstruction.trim())
+            }
+            if (request.targetShotIds.isNotEmpty()) {
+                put(
+                    "targetShotIds",
+                    kotlinx.serialization.json.buildJsonArray {
+                        request.targetShotIds.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                    },
+                )
+            }
+            request.sceneQuotaKey?.takeIf { it.isNotBlank() }?.let { put("sceneQuotaKey", it) }
             put("installId", entitlement.installId)
             entitlement.activeProductId?.let { put("productId", it) }
             entitlement.activePurchaseToken?.let { put("purchaseToken", it) }
@@ -167,6 +180,9 @@ object ManagedAiProxyCodec {
             }.getOrDefault(emptyList())
         }.orEmpty()
         val quota = root["quota"]?.let { runCatching { parseQuotaObject(it.jsonObject) }.getOrNull() }
+        val shotEditAllowance = root["shotEditAllowance"]?.let {
+            runCatching { parseShotEditAllowance(it.jsonObject) }.getOrNull()
+        }
 
         if (vpmlScript.isBlank() && hooks.isEmpty()) {
             error("Managed AI proxy returned an empty script payload")
@@ -178,6 +194,7 @@ object ManagedAiProxyCodec {
             hooks = hooks,
             modelUsed = modelUsed,
             quota = quota,
+            shotEditAllowance = shotEditAllowance,
         )
     }
 
@@ -215,6 +232,22 @@ object ManagedAiProxyCodec {
             limit = (obj["limit"]?.jsonPrimitive?.intOrNull ?: defaultLimit).coerceAtLeast(1),
             resetAtEpochMs = obj["resetAtEpochMs"]?.jsonPrimitive?.longOrNull,
             isServerSynced = true,
+        )
+    }
+
+    private fun parseShotEditAllowance(obj: JsonObject): com.uppergrades.videoprodpro.billing.ShotEditAllowance {
+        val freeLimit = (obj["freeLimit"]?.jsonPrimitive?.intOrNull ?: BillingCatalog.FREE_SHOT_EDITS_PER_SCENE)
+            .coerceAtLeast(0)
+        val paidBundleSize = (obj["paidBundleSize"]?.jsonPrimitive?.intOrNull ?: BillingCatalog.PAID_SHOT_EDITS_PER_CREDIT)
+            .coerceAtLeast(1)
+        return com.uppergrades.videoprodpro.billing.ShotEditAllowance(
+            sceneKey = obj["sceneKey"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            used = (obj["used"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+            freeLimit = freeLimit,
+            freeRemaining = (obj["freeRemaining"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+            paidBundleSize = paidBundleSize,
+            paidBundleRemaining = (obj["paidBundleRemaining"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+            chargedCreditThisRequest = obj["chargedCreditThisRequest"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true,
         )
     }
 }

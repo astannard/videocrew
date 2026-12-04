@@ -34,6 +34,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -492,6 +495,14 @@ fun SceneListScreen(
                     onHooksReady = onHooksReady,
                 )
             },
+            onAiCustomEdit = { instruction, title, script, onScriptReady ->
+                viewModel.reviseEditorScript(
+                    title = title,
+                    currentScript = script,
+                    instruction = instruction,
+                    onScriptReady = onScriptReady,
+                )
+            },
             onDismiss = { showCreateDialog = false },
             onSave = { title, script ->
                 viewModel.createScene(title, script)
@@ -514,6 +525,15 @@ fun SceneListScreen(
                     currentScript = script,
                     onScriptReady = onScriptReady,
                     onHooksReady = onHooksReady,
+                )
+            },
+            onAiCustomEdit = { instruction, title, script, onScriptReady ->
+                viewModel.reviseEditorScript(
+                    title = title,
+                    currentScript = script,
+                    instruction = instruction,
+                    sceneQuotaKey = "scene-${scene.id}",
+                    onScriptReady = onScriptReady,
                 )
             },
             onDismiss = { editingScene = null },
@@ -552,9 +572,17 @@ fun SceneListScreen(
             onDraftVpmlChange = viewModel::updateStudioDraftVpml,
             onUndoVarietyRewrite = viewModel::undoStudioVarietyRewrite,
             onFixVariety = viewModel::fixStudioTransitionVariety,
+            onSelectTargetShot = viewModel::selectStudioTargetShot,
+            onReviseScript = { instruction -> viewModel.reviseStudioScript(instruction) },
+            onUndoRevision = viewModel::undoStudioRevision,
+            onRedoRevision = viewModel::redoStudioRevision,
             onCreateScene = { title, vpml ->
-                viewModel.createScene(title, vpml)
-                viewModel.clearAiStudioState()
+                if (aiStudioState.isEditingSavedScene) {
+                    viewModel.saveEditedExistingScene(title, vpml)
+                } else {
+                    viewModel.createScene(title, vpml)
+                    viewModel.clearAiStudioState()
+                }
                 showAiStudio = false
             },
             onDismiss = {
@@ -2792,15 +2820,39 @@ fun SceneEditorDialog(
             onHooksReady: (List<HookVariation>) -> Unit,
         ) -> Unit
     )? = null,
+    onAiCustomEdit: (
+        (
+            instruction: String,
+            title: String,
+            currentScript: String,
+            onScriptReady: (String) -> Unit,
+        ) -> Unit
+    )? = null,
     onDismiss: () -> Unit,
     onSave: (title: String, rawScript: String) -> Unit,
 ) {
     var title by remember { mutableStateOf(initialTitle) }
     var script by remember { mutableStateOf(initialScript) }
+    var previousScriptBeforeAiEdit by remember { mutableStateOf<String?>(null) }
+    var customAiInstruction by remember { mutableStateOf("") }
     var suggestedHooks by remember { mutableStateOf<List<HookVariation>>(emptyList()) }
     var showVisualPreview by remember { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+
+    fun submitCustomAiEdit() {
+        val trimmed = customAiInstruction.trim()
+        if (trimmed.isBlank() || isAiBusy || onAiCustomEdit == null) return
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        suggestedHooks = emptyList()
+        val snapshotBefore = script
+        onAiCustomEdit(trimmed, title, script) { updated ->
+            previousScriptBeforeAiEdit = snapshotBefore
+            script = updated
+            customAiInstruction = ""
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2819,7 +2871,7 @@ fun SceneEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (onAiEnhance != null) {
+                if (onAiEnhance != null || onAiCustomEdit != null) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
                         shape = RoundedCornerShape(12.dp),
@@ -2830,59 +2882,115 @@ fun SceneEditorDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = if (isAiBusy) "AI enhancing…" else "AI Enhance",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                if (isAiBusy) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
                                     )
+                                    Text(
+                                        text = if (isAiBusy) "AI editing…" else "AI Edit & Enhance",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (isAiBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                }
+                                if (previousScriptBeforeAiEdit != null) {
+                                    TextButton(
+                                        onClick = {
+                                            script = previousScriptBeforeAiEdit ?: script
+                                            previousScriptBeforeAiEdit = null
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Undo,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("Undo AI", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                listOf(
-                                    AiScriptAction.AUTO_DIRECT_SHOTS to "Auto-Direct Shots",
-                                    AiScriptAction.GENERATE_HOOKS to "3 Hooks",
-                                    AiScriptAction.TIGHTEN_TO_DURATION to "Tighten",
-                                    AiScriptAction.POLISH_DELIVERY to "Polish Flow",
-                                ).forEach { (action, chipLabel) ->
-                                    AssistChip(
+                            if (onAiEnhance != null) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    listOf(
+                                        AiScriptAction.AUTO_DIRECT_SHOTS to "Auto-Direct Shots",
+                                        AiScriptAction.GENERATE_HOOKS to "3 Hooks",
+                                        AiScriptAction.TIGHTEN_TO_DURATION to "Tighten",
+                                        AiScriptAction.POLISH_DELIVERY to "Polish Flow",
+                                    ).forEach { (action, chipLabel) ->
+                                        AssistChip(
+                                            enabled = !isAiBusy,
+                                            onClick = {
+                                                keyboardController?.hide()
+                                                focusManager.clearFocus()
+                                                suggestedHooks = emptyList()
+                                                val snapshotBefore = script
+                                                onAiEnhance(
+                                                    action,
+                                                    title,
+                                                    script,
+                                                    { updated ->
+                                                        previousScriptBeforeAiEdit = snapshotBefore
+                                                        script = updated
+                                                        if (action == AiScriptAction.AUTO_DIRECT_SHOTS) {
+                                                            showVisualPreview = true
+                                                        }
+                                                    },
+                                                    { hooks -> suggestedHooks = hooks },
+                                                )
+                                            },
+                                            label = { Text(chipLabel) },
+                                        )
+                                    }
+                                }
+                            }
+                            if (onAiCustomEdit != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = customAiInstruction,
+                                        onValueChange = { customAiInstruction = it },
+                                        placeholder = { Text("Ask AI to edit (e.g. punchier hook…)") },
+                                        singleLine = true,
                                         enabled = !isAiBusy,
-                                        onClick = {
-                                            keyboardController?.hide()
-                                            focusManager.clearFocus()
-                                            suggestedHooks = emptyList()
-                                            onAiEnhance(
-                                                action,
-                                                title,
-                                                script,
-                                                { updated ->
-                                                    script = updated
-                                                    if (action == AiScriptAction.AUTO_DIRECT_SHOTS) {
-                                                        showVisualPreview = true
-                                                    }
-                                                },
-                                                { hooks -> suggestedHooks = hooks },
-                                            )
-                                        },
-                                        label = { Text(chipLabel) },
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                        keyboardActions = KeyboardActions(onSend = { submitCustomAiEdit() }),
+                                        textStyle = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
                                     )
+                                    FilledTonalIconButton(
+                                        onClick = { submitCustomAiEdit() },
+                                        enabled = !isAiBusy && customAiInstruction.isNotBlank() && script.isNotBlank(),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Apply AI edit",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                             if (suggestedHooks.isNotEmpty()) {
@@ -3096,7 +3204,7 @@ fun SceneEditorDialog(
 }
 
 @Composable
-private fun AiScriptStudioDialog(
+fun AiScriptStudioDialog(
     studioState: AiStudioUiState,
     settings: TeleprompterSettings,
     billingState: BillingUiState,
@@ -3111,16 +3219,24 @@ private fun AiScriptStudioDialog(
     onDraftVpmlChange: (String) -> Unit,
     onUndoVarietyRewrite: () -> Unit,
     onFixVariety: () -> Unit,
+    onSelectTargetShot: (String?) -> Unit = {},
+    onReviseScript: (String) -> Unit = {},
+    onUndoRevision: () -> Unit = {},
+    onRedoRevision: () -> Unit = {},
     onCreateScene: (title: String, vpml: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isSavedSceneEdit = studioState.isEditingSavedScene
     var studioModeHooks by remember { mutableStateOf(false) }
-    var topic by remember { mutableStateOf("") }
+    var topic by remember(studioState.editingExistingSceneTitle) {
+        mutableStateOf(studioState.editingExistingSceneTitle.orEmpty())
+    }
     var notes by remember { mutableStateOf("") }
     var targetDurationSec by remember { mutableStateOf(45) }
     var selectedTone by remember { mutableStateOf(AiTone.WARM_CONFIDENT) }
-    var showPromptForm by remember { mutableStateOf(true) }
+    var showPromptForm by remember(isSavedSceneEdit) { mutableStateOf(!isSavedSceneEdit) }
     var showRawVpml by remember { mutableStateOf(false) }
+    var editInstructionInput by remember { mutableStateOf("") }
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -3141,13 +3257,21 @@ private fun AiScriptStudioDialog(
         }
     }
 
+    fun submitAiEdit(instruction: String) {
+        val trimmed = instruction.trim()
+        if (trimmed.isBlank() || studioState.isGenerating) return
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        onReviseScript(trimmed)
+        editInstructionInput = ""
+    }
+
     // Automatically close keyboard, collapse prompt form, and scroll generated script into focus
     LaunchedEffect(studioState.generatedVpml, studioState.hooks, studioState.isGenerating) {
         if (!studioState.isGenerating && hasActiveResult) {
             keyboardController?.hide()
             focusManager.clearFocus()
             showPromptForm = false
-            contentScrollState.scrollTo(0)
         }
     }
 
@@ -3189,12 +3313,16 @@ private fun AiScriptStudioDialog(
                         )
                         Column {
                             Text(
-                                text = "AI Script Studio",
+                                text = if (isSavedSceneEdit) "Edit Scene with AI" else "AI Script Studio",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Topic & bullets → ready-to-film shots (${settings.targetWordsPerMinute} WPM)",
+                                text = if (isSavedSceneEdit) {
+                                    "${studioState.editingExistingSceneTitle.orEmpty()} · Filmed takes preserved"
+                                } else {
+                                    "Topic & bullets → ready-to-film shots (${settings.targetWordsPerMinute} WPM)"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -3455,8 +3583,14 @@ private fun AiScriptStudioDialog(
                                     strokeWidth = 2.dp,
                                 )
                                 Text(
-                                    text = if (studioModeHooks) "Brainstorming 3 hooks…"
-                                    else "Directing multi-shot script…",
+                                    text = if (studioModeHooks) {
+                                        "Brainstorming 3 hooks…"
+                                    } else if (studioState.lastEditInstruction.isNotBlank() && studioState.generatedVpml.isNotBlank()) {
+                                        val scope = studioState.targetShotId?.let { "Shot $it" } ?: "scene"
+                                        "Applying AI edit to $scope…"
+                                    } else {
+                                        "Directing multi-shot script…"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                 )
@@ -3650,8 +3784,179 @@ private fun AiScriptStudioDialog(
                         }
                     }
 
-                    // Generated Multi-Shot Script Result (Visual Pills default + Raw VPML tab)
+                    // Generated Multi-Shot Script Result (Ask AI to Edit + Visual Pills + Raw VPML)
                     if (!studioModeHooks && studioState.generatedVpml.isNotBlank()) {
+                        // Conversational "Ask AI to Edit" bar (whole-scene or surgical single-shot)
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = if (studioState.targetShotId != null) {
+                                                "Editing Shot ${studioState.targetShotId}"
+                                            } else {
+                                                "Ask AI to Edit Whole Scene"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    if (studioState.targetShotId != null) {
+                                        TextButton(
+                                            onClick = { onSelectTargetShot(null) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        ) {
+                                            Text("Whole Scene", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    if (studioState.revisionHistory.size > 1) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "v${studioState.revisionIndex + 1}/${studioState.revisionHistory.size}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            IconButton(
+                                                onClick = onUndoRevision,
+                                                enabled = studioState.canUndoRevision && !studioState.isGenerating,
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                                                    contentDescription = "Undo AI edit",
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = onRedoRevision,
+                                                enabled = studioState.canRedoRevision && !studioState.isGenerating,
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.Redo,
+                                                    contentDescription = "Redo AI edit",
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Pricing / scope helper line
+                                val scopeHelper = if (studioState.targetShotId != null) {
+                                    studioState.shotEditAllowance?.formatHelperText()
+                                        ?: "Shot edits: 10 free per scene, then 1 credit per 5 edits"
+                                } else {
+                                    "Full-scene edit uses 1 credit · Tap Edit on any shot below for free single-shot tweaks"
+                                }
+                                Text(
+                                    text = scopeHelper,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+
+                                // Quick 1-tap refinement chips
+                                val quickEdits = if (studioState.targetShotId != null) {
+                                    listOf(
+                                        "Punchier" to "Make this shot punchier and more engaging to speak aloud",
+                                        "Shorter" to "Tighten this shot to fewer words without losing the core point",
+                                        "More casual" to "Make this shot sound warmer and more conversational",
+                                        "Plain cut" to "Replace any flashy transition on this shot with a clean plain cut",
+                                    )
+                                } else {
+                                    listOf(
+                                        "Punchier hook" to "Rewrite Shot 1 to be a sharper, more curiosity-driven hook",
+                                        "Shorter" to "Tighten the entire script by ~25% while keeping every key takeaway",
+                                        "More casual" to "Make the spoken tone warmer, punchier, and more conversational",
+                                        "Add example" to "Add one concrete real-world example to make the middle point land harder",
+                                        "Simpler transitions" to "Simplify transitions across the script to mostly plain cuts and subtle zoom changes",
+                                    )
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    quickEdits.forEach { (chipLabel, promptText) ->
+                                        AssistChip(
+                                            enabled = !studioState.isGenerating,
+                                            onClick = { submitAiEdit(promptText) },
+                                            label = {
+                                                Text(chipLabel, style = MaterialTheme.typography.labelSmall)
+                                            },
+                                        )
+                                    }
+                                }
+
+                                // Free-form edit instruction input
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = editInstructionInput,
+                                        onValueChange = { editInstructionInput = it },
+                                        placeholder = {
+                                            Text(
+                                                if (studioState.targetShotId != null) {
+                                                    "Tell AI how to change Shot ${studioState.targetShotId}…"
+                                                } else {
+                                                    "e.g. Swap Shot 3 to outdoor audio, make it funnier…"
+                                                },
+                                            )
+                                        },
+                                        singleLine = true,
+                                        enabled = !studioState.isGenerating,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                        keyboardActions = KeyboardActions(
+                                            onSend = { submitAiEdit(editInstructionInput) },
+                                        ),
+                                        textStyle = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    FilledTonalIconButton(
+                                        onClick = { submitAiEdit(editInstructionInput) },
+                                        enabled = !studioState.isGenerating && editInstructionInput.isNotBlank(),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Send AI edit request",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -3691,6 +3996,9 @@ private fun AiScriptStudioDialog(
                             VisualVpmlPreview(
                                 rawVpml = studioState.generatedVpml,
                                 settings = settings,
+                                selectedShotId = studioState.targetShotId,
+                                editedShotIds = studioState.lastEditedShotIds,
+                                onSelectShotForAiEdit = { shotId -> onSelectTargetShot(shotId) },
                             )
                         } else {
                             OutlinedTextField(
@@ -3723,18 +4031,28 @@ private fun AiScriptStudioDialog(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            OutlinedButton(
-                                onClick = { submitPrompt() },
-                                enabled = canSubmit,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Regenerate")
+                            if (isSavedSceneEdit) {
+                                OutlinedButton(
+                                    onClick = onDismiss,
+                                    enabled = !studioState.isGenerating,
+                                    modifier = Modifier.weight(0.9f),
+                                ) {
+                                    Text("Cancel")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { submitPrompt() },
+                                    enabled = canSubmit,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Regenerate")
+                                }
                             }
                             Button(
                                 onClick = {
@@ -3752,7 +4070,7 @@ private fun AiScriptStudioDialog(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Create Scene")
+                                Text(if (isSavedSceneEdit) "Save Scene Changes" else "Create Scene")
                             }
                         }
                     } else if (!showPromptForm && studioModeHooks && studioState.hooks.isNotEmpty()) {

@@ -9,6 +9,9 @@ import {
   MONTHLY_WINDOW_MS,
   normalizeEntitlementDoc,
   reserveScriptQuota,
+  reserveSingleShotEditQuota,
+  SceneShotEditDoc,
+  ShotEditAllowanceResponse,
 } from "./quota";
 import {
   AiScriptAction,
@@ -16,8 +19,10 @@ import {
   callGeminiRepairWithFallback,
   callGeminiWithFallback,
   extractTitleFromVpml,
+  GeminiUsageMetadata,
   parseHooks,
   ScriptGenerationRequest,
+  spliceEditedShotIntoVpml,
 } from "./vpmlPrompt";
 import {
   checkVpmlTransitionVariety,
@@ -38,6 +43,7 @@ const VALID_ACTIONS = new Set<AiScriptAction>([
   "GENERATE_HOOKS",
   "TIGHTEN_TO_DURATION",
   "POLISH_DELIVERY",
+  "REVISE_SCRIPT",
 ]);
 
 const VALID_TONES = new Set<AiTone>([
@@ -53,6 +59,11 @@ function hashPurchaseToken(token: string): string {
 
 function entitlementDocRef(uid: string) {
   return db.collection("users").doc(uid).collection("entitlement").doc("current");
+}
+
+function sceneShotEditDocRef(uid: string, sceneKey: string) {
+  const keyHash = crypto.createHash("sha256").update(sceneKey).digest("hex").slice(0, 32);
+  return db.collection("users").doc(uid).collection("sceneShotEdits").doc(keyHash);
 }
 
 async function authenticateRequest(req: {
@@ -179,9 +190,27 @@ export const generateScript = onRequest(
       const tone: AiTone = VALID_TONES.has(toneRaw) ? toneRaw : "WARM_CONFIDENT";
 
       const topicOrTitle = String(body.topicOrTitle ?? "").trim().slice(0, 300);
-      const notesOrScript = String(body.notesOrScript ?? "").trim().slice(0, 6000);
+      const notesOrScript = String(body.notesOrScript ?? "").trim().slice(0, 12000);
+      const editInstruction =
+        typeof body.editInstruction === "string"
+          ? body.editInstruction.trim().slice(0, 500)
+          : undefined;
+      const targetShotIds = Array.isArray(body.targetShotIds)
+        ? body.targetShotIds
+            .map((id) => String(id ?? "").trim())
+            .filter((id) => id.length > 0 && id.length <= 24)
+            .slice(0, 12)
+        : undefined;
+      const sceneQuotaKey =
+        typeof body.sceneQuotaKey === "string"
+          ? body.sceneQuotaKey.trim().slice(0, 120)
+          : undefined;
+
       if (!topicOrTitle && !notesOrScript) {
         throw new HttpError(400, "EMPTY_INPUT", "Provide a topic or script notes.");
+      }
+      if (action === "REVISE_SCRIPT" && !editInstruction) {
+        throw new HttpError(400, "EMPTY_EDIT_INSTRUCTION", "Provide an edit instruction.");
       }
 
       const scriptReq: ScriptGenerationRequest = {
@@ -192,7 +221,16 @@ export const generateScript = onRequest(
         tone,
         targetWpm: Number(body.targetWpm ?? 140),
         targetSecondsPerCut: Number(body.targetSecondsPerCut ?? 4.0),
+        editInstruction,
+        targetShotIds,
+        sceneQuotaKey,
       };
+
+      const isSingleShotEdit =
+        action === "REVISE_SCRIPT" &&
+        (targetShotIds?.length ?? 0) === 1 &&
+        Boolean(sceneQuotaKey && sceneQuotaKey.length > 0);
+      const isMultiShotSpliceEdit = isSingleShotEdit && notesOrScript.includes("<shot");
 
       // Optionally refresh subscription status from attached Play purchase token
       if (typeof body.purchaseToken === "string" && body.purchaseToken.trim().length > 0) {
@@ -203,16 +241,43 @@ export const generateScript = onRequest(
         );
       }
 
-      // Atomically check & reserve 1 credit in Firestore
+      // Atomically check & reserve quota in Firestore:
+      // - Full scripts & whole-scene edits: 1 script credit
+      // - Single-shot edits: free for edits 1..10 per scene, then 1 credit per 5-edit pack
       const nowMs = Date.now();
+      let shotEditAllowance: ShotEditAllowanceResponse | null = null;
+      let chargedCredit = true;
+
       const reservation = await db.runTransaction(async (tx) => {
         const ref = entitlementDocRef(uid);
         const snap = await tx.get(ref);
         const current = normalizeEntitlementDoc(snap.data() as Partial<EntitlementDoc>, nowMs);
+
+        if (isSingleShotEdit && sceneQuotaKey) {
+          const shotEditRef = sceneShotEditDocRef(uid, sceneQuotaKey);
+          const shotSnap = await tx.get(shotEditRef);
+          const shotRes = reserveSingleShotEditQuota(
+            current,
+            shotSnap.data() as Partial<SceneShotEditDoc> | undefined,
+            sceneQuotaKey,
+            nowMs,
+          );
+          if (shotRes.allowed) {
+            if (shotRes.chargedCredit) {
+              tx.set(ref, shotRes.nextDoc, { merge: true });
+            }
+            tx.set(shotEditRef, shotRes.nextSceneShotEditDoc, { merge: true });
+          }
+          shotEditAllowance = shotRes.shotEditAllowance;
+          chargedCredit = shotRes.chargedCredit;
+          return shotRes;
+        }
+
         const result = reserveScriptQuota(current, nowMs);
         if (result.allowed) {
           tx.set(ref, result.nextDoc, { merge: true });
         }
+        chargedCredit = result.allowed;
         return result;
       });
 
@@ -224,13 +289,15 @@ export const generateScript = onRequest(
               ? "You've reached your monthly Studio AI script limit (200/month). It resets automatically next cycle."
               : "You've used all 5 free Cloud AI scripts. Upgrade to VideoProdPro Studio for 200 scripts/month.",
           quota: reservation.quota,
+          ...(shotEditAllowance ? { shotEditAllowance } : {}),
         });
         return;
       }
 
-      // Call Gemini using server-side secret key; refund quota credit on upstream failure.
+      // Call Gemini using server-side secret key; refund quota/shot-edit on upstream failure.
       let rawText: string;
       let modelUsed: string;
+      let usage: GeminiUsageMetadata | undefined;
       let apiKey: string;
       try {
         apiKey = geminiApiKey.value().trim();
@@ -240,24 +307,42 @@ export const generateScript = onRequest(
         const geminiRes = await callGeminiWithFallback(apiKey, scriptReq);
         rawText = geminiRes.rawText;
         modelUsed = geminiRes.modelUsed;
+        usage = geminiRes.usage;
       } catch (upstreamErr) {
-        logger.error("Gemini upstream failed; refunding credit", {
+        logger.error("Gemini upstream failed; refunding quota", {
           uid,
+          action,
+          isSingleShotEdit,
+          chargedCredit,
           err: String(upstreamErr),
         });
         await db.runTransaction(async (tx) => {
-          const ref = entitlementDocRef(uid);
-          const snap = await tx.get(ref);
-          const current = normalizeEntitlementDoc(
-            snap.data() as Partial<EntitlementDoc>,
-            Date.now(),
-          );
-          if (reservation.countedAgainst === "STUDIO_MONTHLY") {
-            current.studioMonthlyUsed = Math.max(0, current.studioMonthlyUsed - 1);
-          } else if (reservation.countedAgainst === "FREE_TRIAL") {
-            current.freeTrialUsed = Math.max(0, current.freeTrialUsed - 1);
+          if (chargedCredit) {
+            const ref = entitlementDocRef(uid);
+            const snap = await tx.get(ref);
+            const current = normalizeEntitlementDoc(
+              snap.data() as Partial<EntitlementDoc>,
+              Date.now(),
+            );
+            if (reservation.countedAgainst === "STUDIO_MONTHLY") {
+              current.studioMonthlyUsed = Math.max(0, current.studioMonthlyUsed - 1);
+            } else if (reservation.countedAgainst === "FREE_TRIAL") {
+              current.freeTrialUsed = Math.max(0, current.freeTrialUsed - 1);
+            }
+            tx.set(ref, current, { merge: true });
           }
-          tx.set(ref, current, { merge: true });
+          if (isSingleShotEdit && sceneQuotaKey) {
+            const shotEditRef = sceneShotEditDocRef(uid, sceneQuotaKey);
+            const shotSnap = await tx.get(shotEditRef);
+            const usedNow = Number(shotSnap.data()?.shotEditsUsed ?? 0);
+            if (usedNow > 0) {
+              tx.set(
+                shotEditRef,
+                { shotEditsUsed: usedNow - 1, updatedAtEpochMs: Date.now() },
+                { merge: true },
+              );
+            }
+          }
         });
         res.status(503).json({
           code: "UPSTREAM_AI_UNAVAILABLE",
@@ -266,13 +351,22 @@ export const generateScript = onRequest(
         return;
       }
 
+      // Splice surgical single-shot edit cleanly back into the original multi-shot VPML
+      if (isMultiShotSpliceEdit && targetShotIds && targetShotIds.length === 1) {
+        rawText = spliceEditedShotIntoVpml(notesOrScript, targetShotIds[0], rawText);
+      }
+
       // Server-side transition variety check + at most 1 repair attempt (zero extra quota charge;
       // enforces identical quality for both Android and future iOS clients).
       let transitionCheck: TransitionCheckResult | null = null;
       let varietyRepaired = false;
-      if (action === "GENERATE_FROM_IDEA" || action === "AUTO_DIRECT_SHOTS") {
+      const shouldCheckVariety =
+        action === "GENERATE_FROM_IDEA" ||
+        action === "AUTO_DIRECT_SHOTS" ||
+        (action === "REVISE_SCRIPT" && rawText.includes("<shot"));
+      if (shouldCheckVariety) {
         transitionCheck = checkVpmlTransitionVariety(rawText, tone, scriptReq.targetWpm);
-        if (!transitionCheck.isPassing) {
+        if (!transitionCheck.isPassing && !isSingleShotEdit) {
           try {
             const repairedRes = await callGeminiRepairWithFallback(
               apiKey,
@@ -303,6 +397,19 @@ export const generateScript = onRequest(
         }
       }
 
+      // Log token usage so real per-action costs can be monitored in Cloud Logs
+      logger.info("generateScript completed", {
+        uid,
+        action,
+        isSingleShotEdit,
+        modelUsed,
+        chargedCredit,
+        varietyRepaired,
+        promptTokens: usage?.promptTokens ?? null,
+        outputTokens: usage?.outputTokens ?? null,
+        totalTokens: usage?.totalTokens ?? null,
+      });
+
       const fallbackTitle = topicOrTitle || "AI Script";
       const hooks = action === "GENERATE_HOOKS" ? parseHooks(rawText) : [];
       const suggestedTitle =
@@ -314,6 +421,7 @@ export const generateScript = onRequest(
         hooks,
         modelUsed,
         quota: reservation.quota,
+        ...(shotEditAllowance ? { shotEditAllowance } : {}),
         ...(transitionCheck
           ? {
               transitionVariety: {

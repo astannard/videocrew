@@ -223,4 +223,206 @@ class AiScriptAssistantTest {
         assertTrue(nanoPrompt.contains("Transitions: mostly plain cuts"))
         assertTrue(nanoPrompt.contains("<exit-enter />"))
     }
+
+    @Test
+    fun aiPromptBuilder_reviseScriptSingleShotAndWholeScenePrompts() {
+        val sampleVpml = """
+            ---
+            title: Quick Mic Tip
+            camera: front
+            ---
+            <shot id="1" title="Hook" zoom="1.0x">
+              Audio matters more than resolution.
+            </shot>
+            <shot id="2" title="Body" zoom="1.3x">
+              Clip your lav mic near your collar bone.
+            </shot>
+        """.trimIndent()
+
+        val singleShotReq = AiScriptRequest(
+            action = AiScriptAction.REVISE_SCRIPT,
+            topicOrTitle = "Quick Mic Tip",
+            notesOrScript = sampleVpml,
+            editInstruction = "Make it sound warmer and mention wind noise",
+            targetShotIds = listOf("2"),
+            sceneQuotaKey = "scene-mic",
+        )
+        val singlePrompt = AiPromptBuilder.buildPrompt(singleShotReq, forCloud = true)
+        assertTrue(singlePrompt.contains("""Surgically revise ONLY <shot id="2">"""))
+        assertTrue(singlePrompt.contains("""Output ONLY the single updated <shot id="2""""))
+        assertTrue(singlePrompt.contains("Make it sound warmer and mention wind noise"))
+
+        val wholeSceneReq = AiScriptRequest(
+            action = AiScriptAction.REVISE_SCRIPT,
+            topicOrTitle = "Quick Mic Tip",
+            notesOrScript = sampleVpml,
+            editInstruction = "Make the whole scene punchier",
+            targetShotIds = emptyList(),
+            sceneQuotaKey = "scene-mic",
+        )
+        val wholePrompt = AiPromptBuilder.buildPrompt(wholeSceneReq, forCloud = true)
+        assertTrue(wholePrompt.contains("Revise the VPML v1.1 teleprompter script"))
+        assertTrue(wholePrompt.contains("TRANSITION VARIETY (hard rules"))
+        assertTrue(wholePrompt.contains("Make the whole scene punchier"))
+    }
+
+    @Test
+    fun vpmlShotEditor_spliceSingleShotReplacesOnlyTargetShot() {
+        val original = """
+            ---
+            title: Demo Scene
+            camera: front
+            ---
+            <shot id="1" title="Hook" zoom="1.0x">
+              Original shot one stays untouched.
+            </shot>
+
+            <shot id="2" title="Body" zoom="1.5x">
+              Original shot two will change.
+            </shot>
+
+            <shot id="3" title="Outro" zoom="1.3x">
+              Original shot three stays untouched.
+            </shot>
+        """.trimIndent()
+
+        val fencedModelReply = """
+            ```vpml
+            <shot id="2" title="Body" zoom="1.5x">
+              Brand new crisp shot two line.
+            </shot>
+            ```
+        """.trimIndent()
+
+        val spliced = VpmlShotEditor.spliceSingleShot(
+            originalVpml = original,
+            targetShotId = "2",
+            modelOutput = fencedModelReply,
+        )
+
+        assertTrue(spliced.startsWith("---\ntitle: Demo Scene"))
+        assertTrue(spliced.contains("Original shot one stays untouched."))
+        assertTrue(spliced.contains("Brand new crisp shot two line."))
+        assertTrue(!spliced.contains("Original shot two will change."))
+        assertTrue(spliced.contains("Original shot three stays untouched."))
+        assertEquals(setOf("2"), VpmlShotEditor.diffChangedShotIds(original, spliced))
+    }
+
+    @Test
+    fun vpmlShotEditor_reconstructMultiShotVpmlRoundTripsWithParser() {
+        val shot1 = com.uppergrades.videoprodpro.data.Scene(
+            id = "s1",
+            title = "Window Light — Shot 1: Hook",
+            rawScript = """
+                ---
+                title: Window Light — Shot 1: Hook
+                zoom: 1.0x
+                ---
+                <dir when="start" tone="warm">Direct to lens</dir>
+                Turn off the ceiling light first.
+            """.trimIndent(),
+            spokenScript = "Turn off the ceiling light first.",
+            parentSceneTitle = "Window Light",
+            shotNumber = 1,
+            shotId = "1",
+            initialZoomRatio = 1.0f,
+            initialCameraFront = true,
+        )
+        val shot2 = com.uppergrades.videoprodpro.data.Scene(
+            id = "s2",
+            title = "Window Light — Shot 2: Reveal",
+            rawScript = """
+                Now step beside the window and check your shadows.
+                <hold sec="0.5" end="true" />
+            """.trimIndent(),
+            spokenScript = "Now step beside the window and check your shadows.",
+            parentSceneTitle = "Window Light",
+            shotNumber = 2,
+            shotId = "2",
+            initialZoomRatio = 1.5f,
+            initialCameraFront = true,
+            preserveSilence = true,
+        )
+
+        val reconstructed = VpmlShotEditor.reconstructMultiShotVpml("Window Light", listOf(shot1, shot2))
+        val reparsed = ScriptMarkupParser.parseMultiShot(reconstructed)
+
+        assertEquals(2, reparsed.size)
+        assertEquals("Window Light", reparsed[0].parentSceneTitle)
+        assertEquals("1", reparsed[0].shotId)
+        assertEquals(1.0f, reparsed[0].parsedScript.initialZoomRatio ?: 0f, 0.01f)
+        assertTrue(reparsed[0].parsedScript.spokenScript.contains("Turn off the ceiling light first."))
+        assertEquals("2", reparsed[1].shotId)
+        assertEquals(1.5f, reparsed[1].parsedScript.initialZoomRatio ?: 0f, 0.01f)
+        assertTrue(reparsed[1].parsedScript.preserveSilence)
+        assertEquals(0.5f, reparsed[1].parsedScript.endHoldSeconds, 0.01f)
+    }
+
+    @Test
+    fun offlineVpmlDirector_reviseScriptHandlesQuickIntentsAndCustomFallback() {
+        val baseVpml = """
+            ---
+            title: Audio Basics
+            camera: front
+            ---
+            <shot id="1" title="Hook" zoom="1.0x">
+              Basically, you know, literally every creator forgets to check their microphone levels before hitting record on a busy day.
+              <look-off role="exit" dir="right" />
+            </shot>
+            <shot id="2" title="Fix" zoom="1.5x">
+              <look-off role="entry" dir="right" />
+              Test three seconds of audio first so you never lose a great take.
+              <look-off role="exit" dir="right" />
+            </shot>
+            <shot id="3" title="Outro" zoom="1.0x">
+              <look-off role="entry" dir="right" />
+              Save this tip for your next shoot.
+              <hold sec="0.5" end="true" />
+            </shot>
+        """.trimIndent()
+
+        val shorter = OfflineVpmlDirector.run(
+            AiScriptRequest(
+                action = AiScriptAction.REVISE_SCRIPT,
+                topicOrTitle = "Audio Basics",
+                notesOrScript = baseVpml,
+                targetDurationSec = 20,
+                editInstruction = "Make it shorter",
+            ),
+        )
+        assertTrue(shorter.vpmlScript.length < baseVpml.length)
+        assertTrue(!shorter.vpmlScript.contains("basically", ignoreCase = true))
+
+        val polished = OfflineVpmlDirector.run(
+            AiScriptRequest(
+                action = AiScriptAction.REVISE_SCRIPT,
+                topicOrTitle = "Audio Basics",
+                notesOrScript = baseVpml,
+                editInstruction = "Polish flow",
+            ),
+        )
+        assertTrue(!polished.vpmlScript.contains("literally", ignoreCase = true))
+
+        val simpler = OfflineVpmlDirector.run(
+            AiScriptRequest(
+                action = AiScriptAction.REVISE_SCRIPT,
+                topicOrTitle = "Audio Basics",
+                notesOrScript = baseVpml,
+                editInstruction = "Simpler transitions",
+            ),
+        )
+        val reportAfter = TransitionVarietyChecker.check(simpler.vpmlScript, AiTone.CALM_EXPLAINER)
+        assertTrue("Expected offline transition simplification to pass checker", reportAfter.isPassing)
+
+        val custom = OfflineVpmlDirector.run(
+            AiScriptRequest(
+                action = AiScriptAction.REVISE_SCRIPT,
+                topicOrTitle = "Audio Basics",
+                notesOrScript = baseVpml,
+                editInstruction = "Add a joke about coffee",
+            ),
+        )
+        assertEquals(baseVpml, custom.vpmlScript)
+        assertTrue(custom.note?.contains("Cloud AI or Gemini Nano") == true)
+    }
 }

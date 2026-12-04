@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.VideoProdProApp
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
+import com.uppergrades.videoprodpro.billing.ShotEditAllowance
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
 import com.uppergrades.videoprodpro.camera.AssemblyInputClip
 import com.uppergrades.videoprodpro.data.IntroClip
@@ -34,10 +35,12 @@ import com.uppergrades.videoprodpro.domain.ShotColorProfile
 import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
 import com.uppergrades.videoprodpro.domain.TransitionVarietyReport
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
+import com.uppergrades.videoprodpro.domain.VpmlShotEditor
 import com.uppergrades.videoprodpro.domain.ZipScriptImporter
-import kotlin.math.roundToInt
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -132,7 +135,21 @@ data class AiStudioUiState(
     val transitionReport: TransitionVarietyReport? = null,
     val originalVpmlBeforeRewrite: String? = null,
     val varietyChangesApplied: Int = 0,
-)
+    // Conversational AI editing + saved-scene editing state
+    val editingExistingSceneTitle: String? = null,
+    val editingExistingShots: List<Scene> = emptyList(),
+    val sceneQuotaKey: String = "",
+    val targetShotId: String? = null,
+    val revisionHistory: List<String> = emptyList(),
+    val revisionIndex: Int = -1,
+    val lastEditedShotIds: Set<String> = emptySet(),
+    val shotEditAllowance: ShotEditAllowance? = null,
+    val lastEditInstruction: String = "",
+) {
+    val isEditingSavedScene: Boolean get() = editingExistingShots.isNotEmpty()
+    val canUndoRevision: Boolean get() = revisionIndex > 0 && revisionHistory.isNotEmpty()
+    val canRedoRevision: Boolean get() = revisionIndex >= 0 && revisionIndex < revisionHistory.lastIndex
+}
 
 class ScenesViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -1008,6 +1025,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     null
                 }
+                val stableQuotaKey = _aiStudioState.value.sceneQuotaKey.ifBlank {
+                    "studio-${UUID.randomUUID()}"
+                }
                 _aiStudioState.value = AiStudioUiState(
                     isGenerating = false,
                     generatedVpml = res.vpmlScript,
@@ -1020,6 +1040,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     transitionReport = report,
                     originalVpmlBeforeRewrite = res.originalVpmlBeforeRewrite,
                     varietyChangesApplied = res.varietyChangesApplied,
+                    sceneQuotaKey = stableQuotaKey,
+                    revisionHistory = listOf(res.vpmlScript),
+                    revisionIndex = 0,
                 )
             }.onFailure { err ->
                 _aiStudioState.value = _aiStudioState.value.copy(
@@ -1151,6 +1174,227 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun openAiEditForExistingScene(
+        sceneTitle: String,
+        shots: List<Scene>,
+        initialTargetShotId: String? = null,
+    ) {
+        if (shots.isEmpty()) return
+        aiStudioJob?.cancel()
+        val currentSettings = settings.value
+        val vpml = VpmlShotEditor.reconstructMultiShotVpml(sceneTitle, shots)
+        val (shotCount, estSec) = inspectVpmlStats(vpml, currentSettings)
+        val report = if (vpml.contains("<shot", ignoreCase = true)) {
+            TransitionVarietyChecker.check(
+                vpml = vpml,
+                tone = AiTone.WARM_CONFIDENT,
+                targetWpm = currentSettings.targetWordsPerMinute,
+            )
+        } else {
+            null
+        }
+        val quotaKey = VpmlShotEditor.buildSceneQuotaKey(sceneTitle, shots)
+        _aiStudioState.value = AiStudioUiState(
+            isGenerating = false,
+            generatedVpml = vpml,
+            suggestedTitle = sceneTitle,
+            parsedShotCount = shotCount,
+            estimatedDurationSec = estSec,
+            lastTone = AiTone.WARM_CONFIDENT,
+            transitionReport = report,
+            editingExistingSceneTitle = sceneTitle,
+            editingExistingShots = shots,
+            sceneQuotaKey = quotaKey,
+            targetShotId = initialTargetShotId,
+            revisionHistory = listOf(vpml),
+            revisionIndex = 0,
+        )
+    }
+
+    fun selectStudioTargetShot(shotId: String?) {
+        val current = _aiStudioState.value
+        val next = if (current.targetShotId == shotId) null else shotId
+        _aiStudioState.value = current.copy(targetShotId = next)
+    }
+
+    fun reviseStudioScript(
+        instruction: String,
+        toneOverride: AiTone? = null,
+    ) {
+        val trimmed = instruction.trim()
+        val current = _aiStudioState.value
+        if (trimmed.isBlank()) {
+            _aiStudioState.value = current.copy(error = "Tell the AI what you'd like to change.")
+            return
+        }
+        if (current.generatedVpml.isBlank()) {
+            _aiStudioState.value = current.copy(error = "Generate a script first before requesting edits.")
+            return
+        }
+
+        aiStudioJob?.cancel()
+        aiStudioJob = viewModelScope.launch {
+            _aiStudioState.value = _aiStudioState.value.copy(
+                isGenerating = true,
+                error = null,
+                note = null,
+                lastEditInstruction = trimmed,
+            )
+            val currentSettings = preferencesRepository.getSettings()
+            val entitlement = entitlementRepository.getEntitlement()
+            val activeTone = toneOverride ?: current.lastTone
+            val quotaKey = current.sceneQuotaKey.ifBlank {
+                VpmlShotEditor.buildSceneQuotaKey(
+                    sceneTitle = current.suggestedTitle.ifBlank { "AI Scene" },
+                    existingShots = current.editingExistingShots,
+                )
+            }
+            val targetIds = current.targetShotId?.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty()
+            val request = AiScriptRequest(
+                action = AiScriptAction.REVISE_SCRIPT,
+                topicOrTitle = current.suggestedTitle.ifBlank { current.editingExistingSceneTitle.orEmpty() },
+                notesOrScript = current.generatedVpml,
+                targetDurationSec = current.estimatedDurationSec.coerceIn(15, 300),
+                tone = activeTone,
+                targetWpm = currentSettings.targetWordsPerMinute,
+                targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                editInstruction = trimmed,
+                targetShotIds = targetIds,
+                sceneQuotaKey = quotaKey,
+            )
+            val result = aiScriptService.runAction(
+                request = request,
+                settings = currentSettings,
+                entitlement = entitlement,
+                onQuotaUpdated = { entitlementRepository.syncServerQuota(it) },
+            )
+            result.onSuccess { res ->
+                val prevVpml = current.generatedVpml
+                val nextVpml = res.vpmlScript
+                val (shotCount, estSec) = inspectVpmlStats(nextVpml, currentSettings)
+                val report = res.transitionReport ?: if (nextVpml.contains("<shot", ignoreCase = true)) {
+                    TransitionVarietyChecker.check(
+                        vpml = nextVpml,
+                        tone = activeTone,
+                        targetWpm = currentSettings.targetWordsPerMinute,
+                    )
+                } else {
+                    null
+                }
+                val baseHistory = if (current.revisionHistory.isEmpty()) {
+                    listOf(prevVpml)
+                } else {
+                    current.revisionHistory.take((current.revisionIndex + 1).coerceAtLeast(1))
+                }
+                val updatedHistory = (baseHistory + nextVpml).takeLast(12)
+                val changedIds = VpmlShotEditor.diffChangedShotIds(prevVpml, nextVpml)
+                _aiStudioState.value = current.copy(
+                    isGenerating = false,
+                    generatedVpml = nextVpml,
+                    suggestedTitle = res.suggestedTitle.ifBlank { current.suggestedTitle },
+                    engineUsed = res.engineUsed,
+                    parsedShotCount = shotCount,
+                    estimatedDurationSec = estSec,
+                    note = res.note,
+                    error = null,
+                    lastTone = activeTone,
+                    transitionReport = report,
+                    originalVpmlBeforeRewrite = res.originalVpmlBeforeRewrite,
+                    varietyChangesApplied = res.varietyChangesApplied,
+                    sceneQuotaKey = quotaKey,
+                    revisionHistory = updatedHistory,
+                    revisionIndex = updatedHistory.lastIndex,
+                    lastEditedShotIds = changedIds,
+                    shotEditAllowance = res.shotEditAllowance ?: current.shotEditAllowance,
+                    lastEditInstruction = trimmed,
+                )
+            }.onFailure { err ->
+                _aiStudioState.value = _aiStudioState.value.copy(
+                    isGenerating = false,
+                    error = err.localizedMessage ?: "AI edit failed",
+                    showUpgradePaywall = err is ManagedAiQuotaExceededException,
+                )
+            }
+        }
+    }
+
+    fun undoStudioRevision() {
+        val current = _aiStudioState.value
+        if (!current.canUndoRevision) return
+        val newIndex = current.revisionIndex - 1
+        val targetVpml = current.revisionHistory[newIndex]
+        val currentSettings = settings.value
+        val (shotCount, estSec) = inspectVpmlStats(targetVpml, currentSettings)
+        val report = if (targetVpml.contains("<shot", ignoreCase = true)) {
+            TransitionVarietyChecker.check(
+                vpml = targetVpml,
+                tone = current.lastTone,
+                targetWpm = currentSettings.targetWordsPerMinute,
+            )
+        } else {
+            null
+        }
+        _aiStudioState.value = current.copy(
+            generatedVpml = targetVpml,
+            parsedShotCount = shotCount,
+            estimatedDurationSec = estSec,
+            transitionReport = report,
+            revisionIndex = newIndex,
+            lastEditedShotIds = emptySet(),
+            originalVpmlBeforeRewrite = null,
+            varietyChangesApplied = 0,
+        )
+    }
+
+    fun redoStudioRevision() {
+        val current = _aiStudioState.value
+        if (!current.canRedoRevision) return
+        val newIndex = current.revisionIndex + 1
+        val prevVpml = current.generatedVpml
+        val targetVpml = current.revisionHistory[newIndex]
+        val currentSettings = settings.value
+        val (shotCount, estSec) = inspectVpmlStats(targetVpml, currentSettings)
+        val report = if (targetVpml.contains("<shot", ignoreCase = true)) {
+            TransitionVarietyChecker.check(
+                vpml = targetVpml,
+                tone = current.lastTone,
+                targetWpm = currentSettings.targetWordsPerMinute,
+            )
+        } else {
+            null
+        }
+        _aiStudioState.value = current.copy(
+            generatedVpml = targetVpml,
+            parsedShotCount = shotCount,
+            estimatedDurationSec = estSec,
+            transitionReport = report,
+            revisionIndex = newIndex,
+            lastEditedShotIds = VpmlShotEditor.diffChangedShotIds(prevVpml, targetVpml),
+            originalVpmlBeforeRewrite = null,
+            varietyChangesApplied = 0,
+        )
+    }
+
+    fun saveEditedExistingScene(title: String, updatedVpml: String) {
+        val current = _aiStudioState.value
+        val existingShots = current.editingExistingShots
+        if (existingShots.isEmpty()) {
+            createScene(title, updatedVpml)
+            clearAiStudioState()
+            return
+        }
+        viewModelScope.launch {
+            val resolvedTitle = title.trim().ifBlank { current.editingExistingSceneTitle ?: "Scene" }
+            val updatedCount = sceneRepository.updateMultiShotSceneFromVpml(
+                existingShots = existingShots,
+                fallbackSceneTitle = resolvedTitle,
+                updatedVpml = updatedVpml,
+            )
+            clearAiStudioState()
+            _messages.tryEmit("Updated \"$resolvedTitle\" ($updatedCount shots, filmed takes preserved)")
+        }
+    }
+
     fun clearAiStudioState() {
         aiStudioJob?.cancel()
         aiStudioJob = null
@@ -1178,6 +1422,66 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             preferencesRepository.updateAiEngineMode(TeleprompterSettings.AI_ENGINE_AUTO)
             onSwitched()
+        }
+    }
+
+    fun reviseEditorScript(
+        title: String,
+        currentScript: String,
+        instruction: String,
+        sceneQuotaKey: String? = null,
+        targetShotId: String? = null,
+        onScriptReady: (String) -> Unit,
+    ) {
+        if (_isEditorAiBusy.value) return
+        val trimmedInstruction = instruction.trim()
+        if (trimmedInstruction.isBlank()) {
+            _messages.tryEmit("Enter an edit instruction for the AI")
+            return
+        }
+        if (currentScript.isBlank()) {
+            _messages.tryEmit("Write or paste some script text first")
+            return
+        }
+        viewModelScope.launch {
+            _isEditorAiBusy.value = true
+            try {
+                val currentSettings = preferencesRepository.getSettings()
+                val entitlement = entitlementRepository.getEntitlement()
+                val currentWords = ScriptMarkupParser.parse(currentScript).spokenScript
+                    .trim()
+                    .split(Regex("\\s+"))
+                    .count { it.isNotBlank() }
+                val currentEstSec = currentSettings.estimatedDurationSeconds(currentWords).roundToInt().coerceIn(15, 300)
+                val request = AiScriptRequest(
+                    action = AiScriptAction.REVISE_SCRIPT,
+                    topicOrTitle = title.trim(),
+                    notesOrScript = currentScript,
+                    targetDurationSec = currentEstSec,
+                    tone = AiTone.WARM_CONFIDENT,
+                    targetWpm = currentSettings.targetWordsPerMinute,
+                    targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                    editInstruction = trimmedInstruction,
+                    targetShotIds = targetShotId?.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty(),
+                    sceneQuotaKey = sceneQuotaKey,
+                )
+                val result = aiScriptService.runAction(
+                    request = request,
+                    settings = currentSettings,
+                    entitlement = entitlement,
+                    onQuotaUpdated = { entitlementRepository.syncServerQuota(it) },
+                )
+                result.onSuccess { res ->
+                    onScriptReady(res.vpmlScript)
+                    val allowanceText = res.shotEditAllowance?.let { " · ${it.formatHelperText()}" }.orEmpty()
+                    val msg = res.note ?: "Updated with ${res.engineUsed.displayLabel}$allowanceText"
+                    _messages.tryEmit(msg)
+                }.onFailure { err ->
+                    _messages.tryEmit(err.localizedMessage ?: "AI edit failed")
+                }
+            } finally {
+                _isEditorAiBusy.value = false
+            }
         }
     }
 

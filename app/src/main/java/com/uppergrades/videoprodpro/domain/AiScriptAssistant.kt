@@ -7,7 +7,9 @@ import com.google.mlkit.genai.prompt.GenerativeModel
 import com.google.mlkit.genai.prompt.TextPart
 import com.google.mlkit.genai.prompt.generateContentRequest
 import com.uppergrades.videoprodpro.billing.AiQuotaSnapshot
+import com.uppergrades.videoprodpro.billing.ShotEditAllowance
 import com.uppergrades.videoprodpro.billing.UserEntitlement
+import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -71,6 +73,7 @@ enum class AiScriptAction(val label: String) {
     GENERATE_HOOKS("3 Opening Hooks"),
     TIGHTEN_TO_DURATION("Tighten"),
     POLISH_DELIVERY("Polish Flow"),
+    REVISE_SCRIPT("Revise Script"),
 }
 
 enum class AiEngineUsed(val displayLabel: String) {
@@ -119,7 +122,18 @@ data class AiScriptRequest(
     val tone: AiTone = AiTone.WARM_CONFIDENT,
     val targetWpm: Int = TeleprompterSettings.DEFAULT_TARGET_WPM,
     val targetSecondsPerCut: Float = TeleprompterSettings.DEFAULT_TARGET_SECONDS_PER_CUT,
-)
+    val editInstruction: String = "",
+    val targetShotIds: List<String> = emptyList(),
+    val sceneQuotaKey: String? = null,
+) {
+    val isSingleShotEdit: Boolean
+        get() = action == AiScriptAction.REVISE_SCRIPT &&
+            targetShotIds.size == 1 &&
+            !sceneQuotaKey.isNullOrBlank()
+
+    val isMultiShotSpliceEdit: Boolean
+        get() = isSingleShotEdit && notesOrScript.contains("<shot", ignoreCase = true)
+}
 
 data class AiScriptResult(
     val vpmlScript: String,
@@ -130,6 +144,7 @@ data class AiScriptResult(
     val transitionReport: TransitionVarietyReport? = null,
     val originalVpmlBeforeRewrite: String? = null,
     val varietyChangesApplied: Int = 0,
+    val shotEditAllowance: ShotEditAllowance? = null,
 )
 
 /**
@@ -324,8 +339,209 @@ camera: front
                 appendLine("## Script")
                 appendLine(request.notesOrScript.trim())
             }
+
+            AiScriptAction.REVISE_SCRIPT -> buildString {
+                val instruction = request.editInstruction.trim().ifBlank {
+                    "Improve clarity and spoken delivery."
+                }
+                val targets = request.targetShotIds.map { it.trim() }.filter { it.isNotEmpty() }
+                if (targets.size == 1 && request.notesOrScript.contains("<shot", ignoreCase = true)) {
+                    val targetId = targets.first()
+                    appendLine("## Task")
+                    appendLine("Surgically revise ONLY <shot id=\"$targetId\"> in the VPML v1.1 script below to satisfy the creator's edit request.")
+                    appendLine("## Rules")
+                    appendLine("- Output ONLY the single updated <shot id=\"$targetId\" ...>...</shot> block (no YAML frontmatter, no other shots, no markdown fences, no commentary).")
+                    appendLine("- Keep id=\"$targetId\" and valid VPML v1.1 tags (<dir>, zoom, transitions, holds).")
+                    appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
+                    appendLine("- Keep transitions compatible with neighboring shots (no back-to-back identical non-plain transitions; keep opposite exit/entry directions on <exit-enter />).")
+                    appendLine("## Creator's Edit Request")
+                    appendLine(instruction)
+                    appendLine("## Full Script (context — edit ONLY shot $targetId)")
+                    appendLine(request.notesOrScript.trim())
+                } else {
+                    appendLine("## Task")
+                    appendLine("Revise the VPML v1.1 teleprompter script below according to the creator's edit request.")
+                    appendLine("## Rules")
+                    appendLine("- Output ONLY the complete updated raw VPML script (no markdown code fences, no commentary).")
+                    if (targets.size > 1) {
+                        appendLine("- Focus changes on shot IDs [${targets.joinToString(", ")}] and keep all other shots unchanged.")
+                    } else {
+                        appendLine("- Apply ONLY the requested changes; preserve untouched shots, YAML frontmatter, and VPML v1.1 structure.")
+                    }
+                    appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
+                    if (forCloud) {
+                        appendLine("## Transition Variety")
+                        appendLine(varietyBudget.toCloudPromptBlock())
+                    } else {
+                        appendLine("- ${varietyBudget.toNanoCompactPromptBlock()}")
+                    }
+                    appendLine("## Creator's Edit Request")
+                    appendLine(instruction)
+                    appendLine("## Current Script")
+                    appendLine(request.notesOrScript.trim())
+                }
+            }
         }
     }
+}
+
+/**
+ * Pure utilities for reconstructing multi-shot VPML from saved [Scene] shots,
+ * surgically splicing a single AI-edited `<shot>` block back into a VPML script,
+ * and diffing which shot IDs changed across a revision.
+ */
+object VpmlShotEditor {
+
+    private val shotBlockRegex = Regex("""<shot\b([^>]*)>([\s\S]*?)</shot>""", RegexOption.IGNORE_CASE)
+    private val idAttrRegex = Regex("""\bid\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'/>]+))""", RegexOption.IGNORE_CASE)
+    private val frontmatterRegex = Regex("""\A---\r?\n[\s\S]*?\r?\n---\r?\n?""")
+    private val whitespaceRegex = Regex("""\s+""")
+
+    fun buildSceneQuotaKey(sceneTitle: String, existingShots: List<Scene>): String {
+        val anchorId = existingShots.firstOrNull()?.id?.takeIf { it.isNotBlank() }
+        return if (anchorId != null) {
+            "scene-$anchorId"
+        } else {
+            "draft-${sceneTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "-").trim('-').take(36)}"
+        }
+    }
+
+    /**
+     * Reconstructs a single VPML v1.1 document from a saved multi-shot scene group so the user
+     * can request whole-scene or single-shot AI edits while preserving per-shot tags & metadata.
+     */
+    fun reconstructMultiShotVpml(
+        sceneTitle: String,
+        shots: List<Scene>,
+    ): String {
+        if (shots.isEmpty()) return ""
+        val cleanTitle = sceneTitle.trim().ifBlank { "Untitled Scene" }
+        val firstShot = shots.first()
+        val defaultCamera = if (firstShot.initialCameraFront == false) "back" else "front"
+
+        return buildString {
+            appendLine("---")
+            appendLine("title: $cleanTitle")
+            firstShot.topic?.takeIf { it.isNotBlank() }?.let { appendLine("topic: $it") }
+            appendLine("camera: $defaultCamera")
+            appendLine("---")
+            shots.forEachIndexed { idx, shot ->
+                val shotId = shot.shotId?.takeIf { it.isNotBlank() }
+                    ?: shot.shotNumber?.toString()
+                    ?: (idx + 1).toString()
+                val shortTitle = extractShortShotTitle(shot.title, cleanTitle, shotId)
+                val zoomStr = shot.initialZoomRatio?.let { String.format(Locale.US, "%.1fx", it) } ?: "1.0x"
+                val attrs = buildList {
+                    add("""id="$shotId"""")
+                    if (shortTitle.isNotBlank()) add("""title="${shortTitle.replace("\"", "'")}"""")
+                    add("""zoom="$zoomStr"""")
+                    shot.initialCameraFront?.let { front ->
+                        val cam = if (front) "front" else "back"
+                        if (cam != defaultCamera) add("""camera="$cam"""")
+                    }
+                    if (shot.preserveSilence) add("""silence="keep"""")
+                }.joinToString(" ")
+
+                val body = extractInnerBodyFromStandalone(shot.rawScript)
+                appendLine("<shot $attrs>")
+                if (body.isNotBlank()) {
+                    body.lines().forEach { line ->
+                        val trimmed = line.trim()
+                        if (trimmed.isNotEmpty()) appendLine("  $trimmed")
+                    }
+                }
+                appendLine("</shot>")
+                if (idx < shots.lastIndex) appendLine()
+            }
+        }.trimEnd()
+    }
+
+    /**
+     * Splices a single `<shot id="targetShotId">...</shot>` block from [modelOutput] back into
+     * [originalVpml], leaving every other shot and YAML frontmatter byte-for-byte intact.
+     */
+    fun spliceSingleShot(
+        originalVpml: String,
+        targetShotId: String,
+        modelOutput: String,
+    ): String {
+        val cleaned = VpmlSanitizer.cleanResponse(modelOutput)
+        val outputMatches = shotBlockRegex.findAll(cleaned).toList()
+        if (outputMatches.isEmpty()) return originalVpml
+
+        val replacementBlock = outputMatches.withIndex()
+            .firstOrNull { (idx, m) -> extractShotId(m.groupValues[1], idx + 1) == targetShotId }
+            ?.value?.value
+            ?: outputMatches.first().value
+
+        var shotIdx = 0
+        var replaced = false
+        val updated = shotBlockRegex.replace(originalVpml) { match ->
+            shotIdx += 1
+            if (!replaced && extractShotId(match.groupValues[1], shotIdx) == targetShotId) {
+                replaced = true
+                replacementBlock
+            } else {
+                match.value
+            }
+        }
+        return if (replaced) updated else originalVpml
+    }
+
+    /**
+     * Returns the set of shot IDs whose content (attributes or body) changed between [beforeVpml]
+     * and [afterVpml], used to show subtle "Edited" pills in Visual Script preview.
+     */
+    fun diffChangedShotIds(
+        beforeVpml: String,
+        afterVpml: String,
+    ): Set<String> {
+        if (beforeVpml.isBlank() || afterVpml.isBlank() || beforeVpml == afterVpml) return emptySet()
+        val beforeMap = shotBlockRegex.findAll(beforeVpml).mapIndexed { idx, m ->
+            extractShotId(m.groupValues[1], idx + 1) to normalizeShotForDiff(m.value)
+        }.toMap()
+        val changed = linkedSetOf<String>()
+        shotBlockRegex.findAll(afterVpml).forEachIndexed { idx, m ->
+            val id = extractShotId(m.groupValues[1], idx + 1)
+            val normAfter = normalizeShotForDiff(m.value)
+            if (beforeMap[id] != normAfter) {
+                changed.add(id)
+            }
+        }
+        return changed
+    }
+
+    private fun extractShotId(attrStr: String, index1Based: Int): String {
+        val m = idAttrRegex.find(attrStr) ?: return index1Based.toString()
+        val raw = m.groupValues[1].ifEmpty { m.groupValues[2].ifEmpty { m.groupValues[3] } }.trim()
+        return raw.ifBlank { index1Based.toString() }
+    }
+
+    private fun extractInnerBodyFromStandalone(rawScript: String): String {
+        val normalized = rawScript.replace("\r\n", "\n").replace("\r", "\n").trim()
+        val withoutFm = frontmatterRegex.replaceFirst(normalized, "").trim()
+        // If someone manually saved a single <shot> wrapper inside rawScript, unwrap it cleanly.
+        val singleShotMatch = shotBlockRegex.matchEntire(withoutFm)
+        return (singleShotMatch?.groupValues?.get(2) ?: withoutFm).trim()
+    }
+
+    private fun extractShortShotTitle(
+        fullTitle: String,
+        sceneTitle: String,
+        shotId: String,
+    ): String {
+        val trimmed = fullTitle.trim()
+        val afterDot = trimmed.substringAfter(" · ", trimmed)
+        val afterColon = afterDot.substringAfter(": ", "")
+        if (afterColon.isNotBlank()) return afterColon.trim()
+        if (afterDot.equals("Shot $shotId", ignoreCase = true) || afterDot.equals(sceneTitle, ignoreCase = true)) {
+            return ""
+        }
+        return afterDot.trim()
+    }
+
+    private fun normalizeShotForDiff(shotBlock: String): String =
+        shotBlock.replace(whitespaceRegex, " ").trim()
 }
 
 /**
@@ -603,6 +819,56 @@ object OfflineVpmlDirector {
                     suggestedTitle = title,
                     engineUsed = AiEngineUsed.OFFLINE_DIRECTOR,
                 )
+            }
+
+            AiScriptAction.REVISE_SCRIPT -> {
+                val instructionLower = request.editInstruction.lowercase(Locale.US)
+                val current = request.notesOrScript
+                when {
+                    listOf("short", "tight", "trim", "cut", "concise", "brief").any { it in instructionLower } -> {
+                        val tightened = tightenToDuration(
+                            rawScript = current,
+                            targetDurationSec = (request.targetDurationSec * 0.75f).roundToInt().coerceAtLeast(15),
+                            targetWpm = request.targetWpm,
+                        )
+                        AiScriptResult(
+                            vpmlScript = tightened,
+                            suggestedTitle = title,
+                            engineUsed = AiEngineUsed.OFFLINE_DIRECTOR,
+                            note = "Applied offline tighten. Enable Cloud AI or Gemini Nano for custom creative edits.",
+                        )
+                    }
+                    listOf("transition", "plain cut", "simpler", "calm", "less gag", "fewer gag").any { it in instructionLower } -> {
+                        val rewritten = TransitionVarietyChecker.rewrite(
+                            vpml = current,
+                            tone = AiTone.CALM_EXPLAINER,
+                            targetWpm = request.targetWpm,
+                        )
+                        AiScriptResult(
+                            vpmlScript = rewritten.rewrittenVpml,
+                            suggestedTitle = title,
+                            engineUsed = AiEngineUsed.OFFLINE_DIRECTOR,
+                            note = "Simplified transitions offline. Enable Cloud AI or Gemini Nano for custom creative edits.",
+                        )
+                    }
+                    listOf("polish", "smooth", "casual", "natural", "flow", "punch").any { it in instructionLower } -> {
+                        val polished = polishForTeleprompter(current)
+                        AiScriptResult(
+                            vpmlScript = polished,
+                            suggestedTitle = title,
+                            engineUsed = AiEngineUsed.OFFLINE_DIRECTOR,
+                            note = "Polished delivery offline. Enable Cloud AI or Gemini Nano for custom creative edits.",
+                        )
+                    }
+                    else -> {
+                        AiScriptResult(
+                            vpmlScript = current,
+                            suggestedTitle = title,
+                            engineUsed = AiEngineUsed.OFFLINE_DIRECTOR,
+                            note = "Custom AI edits require Cloud AI or Gemini Nano (Settings → AI Script Engine).",
+                        )
+                    }
+                }
             }
         }
     }
@@ -1362,7 +1628,9 @@ class AiScriptService(
 
                 if (hasManagedBackend) {
                     val effectiveEntitlement = entitlement ?: UserEntitlement()
-                    if (effectiveEntitlement.canUseManagedCloudAi) {
+                    // Single-shot edits may still have free per-scene allowance on the server even
+                    // when script credits are 0; let the server enforce authoritatively.
+                    if (effectiveEntitlement.canUseManagedCloudAi || request.isSingleShotEdit) {
                         val managedResult = runManagedCloudAi(
                             endpointUrl = managedEndpoint,
                             request = request,
@@ -1472,13 +1740,24 @@ class AiScriptService(
                     }
                     AiScriptAction.TIGHTEN_TO_DURATION,
                     AiScriptAction.POLISH_DELIVERY,
+                    AiScriptAction.REVISE_SCRIPT,
                     -> {
                         val cleaned = VpmlSanitizer.cleanResponse(proxyRes.vpmlScript)
+                        val spliced = if (request.isMultiShotSpliceEdit && !cleaned.startsWith("---")) {
+                            VpmlShotEditor.spliceSingleShot(
+                                originalVpml = request.notesOrScript,
+                                targetShotId = request.targetShotIds.first(),
+                                modelOutput = cleaned,
+                            )
+                        } else {
+                            cleaned
+                        }
                         enforceTransitionVariety(
                             AiScriptResult(
-                                vpmlScript = cleaned,
-                                suggestedTitle = VpmlSanitizer.extractTitle(cleaned, proxyRes.suggestedTitle),
+                                vpmlScript = spliced,
+                                suggestedTitle = VpmlSanitizer.extractTitle(spliced, proxyRes.suggestedTitle),
                                 engineUsed = AiEngineUsed.MANAGED_CLOUD,
+                                shotEditAllowance = proxyRes.shotEditAllowance,
                             ),
                             request,
                         )
@@ -1544,12 +1823,13 @@ class AiScriptService(
         val temperatureForAction = when (request.action) {
             AiScriptAction.GENERATE_HOOKS -> 0.80f
             AiScriptAction.GENERATE_FROM_IDEA -> 0.70f
+            AiScriptAction.REVISE_SCRIPT -> 0.45f
             else -> 0.40f
         }
         val requestBody = CloudGeminiJsonCodec.encodeGenerateContentBody(
             prompt = prompt,
             temperature = temperatureForAction,
-            maxOutputTokens = 4096,
+            maxOutputTokens = if (request.isSingleShotEdit) 1024 else 4096,
             systemInstruction = AiPromptBuilder.CLOUD_SYSTEM_INSTRUCTION,
         )
 
@@ -1567,7 +1847,8 @@ class AiScriptService(
                     request = request,
                     engine = AiEngineUsed.CLOUD_GEMINI,
                     cloudRepairer = if (request.action == AiScriptAction.GENERATE_FROM_IDEA ||
-                        request.action == AiScriptAction.AUTO_DIRECT_SHOTS
+                        request.action == AiScriptAction.AUTO_DIRECT_SHOTS ||
+                        (request.action == AiScriptAction.REVISE_SCRIPT && !request.isSingleShotEdit)
                     ) {
                         { vpml, violations ->
                             val repairPrompt = TransitionVarietyChecker.buildRepairPrompt(vpml, violations)
@@ -1697,15 +1978,26 @@ class AiScriptService(
 
             AiScriptAction.TIGHTEN_TO_DURATION,
             AiScriptAction.POLISH_DELIVERY,
+            AiScriptAction.REVISE_SCRIPT,
             -> {
                 val cleaned = VpmlSanitizer.cleanResponse(rawText)
+                val finalVpml = if (request.isMultiShotSpliceEdit) {
+                    VpmlShotEditor.spliceSingleShot(
+                        originalVpml = request.notesOrScript,
+                        targetShotId = request.targetShotIds.first(),
+                        modelOutput = cleaned,
+                    )
+                } else {
+                    cleaned
+                }
                 enforceTransitionVariety(
                     result = AiScriptResult(
-                        vpmlScript = cleaned,
-                        suggestedTitle = VpmlSanitizer.extractTitle(cleaned, fallbackTitle),
+                        vpmlScript = finalVpml,
+                        suggestedTitle = VpmlSanitizer.extractTitle(finalVpml, fallbackTitle),
                         engineUsed = engine,
                     ),
                     request = request,
+                    cloudRepairer = cloudRepairer,
                 )
             }
         }

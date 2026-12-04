@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -67,6 +68,9 @@ fun SceneShotsScreen(
     val allScenes by viewModel.scenes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
+    val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
+    val billingState by viewModel.billingState.collectAsStateWithLifecycle()
+    val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var anchorShotId by remember(firstShotId) { mutableStateOf(firstShotId) }
@@ -76,6 +80,7 @@ fun SceneShotsScreen(
 
     var editingScene by remember { mutableStateOf<Scene?>(null) }
     var scenePendingDelete by remember { mutableStateOf<Scene?>(null) }
+    var showAiWholeSceneEdit by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
@@ -117,6 +122,23 @@ fun SceneShotsScreen(
                 },
                 actions = {
                     val anchorId = scriptGroup.shots.firstOrNull()?.id
+                    if (scriptGroup.shots.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                viewModel.openAiEditForExistingScene(
+                                    sceneTitle = scriptGroup.title,
+                                    shots = scriptGroup.shots,
+                                )
+                                showAiWholeSceneEdit = true
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Edit scene with AI",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                     if (anchorId != null) {
                         IconButton(onClick = { onOpenSceneScript(anchorId) }) {
                             Icon(
@@ -299,14 +321,74 @@ fun SceneShotsScreen(
     }
 
     editingScene?.let { shot ->
+        val sceneQuotaKey = com.uppergrades.videoprodpro.domain.VpmlShotEditor.buildSceneQuotaKey(
+            sceneTitle = scriptGroup.title,
+            existingShots = scriptGroup.shots,
+        )
         SceneEditorDialog(
             initialTitle = shot.title,
             initialScript = shot.rawScript,
             dialogTitle = "Edit Shot",
+            isAiBusy = isEditorAiBusy,
+            settings = settings,
+            onAiEnhance = { action, title, script, onScriptReady, onHooksReady ->
+                viewModel.enhanceEditorScript(
+                    action = action,
+                    title = title,
+                    currentScript = script,
+                    onScriptReady = onScriptReady,
+                    onHooksReady = onHooksReady,
+                )
+            },
+            onAiCustomEdit = { instruction, title, script, onScriptReady ->
+                viewModel.reviseEditorScript(
+                    title = title,
+                    currentScript = script,
+                    instruction = instruction,
+                    sceneQuotaKey = sceneQuotaKey,
+                    targetShotId = shot.shotId ?: shot.shotNumber?.toString(),
+                    onScriptReady = onScriptReady,
+                )
+            },
             onDismiss = { editingScene = null },
             onSave = { title, script ->
                 viewModel.updateScene(shot.id, title, script)
                 editingScene = null
+            },
+        )
+    }
+
+    if (showAiWholeSceneEdit && aiStudioState.isEditingSavedScene) {
+        AiScriptStudioDialog(
+            studioState = aiStudioState,
+            settings = settings,
+            billingState = billingState,
+            onGenerateScript = { _, _, _, _ -> },
+            onGenerateHooks = { _, _, _ -> },
+            onSwitchToAutoCloud = { onDone -> viewModel.switchToAutoCloudEngine(onDone) },
+            onOpenUpgradePaywall = viewModel::openUpgradePaywall,
+            onDismissUpgradePaywall = viewModel::dismissUpgradePaywall,
+            onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
+            onRestorePurchases = viewModel::restoreStudioPurchases,
+            onOpenSettingsForApiKey = {
+                viewModel.dismissUpgradePaywall()
+                viewModel.clearAiStudioState()
+                showAiWholeSceneEdit = false
+            },
+            onDraftVpmlChange = viewModel::updateStudioDraftVpml,
+            onUndoVarietyRewrite = viewModel::undoStudioVarietyRewrite,
+            onFixVariety = viewModel::fixStudioTransitionVariety,
+            onSelectTargetShot = viewModel::selectStudioTargetShot,
+            onReviseScript = { instruction -> viewModel.reviseStudioScript(instruction) },
+            onUndoRevision = viewModel::undoStudioRevision,
+            onRedoRevision = viewModel::redoStudioRevision,
+            onCreateScene = { title, vpml ->
+                viewModel.saveEditedExistingScene(title, vpml)
+                showAiWholeSceneEdit = false
+            },
+            onDismiss = {
+                viewModel.clearAiStudioState()
+                showAiWholeSceneEdit = false
             },
         )
     }

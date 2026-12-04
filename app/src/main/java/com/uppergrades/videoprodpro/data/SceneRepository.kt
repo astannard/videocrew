@@ -187,6 +187,109 @@ class SceneRepository(
         }
     }
 
+    /**
+     * Applies an updated multi-shot VPML document back onto an existing saved scene group
+     * **in place**, matching shots by `shotId` / `shotNumber` / position so recorded [Take]s
+     * are preserved on untouched and edited shots alike.
+     */
+    suspend fun updateMultiShotSceneFromVpml(
+        existingShots: List<Scene>,
+        fallbackSceneTitle: String,
+        updatedVpml: String,
+    ): Int {
+        if (existingShots.isEmpty()) return 0
+        val parsedShots = ScriptMarkupParser.parseMultiShot(
+            rawInput = updatedVpml,
+            fallbackSceneTitle = fallbackSceneTitle.trim().ifBlank { null },
+            transitionCatalog = transitionCatalog,
+        )
+        if (parsedShots.isEmpty()) {
+            // Single-shot fallback: update first shot in place
+            updateScene(existingShots.first().id, fallbackSceneTitle, updatedVpml)
+            return 1
+        }
+
+        val existingIds = existingShots.map { it.id }.toSet()
+        val remainingExisting = existingShots.toMutableList()
+        val now = System.currentTimeMillis()
+
+        val updatedGroup = parsedShots.mapIndexed { idx, parsedShot ->
+            val matched = remainingExisting.firstOrNull {
+                it.shotId != null && it.shotId == parsedShot.shotId
+            } ?: remainingExisting.firstOrNull {
+                it.shotNumber != null && it.shotNumber == parsedShot.shotNumber
+            } ?: remainingExisting.getOrNull(0)?.takeIf {
+                idx < existingShots.size && existingShots[idx] in remainingExisting
+            }
+
+            if (matched != null) {
+                remainingExisting.remove(matched)
+            }
+
+            val p = parsedShot.parsedScript
+            if (matched != null) {
+                matched.copy(
+                    title = parsedShot.displayTitle,
+                    rawScript = parsedShot.standaloneRawScript,
+                    spokenScript = p.spokenScript,
+                    topic = p.topic,
+                    targetFileName = p.targetFileName,
+                    initialCameraFront = p.initialCameraFront,
+                    initialZoomRatio = p.initialZoomRatio,
+                    targetWpmOverride = p.targetWpmOverride,
+                    startHoldSeconds = p.startHoldSeconds,
+                    endHoldSeconds = p.endHoldSeconds,
+                    preserveSilence = matched.preserveSilence || p.preserveSilence,
+                    startDirections = p.startDirections,
+                    endDirections = p.endDirections,
+                    cueMarkers = p.cueMarkers,
+                    timelineActions = p.timelineActions,
+                    parentSceneTitle = parsedShot.parentSceneTitle,
+                    shotId = parsedShot.shotId,
+                    shotNumber = parsedShot.shotNumber,
+                    totalShotsInScene = parsedShot.totalShots,
+                )
+            } else {
+                Scene(
+                    id = UUID.randomUUID().toString(),
+                    title = parsedShot.displayTitle,
+                    rawScript = parsedShot.standaloneRawScript,
+                    spokenScript = p.spokenScript,
+                    topic = p.topic,
+                    targetFileName = p.targetFileName,
+                    initialCameraFront = p.initialCameraFront,
+                    initialZoomRatio = p.initialZoomRatio,
+                    targetWpmOverride = p.targetWpmOverride,
+                    startHoldSeconds = p.startHoldSeconds,
+                    endHoldSeconds = p.endHoldSeconds,
+                    preserveSilence = p.preserveSilence,
+                    startDirections = p.startDirections,
+                    endDirections = p.endDirections,
+                    cueMarkers = p.cueMarkers,
+                    timelineActions = p.timelineActions,
+                    sortOrder = idx,
+                    createdAtEpochMs = now + idx,
+                    parentSceneTitle = parsedShot.parentSceneTitle,
+                    shotId = parsedShot.shotId,
+                    shotNumber = parsedShot.shotNumber,
+                    totalShotsInScene = parsedShot.totalShots,
+                )
+            }
+        }
+
+        // Preserve any removed shot that already has filmed takes so recordings are never silently lost
+        val preservedFilmedRemovals = remainingExisting.filter { it.takes.isNotEmpty() }
+        val finalGroup = updatedGroup + preservedFilmedRemovals
+
+        mutateAndPersist { current ->
+            val firstGroupIndex = current.indexOfFirst { it.id in existingIds }.takeIf { it >= 0 } ?: current.size
+            val withoutOld = current.filterNot { it.id in existingIds }.toMutableList()
+            withoutOld.addAll(firstGroupIndex.coerceAtMost(withoutOld.size), finalGroup)
+            withoutOld.mapIndexed { order, s -> s.copy(sortOrder = order) }
+        }
+        return updatedGroup.size
+    }
+
     suspend fun updatePreserveSilenceFlags(flagsBySceneId: Map<String, Boolean>) {
         if (flagsBySceneId.isEmpty()) return
         mutateAndPersist { current ->

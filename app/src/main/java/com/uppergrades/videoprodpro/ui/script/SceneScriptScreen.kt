@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatSize
@@ -68,6 +69,8 @@ import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.ScriptReadSegment
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
+import com.uppergrades.videoprodpro.domain.VpmlShotEditor
+import com.uppergrades.videoprodpro.ui.scenes.AiScriptStudioDialog
 import com.uppergrades.videoprodpro.ui.scenes.SceneEditorDialog
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
 import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
@@ -89,6 +92,9 @@ fun SceneScriptScreen(
 ) {
     val allScenes by viewModel.scenes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
+    val billingState by viewModel.billingState.collectAsStateWithLifecycle()
+    val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     val scriptGroup = remember(allScenes, focusSceneId) {
@@ -98,6 +104,7 @@ fun SceneScriptScreen(
     var showDirections by remember { mutableStateOf(true) }
     var largeText by remember { mutableStateOf(false) }
     var editingScene by remember { mutableStateOf<Scene?>(null) }
+    var showAiWholeSceneEdit by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -135,6 +142,25 @@ fun SceneScriptScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (scriptGroup.shots.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                viewModel.openAiEditForExistingScene(
+                                    sceneTitle = scriptGroup.title,
+                                    shots = scriptGroup.shots,
+                                )
+                                showAiWholeSceneEdit = true
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "Edit scene script with AI",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -276,14 +302,74 @@ fun SceneScriptScreen(
     }
 
     editingScene?.let { shot ->
+        val sceneQuotaKey = VpmlShotEditor.buildSceneQuotaKey(
+            sceneTitle = scriptGroup.title,
+            existingShots = scriptGroup.shots,
+        )
         SceneEditorDialog(
             initialTitle = shot.title,
             initialScript = shot.rawScript,
             dialogTitle = "Edit Shot Script",
+            isAiBusy = isEditorAiBusy,
+            settings = settings,
+            onAiEnhance = { action, title, script, onScriptReady, onHooksReady ->
+                viewModel.enhanceEditorScript(
+                    action = action,
+                    title = title,
+                    currentScript = script,
+                    onScriptReady = onScriptReady,
+                    onHooksReady = onHooksReady,
+                )
+            },
+            onAiCustomEdit = { instruction, title, script, onScriptReady ->
+                viewModel.reviseEditorScript(
+                    title = title,
+                    currentScript = script,
+                    instruction = instruction,
+                    sceneQuotaKey = sceneQuotaKey,
+                    targetShotId = shot.shotId ?: shot.shotNumber?.toString(),
+                    onScriptReady = onScriptReady,
+                )
+            },
             onDismiss = { editingScene = null },
             onSave = { title, script ->
                 viewModel.updateScene(shot.id, title, script)
                 editingScene = null
+            },
+        )
+    }
+
+    if (showAiWholeSceneEdit && aiStudioState.isEditingSavedScene) {
+        AiScriptStudioDialog(
+            studioState = aiStudioState,
+            settings = settings,
+            billingState = billingState,
+            onGenerateScript = { _, _, _, _ -> },
+            onGenerateHooks = { _, _, _ -> },
+            onSwitchToAutoCloud = { onDone -> viewModel.switchToAutoCloudEngine(onDone) },
+            onOpenUpgradePaywall = viewModel::openUpgradePaywall,
+            onDismissUpgradePaywall = viewModel::dismissUpgradePaywall,
+            onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
+            onRestorePurchases = viewModel::restoreStudioPurchases,
+            onOpenSettingsForApiKey = {
+                viewModel.dismissUpgradePaywall()
+                viewModel.clearAiStudioState()
+                showAiWholeSceneEdit = false
+            },
+            onDraftVpmlChange = viewModel::updateStudioDraftVpml,
+            onUndoVarietyRewrite = viewModel::undoStudioVarietyRewrite,
+            onFixVariety = viewModel::fixStudioTransitionVariety,
+            onSelectTargetShot = viewModel::selectStudioTargetShot,
+            onReviseScript = { instruction -> viewModel.reviseStudioScript(instruction) },
+            onUndoRevision = viewModel::undoStudioRevision,
+            onRedoRevision = viewModel::redoStudioRevision,
+            onCreateScene = { title, vpml ->
+                viewModel.saveEditedExistingScene(title, vpml)
+                showAiWholeSceneEdit = false
+            },
+            onDismiss = {
+                viewModel.clearAiStudioState()
+                showAiWholeSceneEdit = false
             },
         )
     }
