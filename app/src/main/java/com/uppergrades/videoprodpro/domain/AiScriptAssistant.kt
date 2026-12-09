@@ -77,7 +77,7 @@ enum class AiScriptAction(val label: String) {
 }
 
 enum class AiEngineUsed(val displayLabel: String) {
-    MANAGED_CLOUD("VideoProdPro Cloud AI"),
+    MANAGED_CLOUD("Prod Pro Cloud AI"),
     CLOUD_GEMINI("Cloud Gemini (BYOK)"),
     ON_DEVICE_NANO("Gemini Nano (On-Device)"),
     OFFLINE_DIRECTOR("Offline Template (No AI)"),
@@ -125,6 +125,9 @@ data class AiScriptRequest(
     val editInstruction: String = "",
     val targetShotIds: List<String> = emptyList(),
     val sceneQuotaKey: String? = null,
+    val voiceId: String? = null,
+    val voiceName: String? = null,
+    val voiceInstructions: String? = null,
 ) {
     val isSingleShotEdit: Boolean
         get() = action == AiScriptAction.REVISE_SCRIPT &&
@@ -160,6 +163,7 @@ Strict craft rules:
 - Keep sentences short and breathable (6–16 words). Use contractions naturally ("you'll", "don't", "it's").
 - Deliver real, concrete value specific to the topic — expand rough notes into sharp examples and clear takeaways instead of repeating generic filler.
 - Match camera framing, pacing, and transitions to emotional shifts in the script.
+- Write plain text inside tags and dialogue; do not HTML-escape &, < or >.
 - Always follow the requested output format exactly with zero markdown code fences and zero extra commentary."""
 
     private const val COMPACT_VPML_EXAMPLE = """---
@@ -227,6 +231,8 @@ camera: front
             shotCount = shotCount,
             tone = request.tone,
         )
+        val cloudVoiceLines = buildCloudVoiceLines(request)
+        val nanoVoiceLine = buildNanoVoiceLine(request)
 
         return when (request.action) {
             AiScriptAction.GENERATE_FROM_IDEA -> buildString {
@@ -235,11 +241,13 @@ camera: front
                     appendLine("Write a complete, ready-to-film VPML v1.1 multi-shot teleprompter script that feels genuinely written by a top educator/creator — specific, human, engaging, and effortless to speak aloud.")
                     appendLine("## Pacing & Structure")
                     appendLine("- Output ONLY raw VPML (no markdown code fences, no intro or outro commentary).")
-                    appendLine("- Start with YAML frontmatter containing a sharp, natural `title:` and `camera: front`.")
+                    val voiceFmHint = request.voiceId?.takeIf { it.isNotBlank() }?.let { ", `voice: $it`" }.orEmpty()
+                    appendLine("- Start with YAML frontmatter containing a sharp, natural `title:`$voiceFmHint, and `camera: front`.")
                     appendLine("- Write $shotCount sequential `<shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\">` blocks.")
                     appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, fitting ${safeDuration}s at $safeWpm WPM).")
                     appendLine("- Story arc: Shot 1 = compelling specific hook; middle shots = crisp, concrete points with real examples/insights; final shot = memorable takeaway or natural CTA.")
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
+                    cloudVoiceLines.forEach { appendLine(it) }
                     appendLine("## VPML Directing Rules")
                     appendLine("- Vary `zoom` across consecutive shots (1.0x, 1.3x, 1.5x) so every cut feels intentional.")
                     appendLine("- Use short, practical `<dir when=\"start\" tone=\"${request.tone.directionTone}\">...</dir>` performance cues on key emotional shifts (not identical on every shot).")
@@ -264,6 +272,7 @@ camera: front
                     appendLine("- Write $shotCount sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks.")
                     appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, ${safeDuration}s at $safeWpm WPM).")
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
+                    nanoVoiceLine?.let { appendLine(it) }
                     appendLine("- ${varietyBudget.toNanoCompactPromptBlock()}")
                     appendLine("- Include <dir when=\"start\" tone=\"${request.tone.directionTone}\"> on shot 1 and <hold sec=\"0.5\" end=\"true\" /> on the final shot.")
                     appendLine("## Format Example")
@@ -286,9 +295,11 @@ camera: front
                 appendLine("- Split into sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks of ~${wordsPerShot} words each, breaking at natural thought boundaries.")
                 appendLine("- Add concise <dir when=\"start\" tone=\"${request.tone.directionTone}\"> cues and <hold sec=\"0.6\" end=\"true\" /> on the last shot.")
                 if (forCloud) {
+                    cloudVoiceLines.forEach { appendLine(it) }
                     appendLine("## Transition Variety")
                     appendLine(varietyBudget.toCloudPromptBlock())
                 } else {
+                    nanoVoiceLine?.let { appendLine(it) }
                     appendLine("- ${varietyBudget.toNanoCompactPromptBlock()}")
                 }
                 appendLine("## Format Example")
@@ -306,6 +317,11 @@ camera: front
                 appendLine("- Output EXACTLY 3 lines, one per hook, in the format: Style | Hook text")
                 appendLine("- Use these 3 styles: Curiosity, Common Mistake, Direct Promise.")
                 appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
+                if (forCloud) {
+                    cloudVoiceLines.forEach { appendLine(it) }
+                } else {
+                    nanoVoiceLine?.let { appendLine(it) }
+                }
                 appendLine("- Be specific to the topic — NO generic clichés ('Stop scrolling', 'Want to make X feel effortless', 'In today's video', 'Let's dive in').")
                 appendLine("- Natural spoken language only; no hashtags, emojis, or surrounding quotes.")
                 appendLine("## Topic")
@@ -323,6 +339,11 @@ camera: front
                 appendLine("- Preserve all existing VPML tags (<shot>, <dir>, <hold>, <look-off>, <angle-30>, <punch-in>, <pull-back>, <nod-cut>, YAML frontmatter) if present.")
                 appendLine("- Cut filler words, weak openings, and repetition while making the core points sharper and punchier.")
                 appendLine("- Output ONLY the revised script (no markdown fences or commentary).")
+                if (forCloud) {
+                    cloudVoiceLines.forEach { appendLine(it) }
+                } else {
+                    nanoVoiceLine?.let { appendLine(it) }
+                }
                 appendLine("## Script")
                 appendLine(request.notesOrScript.trim())
             }
@@ -336,6 +357,11 @@ camera: front
                 appendLine("- Break up tongue-twisters and long clauses while keeping every key fact intact.")
                 appendLine("- Preserve all existing VPML tags (<shot>, <dir>, <hold>, <look-off>, <angle-30>, <punch-in>, <pull-back>, <nod-cut>, YAML frontmatter) if present.")
                 appendLine("- Output ONLY the polished script (no markdown fences or commentary).")
+                if (forCloud) {
+                    cloudVoiceLines.forEach { appendLine(it) }
+                } else {
+                    nanoVoiceLine?.let { appendLine(it) }
+                }
                 appendLine("## Script")
                 appendLine(request.notesOrScript.trim())
             }
@@ -354,6 +380,11 @@ camera: front
                     appendLine("- Keep id=\"$targetId\" and valid VPML v1.1 tags (<dir>, zoom, transitions, holds).")
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
                     appendLine("- Keep transitions compatible with neighboring shots (no back-to-back identical non-plain transitions; keep opposite exit/entry directions on <exit-enter />).")
+                    if (forCloud) {
+                        cloudVoiceLines.forEach { appendLine(it) }
+                    } else {
+                        nanoVoiceLine?.let { appendLine(it) }
+                    }
                     appendLine("## Creator's Edit Request")
                     appendLine(instruction)
                     appendLine("## Full Script (context — edit ONLY shot $targetId)")
@@ -370,9 +401,11 @@ camera: front
                     }
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
                     if (forCloud) {
+                        cloudVoiceLines.forEach { appendLine(it) }
                         appendLine("## Transition Variety")
                         appendLine(varietyBudget.toCloudPromptBlock())
                     } else {
+                        nanoVoiceLine?.let { appendLine(it) }
                         appendLine("- ${varietyBudget.toNanoCompactPromptBlock()}")
                     }
                     appendLine("## Creator's Edit Request")
@@ -381,6 +414,29 @@ camera: front
                     appendLine(request.notesOrScript.trim())
                 }
             }
+        }
+    }
+
+    private fun buildCloudVoiceLines(request: AiScriptRequest): List<String> {
+        val name = request.voiceName?.trim().orEmpty()
+        val instructions = request.voiceInstructions?.trim().orEmpty()
+        if (name.isBlank() && instructions.isBlank()) return emptyList()
+        return buildList {
+            add("## Script Voice (keep consistent across every shot in this scene)")
+            if (name.isNotBlank()) add("- Voice: $name")
+            if (instructions.isNotBlank()) add("- Guidance: $instructions")
+        }
+    }
+
+    private fun buildNanoVoiceLine(request: AiScriptRequest): String? {
+        val name = request.voiceName?.trim().orEmpty()
+        val instructions = request.voiceInstructions?.trim().orEmpty()
+        if (name.isBlank() && instructions.isBlank()) return null
+        val compact = instructions.take(180)
+        return when {
+            name.isNotBlank() && compact.isNotBlank() -> "- Script Voice ($name): $compact"
+            name.isNotBlank() -> "- Script Voice: $name"
+            else -> "- Script Voice: $compact"
         }
     }
 }
@@ -413,16 +469,20 @@ object VpmlShotEditor {
     fun reconstructMultiShotVpml(
         sceneTitle: String,
         shots: List<Scene>,
+        voiceId: String? = null,
     ): String {
         if (shots.isEmpty()) return ""
         val cleanTitle = sceneTitle.trim().ifBlank { "Untitled Scene" }
         val firstShot = shots.first()
         val defaultCamera = if (firstShot.initialCameraFront == false) "back" else "front"
+        val resolvedVoiceId = voiceId?.takeIf { it.isNotBlank() }
+            ?: shots.firstNotNullOfOrNull { it.voiceId?.takeIf { id -> id.isNotBlank() } }
 
         return buildString {
             appendLine("---")
             appendLine("title: $cleanTitle")
             firstShot.topic?.takeIf { it.isNotBlank() }?.let { appendLine("topic: $it") }
+            resolvedVoiceId?.let { appendLine("voice: $it") }
             appendLine("camera: $defaultCamera")
             appendLine("---")
             shots.forEachIndexed { idx, shot ->
@@ -1569,7 +1629,7 @@ class AiScriptService(
                 if (!hasManagedBackend) {
                     Result.failure(
                         IllegalStateException(
-                            "VideoProdPro Managed Cloud AI endpoint is not configured yet. Deploy the Firebase proxy or add your own Gemini API key in Settings → Advanced.",
+                            "Prod Pro Managed Cloud AI endpoint is not configured yet. Deploy the Firebase proxy or add your own Gemini API key in Settings → Advanced.",
                         ),
                     )
                 } else {
@@ -1677,7 +1737,7 @@ class AiScriptService(
 
                 val offline = enforceTransitionVariety(OfflineVpmlDirector.run(request), request)
                 val note = when {
-                    fallbackReason != null -> "Cloud error ($fallbackReason); used Offline VPML Director"
+                    fallbackReason != null -> "Cloud error ($fallbackReason); used Offline Director"
                     else -> null
                 }
                 Result.success(offline.copy(note = note))

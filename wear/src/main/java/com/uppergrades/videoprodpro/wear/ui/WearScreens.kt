@@ -119,7 +119,7 @@ import com.uppergrades.videoprodpro.shared.DirectionCueKind
 import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
-import com.uppergrades.videoprodpro.wear.ui.theme.VideoProdProWearTheme
+import com.uppergrades.videoprodpro.wear.ui.theme.ProdProWearTheme
 import java.util.Locale
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -371,7 +371,7 @@ fun WatchScenesScreen(
                             )
                             Text(
                                 text = uiState.connectionWarning
-                                    ?: "Open VideoProdPro on your phone to sync scripts",
+                                    ?: "Open Prod Pro on your phone to sync scripts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1524,7 +1524,7 @@ private val PreviewSampleScenes = listOf(
 @WearPreviewDevices
 @Composable
 private fun WatchScenesScreenPreview() {
-    VideoProdProWearTheme {
+    ProdProWearTheme {
         AppScaffold {
             WatchScenesScreen(
                 uiState = WearUiState(
@@ -1542,7 +1542,7 @@ private fun WatchScenesScreenPreview() {
 @WearPreviewDevices
 @Composable
 private fun WatchPromptScreenPreview() {
-    VideoProdProWearTheme {
+    ProdProWearTheme {
         AppScaffold {
             WatchPromptScreen(
                 scene = PreviewSampleScenes.first(),
@@ -1564,7 +1564,7 @@ private fun WatchPromptScreenPreview() {
 @Composable
 private fun WatchPreviewScreenPreview() {
     val sampleBitmap = remember { createPreviewSampleBitmap() }
-    VideoProdProWearTheme {
+    ProdProWearTheme {
         AppScaffold {
             WatchPreviewScreen(
                 scene = PreviewSampleScenes.first(),
@@ -1594,7 +1594,7 @@ private fun WatchPreviewScreenPreview() {
 @Composable
 private fun WatchPreviewCountdownPreview() {
     val sampleBitmap = remember { createPreviewSampleBitmap() }
-    VideoProdProWearTheme {
+    ProdProWearTheme {
         AppScaffold {
             WatchPreviewScreen(
                 scene = PreviewSampleScenes.first(),
@@ -1641,7 +1641,7 @@ private fun createPreviewSampleBitmap(): ImageBitmap {
 @WearPreviewDevices
 @Composable
 private fun WatchTakeCompleteScreenPreview() {
-    VideoProdProWearTheme {
+    ProdProWearTheme {
         AppScaffold {
             WatchTakeCompleteScreen(
                 scene = PreviewSampleScenes.first(),

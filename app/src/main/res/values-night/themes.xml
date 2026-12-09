@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Prod Pro XML window theme (dark by default). -->
 <resources>
-    <style name="Theme.VideoProdPro" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
+    <style name="Theme.ProdPro" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">@color/prodpro_sky</item>
+        <item name="android:colorAccent">@color/prodpro_sky</item>
+        <item name="android:colorBackground">@color/prodpro_bg</item>
+        <item name="android:windowBackground">@color/prodpro_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowSplashScreenBackground">@color/prodpro_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground</item>
     </style>
 </resources>

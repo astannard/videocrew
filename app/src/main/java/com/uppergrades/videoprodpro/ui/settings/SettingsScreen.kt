@@ -23,12 +23,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speed
@@ -36,6 +42,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,14 +81,18 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.uppergrades.videoprodpro.BuildConfig
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
 import com.uppergrades.videoprodpro.billing.SubscriptionTier
+import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
+import com.uppergrades.videoprodpro.data.ScriptVoice
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.data.VoicePacing
 import com.uppergrades.videoprodpro.domain.NanoDownloadState
 import com.uppergrades.videoprodpro.domain.NanoModelAvailability
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
-import com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme
+import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -93,12 +104,14 @@ fun SettingsScreen(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
+    val scriptVoices by viewModel.scriptVoices.collectAsStateWithLifecycle()
     val nanoAvailability by viewModel.nanoAvailability.collectAsStateWithLifecycle()
     val nanoDownloadState by viewModel.nanoDownloadState.collectAsStateWithLifecycle()
 
     SettingsScreenContent(
         settings = settings,
         billingState = billingState,
+        scriptVoices = scriptVoices,
         nanoAvailability = nanoAvailability,
         nanoDownloadState = nanoDownloadState,
         onBack = onBack,
@@ -116,6 +129,10 @@ fun SettingsScreen(
         onGeminiApiKeyChange = viewModel::updateGeminiApiKey,
         onGeminiModelNameChange = viewModel::updateGeminiModelName,
         onManagedAiEndpointUrlChange = viewModel::updateManagedAiEndpointUrl,
+        onDefaultScriptVoiceChange = viewModel::updateDefaultScriptVoiceId,
+        onSaveScriptVoice = viewModel::saveScriptVoice,
+        onResetBuiltInVoice = viewModel::resetBuiltInScriptVoice,
+        onDeleteCustomVoice = viewModel::deleteCustomScriptVoice,
         onPurchaseOffer = viewModel::launchPurchase,
         onRestorePurchases = viewModel::restorePurchases,
         onClearBillingMessages = viewModel::clearBillingMessages,
@@ -130,6 +147,7 @@ fun SettingsScreen(
 fun SettingsScreenContent(
     settings: TeleprompterSettings,
     billingState: BillingUiState = BillingUiState(),
+    scriptVoices: List<ScriptVoice> = BuiltInScriptVoices.all,
     nanoAvailability: NanoModelAvailability = NanoModelAvailability.UNKNOWN,
     nanoDownloadState: NanoDownloadState = NanoDownloadState.Idle,
     onBack: () -> Unit,
@@ -147,6 +165,10 @@ fun SettingsScreenContent(
     onGeminiApiKeyChange: (String) -> Unit = {},
     onGeminiModelNameChange: (String) -> Unit = {},
     onManagedAiEndpointUrlChange: (String) -> Unit = {},
+    onDefaultScriptVoiceChange: (String) -> Unit = {},
+    onSaveScriptVoice: (ScriptVoice, Boolean) -> Unit = { _, _ -> },
+    onResetBuiltInVoice: (String) -> Unit = {},
+    onDeleteCustomVoice: (String) -> Unit = {},
     onPurchaseOffer: (Activity, PlanOffer) -> Unit = { _, _ -> },
     onRestorePurchases: () -> Unit = {},
     onClearBillingMessages: () -> Unit = {},
@@ -156,6 +178,9 @@ fun SettingsScreenContent(
 ) {
     val context = LocalContext.current
     var showPaywallSheet by remember { mutableStateOf(false) }
+    var editingVoice by remember { mutableStateOf<ScriptVoice?>(null) }
+    var creatingNewVoice by remember { mutableStateOf(false) }
+    val hasProAccess = billingState.entitlement.hasProFeatures
     var wpmText by remember { mutableStateOf(settings.targetWordsPerMinute.toString()) }
     var cutSecText by remember {
         mutableStateOf(String.format(Locale.US, "%.1f", settings.targetSecondsPerCut))
@@ -257,7 +282,7 @@ fun SettingsScreenContent(
                             )
                             Column {
                                 Text(
-                                    text = "VideoProdPro Studio",
+                                    text = "Prod Pro Studio",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -294,7 +319,7 @@ fun SettingsScreenContent(
                         text = if (billingState.entitlement.hasStudioSubscription) {
                             "Managed Cloud AI scripting (200 scripts/month) and all Pro studio tools are active — no API key needed."
                         } else {
-                            "Get 200 managed Cloud AI VPML scripts/month with zero API key setup, plus Assembly Studio, Audio Polish, Captions, and Wear OS remote."
+                            "Get 200 managed Cloud AI scripts/month with zero API key setup, plus Assembly Studio, Audio Polish, Captions, and Wear OS remote."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -808,6 +833,212 @@ fun SettingsScreenContent(
                 }
             }
 
+            // Section 2.5: Script Voices
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column {
+                                Text(
+                                    text = "Script Voices",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "One consistent voice per scene — adapt presets or add your own",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (!hasProAccess) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    Text(
+                                        text = "Pro",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        scriptVoices.forEach { voice ->
+                            val isDefault = settings.defaultScriptVoiceId == voice.id
+                            Surface(
+                                color = if (isDefault) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isDefault) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                    },
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (hasProAccess) {
+                                            editingVoice = voice
+                                        } else {
+                                            onClearBillingMessages()
+                                            showPaywallSheet = true
+                                        }
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = voice.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            if (isDefault) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                                    shape = RoundedCornerShape(999.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "Default",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (!voice.isBuiltIn || voice.isCustomized) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (!voice.isBuiltIn) "Custom" else "Edited",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "${voice.pacing.displayName} · ${voice.shortSummary}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    if (!isDefault) {
+                                        TextButton(
+                                            onClick = {
+                                                if (hasProAccess) {
+                                                    onDefaultScriptVoiceChange(voice.id)
+                                                } else {
+                                                    onClearBillingMessages()
+                                                    showPaywallSheet = true
+                                                }
+                                            },
+                                        ) {
+                                            Text("Use", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Default voice",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (hasProAccess) Icons.Default.Edit else Icons.Default.Lock,
+                                        contentDescription = if (hasProAccess) "Edit voice" else "Pro feature",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (hasProAccess) {
+                                creatingNewVoice = true
+                            } else {
+                                onClearBillingMessages()
+                                showPaywallSheet = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(
+                            imageVector = if (hasProAccess) Icons.Default.Add else Icons.Default.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (hasProAccess) "New Custom Voice" else "Unlock Script Voices with Studio")
+                    }
+                }
+            }
+
             // Section 3: AI Scripting Engine (Hybrid: Managed Cloud AI + On-Device Nano + Optional BYOK)
             var apiKeyDraft by remember { mutableStateOf(settings.geminiApiKey) }
             var endpointDraft by remember { mutableStateOf(settings.managedAiEndpointUrl) }
@@ -1065,7 +1296,7 @@ fun SettingsScreenContent(
 
                         if (showAdvancedByok) {
                             Text(
-                                text = "Most creators use VideoProdPro Studio with zero setup. Power users can optionally supply their own Google AI Studio Gemini key below.",
+                                text = "Most creators use Prod Pro Studio with zero setup. Power users can optionally supply their own Google AI Studio Gemini key below.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1131,13 +1362,111 @@ fun SettingsScreenContent(
                 }
             }
 
+            // Section 4: About & Legal
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "About & Legal",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Prod Pro v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, BuildConfig.PRIVACY_POLICY_URL.toUri()),
+                                    )
+                                }
+                            },
+                        ) {
+                            Text("Privacy Policy")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, BuildConfig.TERMS_OF_SERVICE_URL.toUri()),
+                                    )
+                                }
+                            },
+                        ) {
+                            Text("Terms of Service")
+                        }
+                        TextButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Intent.ACTION_VIEW,
+                                            "https://play.google.com/store/account/subscriptions?package=${BuildConfig.APPLICATION_ID}".toUri(),
+                                        ),
+                                    )
+                                }
+                            },
+                        ) {
+                            Text("Manage Subscriptions")
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (editingVoice != null || creatingNewVoice) {
+        val targetVoice = editingVoice
+        ScriptVoiceEditorDialog(
+            initialVoice = targetVoice,
+            isDefault = targetVoice?.id == settings.defaultScriptVoiceId,
+            onSave = { updated, setAsDefault ->
+                onSaveScriptVoice(updated, setAsDefault)
+                editingVoice = null
+                creatingNewVoice = false
+            },
+            onResetBuiltIn = targetVoice?.takeIf { it.isBuiltIn && it.isCustomized }?.let { v ->
+                {
+                    onResetBuiltInVoice(v.id)
+                    editingVoice = null
+                }
+            },
+            onDeleteCustom = targetVoice?.takeIf { !it.isBuiltIn }?.let { v ->
+                {
+                    onDeleteCustomVoice(v.id)
+                    editingVoice = null
+                }
+            },
+            onDismiss = {
+                editingVoice = null
+                creatingNewVoice = false
+            },
+        )
     }
 
     if (showPaywallSheet) {
         StudioPaywallSheet(
             billingState = billingState,
+            headline = "Unlock AI Scripting & Voices",
+            subtitle = "Create multi-shot scripts, edit scenes, and customize Script Voices with Prod Pro Studio.",
             onPurchaseOffer = onPurchaseOffer,
             onRestorePurchases = onRestorePurchases,
             onUseOwnApiKey = { showPaywallSheet = false },
@@ -1146,10 +1475,183 @@ fun SettingsScreenContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ScriptVoiceEditorDialog(
+    initialVoice: ScriptVoice?,
+    isDefault: Boolean,
+    onSave: (voice: ScriptVoice, setAsDefault: Boolean) -> Unit,
+    onResetBuiltIn: (() -> Unit)? = null,
+    onDeleteCustom: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    var name by remember(initialVoice) { mutableStateOf(initialVoice?.name.orEmpty()) }
+    var shortSummary by remember(initialVoice) { mutableStateOf(initialVoice?.shortSummary.orEmpty()) }
+    var stylePrompt by remember(initialVoice) { mutableStateOf(initialVoice?.stylePrompt.orEmpty()) }
+    var wordsToAvoid by remember(initialVoice) { mutableStateOf(initialVoice?.wordsToAvoid.orEmpty()) }
+    var samplePhrase by remember(initialVoice) { mutableStateOf(initialVoice?.samplePhrase.orEmpty()) }
+    var pacing by remember(initialVoice) {
+        mutableStateOf(initialVoice?.pacing ?: VoicePacing.CONVERSATIONAL)
+    }
+    var setAsDefault by remember(initialVoice, isDefault) { mutableStateOf(isDefault) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (initialVoice == null) "New Script Voice" else "Edit Script Voice",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(40) },
+                    label = { Text("Voice Name") },
+                    placeholder = { Text("e.g. Executive Briefing") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Pacing",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VoicePacing.entries.forEach { option ->
+                            FilterChip(
+                                selected = pacing == option,
+                                onClick = { pacing = option },
+                                label = { Text(option.displayName) },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = stylePrompt,
+                    onValueChange = { stylePrompt = it.take(400) },
+                    label = { Text("How this voice sounds") },
+                    placeholder = {
+                        Text("Describe tone, sentence length, attitude, and audience")
+                    },
+                    minLines = 3,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = wordsToAvoid,
+                    onValueChange = { wordsToAvoid = it.take(160) },
+                    label = { Text("Words or habits to avoid (optional)") },
+                    placeholder = { Text("e.g. slang, clickbait, corporate buzzwords") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = samplePhrase,
+                    onValueChange = { samplePhrase = it.take(140) },
+                    label = { Text("Sample opening line (optional)") },
+                    placeholder = { Text("One line that captures your natural cadence") },
+                    minLines = 2,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = shortSummary,
+                    onValueChange = { shortSummary = it.take(90) },
+                    label = { Text("Short label (optional)") },
+                    placeholder = { Text("One-line summary shown in the voice list") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Use as default voice for new scripts",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(
+                        checked = setAsDefault,
+                        onCheckedChange = { setAsDefault = it },
+                    )
+                }
+                if (onResetBuiltIn != null || onDeleteCustom != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Start,
+                    ) {
+                        onResetBuiltIn?.let { reset ->
+                            TextButton(onClick = reset) {
+                                Icon(
+                                    imageVector = Icons.Default.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reset to default")
+                            }
+                        }
+                        onDeleteCustom?.let { delete ->
+                            TextButton(onClick = delete) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delete voice", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val draft = ScriptVoice(
+                        id = initialVoice?.id.orEmpty(),
+                        name = name,
+                        shortSummary = shortSummary,
+                        stylePrompt = stylePrompt,
+                        wordsToAvoid = wordsToAvoid,
+                        samplePhrase = samplePhrase,
+                        pacing = pacing,
+                        mappedToneName = initialVoice?.mappedToneName,
+                        isBuiltIn = initialVoice?.isBuiltIn == true,
+                        isCustomized = initialVoice?.isCustomized == true,
+                    )
+                    onSave(draft, setAsDefault)
+                },
+                enabled = name.trim().isNotBlank() && stylePrompt.trim().isNotBlank(),
+            ) {
+                Text("Save Voice")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
 @Preview(showBackground = true, widthDp = 412, heightDp = 915)
 @Composable
 private fun SettingsScreenPreview() {
-    VideoProdProTheme {
+    ProdProTheme {
         SettingsScreenContent(
             settings = TeleprompterSettings(
                 targetWordsPerMinute = 150,

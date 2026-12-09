@@ -27,7 +27,7 @@ import com.uppergrades.videoprodpro.ui.script.SceneScriptScreen
 import com.uppergrades.videoprodpro.ui.settings.SettingsScreen
 import com.uppergrades.videoprodpro.ui.takes.SceneTakesScreen
 import com.uppergrades.videoprodpro.ui.teleprompter.TeleprompterScreen
-import com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme
+import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
-            VideoProdProTheme {
+            ProdProTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     VideoProdProNavHost()
                 }
@@ -208,6 +208,11 @@ private fun VideoProdProNavHost() {
                         launchSingleTop = true
                     }
                 },
+                onOpenSettings = {
+                    navController.navigate(Routes.SETTINGS) {
+                        launchSingleTop = true
+                    }
+                },
             )
         }
 
@@ -224,6 +229,11 @@ private fun VideoProdProNavHost() {
                 onBack = { navController.popBackStack() },
                 onFilmScene = ::navigateToTeleprompter,
                 onOpenSceneTakes = ::navigateToTakes,
+                onOpenSettings = {
+                    navController.navigate(Routes.SETTINGS) {
+                        launchSingleTop = true
+                    }
+                },
             )
         }
 
@@ -238,6 +248,11 @@ private fun VideoProdProNavHost() {
                 onBack = { navController.popBackStack() },
                 onFilmScene = ::navigateToTeleprompter,
                 onOpenSceneTakes = ::navigateToTakes,
+                onOpenSettings = {
+                    navController.navigate(Routes.SETTINGS) {
+                        launchSingleTop = true
+                    }
+                },
             )
         }
 

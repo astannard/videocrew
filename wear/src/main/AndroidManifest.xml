@@ -7,10 +7,11 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/ic_watch_launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.VideoProdPro.Wear">
+        android:theme="@style/Theme.ProdPro.Wear">
 
         <meta-data
             android:name="com.google.android.wearable.standalone"

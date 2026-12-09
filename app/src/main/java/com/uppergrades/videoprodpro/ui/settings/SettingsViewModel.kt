@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.VideoProdProApp
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
+import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
+import com.uppergrades.videoprodpro.data.ScriptVoice
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.AiScriptService
 import com.uppergrades.videoprodpro.domain.NanoDownloadState
@@ -23,10 +25,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val container = (application as VideoProdProApp).container
     private val preferencesRepository = container.preferencesRepository
+    private val voiceRepository = container.voiceRepository
     private val playBillingManager = container.playBillingManager
     private val aiScriptService = AiScriptService(container.managedAiTransport)
 
     val billingState: StateFlow<BillingUiState> = playBillingManager.uiState
+    val scriptVoices: StateFlow<List<ScriptVoice>> = voiceRepository.voices
 
     val settings: StateFlow<TeleprompterSettings> = preferencesRepository.settings.stateIn(
         scope = viewModelScope,
@@ -111,6 +115,42 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun updateManagedAiEndpointUrl(url: String) {
         viewModelScope.launch {
             preferencesRepository.updateManagedAiEndpointUrl(url)
+        }
+    }
+
+    fun updateDefaultScriptVoiceId(voiceId: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateDefaultScriptVoiceId(voiceId)
+        }
+    }
+
+    fun saveScriptVoice(voice: ScriptVoice, setAsDefault: Boolean = false) {
+        viewModelScope.launch {
+            val saved = voiceRepository.saveVoice(voice)
+            if (setAsDefault) {
+                preferencesRepository.updateDefaultScriptVoiceId(saved.id)
+            }
+        }
+    }
+
+    fun resetBuiltInScriptVoice(voiceId: String) {
+        viewModelScope.launch {
+            voiceRepository.resetBuiltInVoice(voiceId)
+        }
+    }
+
+    fun deleteCustomScriptVoice(voiceId: String) {
+        viewModelScope.launch {
+            voiceRepository.deleteCustomVoice(voiceId)
+            if (settings.value.defaultScriptVoiceId == voiceId) {
+                preferencesRepository.updateDefaultScriptVoiceId(BuiltInScriptVoices.DEFAULT_ID)
+            }
+        }
+    }
+
+    fun duplicateScriptVoice(voiceId: String) {
+        viewModelScope.launch {
+            voiceRepository.duplicateVoice(voiceId)
         }
     }
 

@@ -3,6 +3,8 @@ package com.uppergrades.videoprodpro.ui.billing
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.uppergrades.videoprodpro.BuildConfig
 import com.uppergrades.videoprodpro.billing.BillingCatalog
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
@@ -53,7 +56,7 @@ import com.uppergrades.videoprodpro.billing.PlanOffer
 @Composable
 fun StudioPaywallSheet(
     billingState: BillingUiState,
-    headline: String = "Unlock VideoProdPro Studio",
+    headline: String = "Get Prod Pro Studio",
     subtitle: String = "Managed Cloud AI scripts with zero API key setup — plus full studio assembly.",
     onPurchaseOffer: (Activity, PlanOffer) -> Unit,
     onRestorePurchases: () -> Unit,
@@ -99,7 +102,7 @@ fun StudioPaywallSheet(
 @Composable
 internal fun StudioPaywallContent(
     billingState: BillingUiState,
-    headline: String = "Unlock VideoProdPro Studio",
+    headline: String = "Get Prod Pro Studio",
     subtitle: String = "Managed Cloud AI scripts with zero API key setup — plus full studio assembly.",
     subscriptionOffers: List<PlanOffer> = BillingCatalog.previewOffers(),
     selectedOffer: PlanOffer = subscriptionOffers.first(),
@@ -182,10 +185,11 @@ internal fun StudioPaywallContent(
         // Key Studio benefits
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
-                "200 managed Cloud AI VPML scripts & hook packs every month",
+                "200 managed Cloud AI scripts, edits and hook packs every month",
+                "6 customizable Script Voices plus unlimited custom voices",
                 "Zero setup — no Google Cloud or API keys required",
-                "Full multi-shot Assembly Studio, color match & audio polish",
-                "Burned-in captions, SRT export & Wear OS watch remote",
+                "Full multi-shot Assembly Studio, colour match and audio polish",
+                "Burned-in captions, SRT export and Wear OS watch remote",
             ).forEach { benefit ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -332,12 +336,23 @@ internal fun StudioPaywallContent(
             }
         }
 
+        val renewalDisclosure = if (selectedOffer.trialDescription != null) {
+            "After your ${selectedOffer.trialDescription.lowercase()}, your subscription renews automatically at " +
+                "${selectedOffer.formattedPrice} (${selectedOffer.billingPeriodLabel}) unless canceled at least 24 hours " +
+                "before the end of the current period. Manage or cancel anytime in Google Play Subscriptions. " +
+                "All video and audio processing stays private on your phone."
+        } else {
+            "Subscription renews automatically at ${selectedOffer.formattedPrice} (${selectedOffer.billingPeriodLabel}) " +
+                "unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime " +
+                "in Google Play Subscriptions. All video and audio processing stays private on your phone."
+        }
         Text(
-            text = "Cancel anytime in Google Play Subscriptions. All video & audio processing stays 100% private on your phone.",
+            text = renewalDisclosure,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        val linkContext = LocalContext.current
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -350,6 +365,40 @@ internal fun StudioPaywallContent(
                 TextButton(onClick = onUseOwnApiKey) {
                     Text("Use Own API Key")
                 }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = {
+                    runCatching {
+                        linkContext.startActivity(
+                            Intent(Intent.ACTION_VIEW, BuildConfig.PRIVACY_POLICY_URL.toUri()),
+                        )
+                    }
+                },
+            ) {
+                Text("Privacy Policy", style = MaterialTheme.typography.labelSmall)
+            }
+            Text(
+                text = "·",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(
+                onClick = {
+                    runCatching {
+                        linkContext.startActivity(
+                            Intent(Intent.ACTION_VIEW, BuildConfig.TERMS_OF_SERVICE_URL.toUri()),
+                        )
+                    }
+                },
+            ) {
+                Text("Terms of Service", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -368,7 +417,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 )
 @Composable
 private fun StudioPaywallPreview() {
-    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+    com.uppergrades.videoprodpro.ui.theme.ProdProTheme {
         Surface(color = MaterialTheme.colorScheme.surface) {
             StudioPaywallContent(
                 billingState = BillingUiState(),

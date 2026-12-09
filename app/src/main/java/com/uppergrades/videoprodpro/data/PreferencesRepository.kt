@@ -43,6 +43,7 @@ class PreferencesRepository(private val context: Context) {
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL_NAME = stringPreferencesKey("gemini_model_name")
         val MANAGED_AI_ENDPOINT_URL = stringPreferencesKey("managed_ai_endpoint_url")
+        val DEFAULT_SCRIPT_VOICE_ID = stringPreferencesKey("default_script_voice_id")
     }
 
     val settings: Flow<TeleprompterSettings> = context.teleprompterDataStore.data.map { prefs ->
@@ -85,6 +86,9 @@ class PreferencesRepository(private val context: Context) {
             geminiApiKey = prefs[Keys.GEMINI_API_KEY] ?: "",
             geminiModelName = TeleprompterSettings.normalizeGeminiModelName(prefs[Keys.GEMINI_MODEL_NAME]),
             managedAiEndpointUrl = prefs[Keys.MANAGED_AI_ENDPOINT_URL] ?: "",
+            defaultScriptVoiceId = prefs[Keys.DEFAULT_SCRIPT_VOICE_ID]
+                ?.takeIf { it.isNotBlank() }
+                ?: BuiltInScriptVoices.DEFAULT_ID,
         )
     }
 
@@ -185,6 +189,11 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun updateManagedAiEndpointUrl(url: String) {
         context.teleprompterDataStore.edit { it[Keys.MANAGED_AI_ENDPOINT_URL] = url.trim() }
+    }
+
+    suspend fun updateDefaultScriptVoiceId(voiceId: String) {
+        val cleaned = voiceId.trim().ifBlank { BuiltInScriptVoices.DEFAULT_ID }
+        context.teleprompterDataStore.edit { it[Keys.DEFAULT_SCRIPT_VOICE_ID] = cleaned }
     }
 
     suspend fun resetToDefaults() {

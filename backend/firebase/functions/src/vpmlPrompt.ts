@@ -30,6 +30,8 @@ export interface ScriptGenerationRequest {
   editInstruction?: string;
   targetShotIds?: string[];
   sceneQuotaKey?: string;
+  voiceName?: string;
+  voiceInstructions?: string;
 }
 
 export interface GeminiUsageMetadata {
@@ -73,6 +75,7 @@ Strict craft rules:
 - Keep sentences short and breathable (6–16 words). Use contractions naturally ("you'll", "don't", "it's").
 - Deliver real, concrete value specific to the topic — expand rough notes into sharp examples and clear takeaways instead of repeating generic filler.
 - Match camera framing, pacing, and transitions to emotional shifts in the script.
+- Write plain text inside tags and dialogue; do not HTML-escape &, < or >.
 - Always follow the requested output format exactly with zero markdown code fences and zero extra commentary.`;
 
 const CLOUD_VPML_EXAMPLE = `---
@@ -121,6 +124,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
   const topic = req.topicOrTitle.trim() || "Creator Video";
   const notes = req.notesOrScript.trim();
   const varietyBudget = computeTransitionBudget(safeDuration, shotCount, req.tone);
+  const voiceLines = formatVoicePromptLines(req);
 
   switch (req.action) {
     case "GENERATE_FROM_IDEA":
@@ -134,6 +138,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         `- Target ~${targetWords} total spoken words (~${wordsPerShot} words per shot, fitting ${safeDuration}s at ${safeWpm} WPM).`,
         "- Story arc: Shot 1 = compelling specific hook; middle shots = crisp, concrete points with real examples/insights; final shot = memorable takeaway or natural CTA.",
         `- Tone: ${tone.displayName} (${tone.styleHint}).`,
+        ...voiceLines,
         "## VPML Directing Rules",
         "- Alternate `zoom` across consecutive shots (1.0x, 1.3x, 1.5x) so every cut feels intentional.",
         `- Use short, practical <dir when="start" tone="${tone.directionTone}">...</dir> performance cues on key emotional shifts.`,
@@ -159,6 +164,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         "- Start with YAML frontmatter (title, camera: front).",
         `- Split into ~${shotCount} sequential <shot id="N" title="..." zoom="1.0x|1.3x|1.5x"> blocks alternating zoom on cuts.`,
         `- Add concise <dir when="start" tone="${tone.directionTone}"> cues, mostly plain cuts with varied framing/gesture transitions (<punch-in />, <angle-30 />, <look-off />, <nod-cut />), and <hold sec="0.6" end="true" /> on the final shot.`,
+        ...voiceLines,
         "## Transition Variety",
         formatCloudVarietyPromptBlock(varietyBudget),
         "## Title",
@@ -177,6 +183,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         "- Line 2 style: Common Mistake",
         "- Line 3 style: Direct Promise",
         `- Tone: ${tone.displayName} (${tone.styleHint}).`,
+        ...voiceLines,
         "- Avoid generic clichés ('Stop scrolling', 'In today's video', 'Hey guys').",
         "## Topic",
         topic,
@@ -190,6 +197,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         "## Rules",
         "- Output ONLY the updated script (no markdown fences, no commentary).",
         "- Preserve existing YAML frontmatter and VPML <shot>/<dir>/transition tags if present.",
+        ...voiceLines,
         "## Original Script",
         notes,
       ].join("\n");
@@ -201,6 +209,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         "## Rules",
         "- Output ONLY the polished script (no markdown fences, no commentary).",
         "- Preserve existing YAML frontmatter and VPML <shot>/<dir>/transition tags if present.",
+        ...voiceLines,
         "## Original Script",
         notes,
       ].join("\n");
@@ -218,6 +227,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
           `- Keep the shot id="${targetId}" attribute and valid VPML v1.1 tags (<dir>, zoom, transitions, holds).`,
           `- Tone: ${tone.displayName} (${tone.styleHint}).`,
           "- Keep transitions compatible with the neighboring shots (avoid repeating adjacent non-plain transitions, preserve opposite exit/entry directions on <exit-enter />).",
+          ...voiceLines,
           "## Creator's Edit Request",
           instruction,
           "## Full Script (for surrounding context — edit ONLY shot " + targetId + ")",
@@ -232,6 +242,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
           "- Output ONLY the revised shot script (no markdown code fences, no commentary).",
           "- Preserve existing YAML frontmatter and VPML tags (<dir>, <hold>, transitions) unless the request asks to change them.",
           `- Tone: ${tone.displayName} (${tone.styleHint}).`,
+          ...voiceLines,
           "## Creator's Edit Request",
           instruction,
           "## Current Shot Script",
@@ -250,6 +261,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         "- Output ONLY the complete updated raw VPML script (no markdown code fences, no commentary).",
         targetNote,
         `- Tone: ${tone.displayName} (${tone.styleHint}).`,
+        ...voiceLines,
         "## Transition Variety",
         formatCloudVarietyPromptBlock(varietyBudget),
         "## Creator's Edit Request",
@@ -259,6 +271,16 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
       ].join("\n");
     }
   }
+}
+
+function formatVoicePromptLines(req: ScriptGenerationRequest): string[] {
+  const voiceName = (req.voiceName ?? "").trim();
+  const voiceInstructions = (req.voiceInstructions ?? "").trim();
+  if (!voiceName && !voiceInstructions) return [];
+  const lines = ["## Script Voice (keep consistent across every shot in this scene)"];
+  if (voiceName) lines.push(`- Voice: ${voiceName}`);
+  if (voiceInstructions) lines.push(`- Guidance: ${voiceInstructions}`);
+  return lines;
 }
 
 export async function callGeminiWithFallback(

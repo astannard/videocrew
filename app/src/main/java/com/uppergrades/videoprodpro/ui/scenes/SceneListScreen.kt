@@ -56,13 +56,16 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -120,9 +123,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -134,13 +139,18 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import com.uppergrades.videoprodpro.R
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
+import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
 import com.uppergrades.videoprodpro.data.IntroClip
 import com.uppergrades.videoprodpro.data.MusicTrack
 import com.uppergrades.videoprodpro.data.OutroClip
 import com.uppergrades.videoprodpro.data.Scene
+import com.uppergrades.videoprodpro.data.ScriptVoice
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.AiEngineUsed
 import com.uppergrades.videoprodpro.domain.AiScriptAction
@@ -150,6 +160,7 @@ import com.uppergrades.videoprodpro.domain.HookVariation
 import com.uppergrades.videoprodpro.domain.SceneListEntry
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
+import com.uppergrades.videoprodpro.domain.ShotSplitMergeHelper
 import com.uppergrades.videoprodpro.domain.SkinToneColorLut
 import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
@@ -179,16 +190,23 @@ fun SceneListScreen(
 ) {
     val scenes by viewModel.scenes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val scriptVoices by viewModel.scriptVoices.collectAsStateWithLifecycle()
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
+    val showScriptingPaywall by viewModel.showScriptingPaywall.collectAsStateWithLifecycle()
     val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
     val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
+    val hasProAccess = billingState.entitlement.hasProFeatures
     val topLevelEntries = remember(scenes) {
         ScriptReaderFormatter.buildTopLevelEntries(scenes)
     }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var editingScene by remember { mutableStateOf<Scene?>(null) }
+    var editingSceneId by remember { mutableStateOf<String?>(null) }
+    var editorStatusBanner by remember { mutableStateOf<String?>(null) }
+    val editingScene = remember(scenes, editingSceneId) {
+        editingSceneId?.let { id -> scenes.firstOrNull { it.id == id } }
+    }
     var showCreateSheet by remember { mutableStateOf(false) }
     var showCreateDialog by remember { mutableStateOf(false) }
     var showAiStudio by remember { mutableStateOf(false) }
@@ -225,22 +243,32 @@ fun SceneListScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = "VideoProdPro",
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.ic_prodpro_mark),
+                            contentDescription = "Prod Pro",
+                            modifier = Modifier.size(28.dp),
                         )
-                        Text(
-                            text = "${topLevelEntries.size} ${if (topLevelEntries.size == 1) "scene" else "scenes"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column {
+                            Text(
+                                text = "Prod Pro",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${topLevelEntries.size} ${if (topLevelEntries.size == 1) "scene" else "scenes"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -337,7 +365,7 @@ fun SceneListScreen(
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Markup Guide (VPML)") },
+                                text = { Text("Script Formatting Guide") },
                                 leadingIcon = {
                                     Icon(
                                         Icons.AutoMirrored.Filled.HelpOutline,
@@ -383,6 +411,7 @@ fun SceneListScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .padding(24.dp),
+                hasProAccess = hasProAccess,
                 onImportZip = {
                     zipPicker.launch(
                         arrayOf(
@@ -394,7 +423,14 @@ fun SceneListScreen(
                     )
                 },
                 onNewScene = { showCreateDialog = true },
-                onOpenAiStudio = { showAiStudio = true },
+                onOpenAiStudio = {
+                    if (hasProAccess) {
+                        viewModel.prepareNewAiStudioSession()
+                        showAiStudio = true
+                    } else {
+                        viewModel.openScriptingPaywall()
+                    }
+                },
                 onLoadSamples = { viewModel.loadSampleScenes() },
                 onShowGuide = { showMarkupHelp = true },
             )
@@ -436,7 +472,10 @@ fun SceneListScreen(
                                 onFilm = { onFilmScene(scene.id) },
                                 onOpenTakes = { onOpenSceneTakes(scene.id) },
                                 onReadScript = { onOpenSceneScript(scene.id) },
-                                onEdit = { editingScene = scene },
+                                onEdit = {
+                                    editorStatusBanner = null
+                                    editingSceneId = scene.id
+                                },
                                 onDelete = { scenePendingDelete = scene },
                                 onMoveUp = { viewModel.moveScene(scene.id, moveUp = true) },
                                 onMoveDown = { viewModel.moveScene(scene.id, moveUp = false) },
@@ -450,10 +489,16 @@ fun SceneListScreen(
 
     if (showCreateSheet) {
         CreateSceneBottomSheet(
+            hasProAccess = hasProAccess,
             onDismiss = { showCreateSheet = false },
             onCreateWithAi = {
                 showCreateSheet = false
-                showAiStudio = true
+                if (hasProAccess) {
+                    viewModel.prepareNewAiStudioSession()
+                    showAiStudio = true
+                } else {
+                    viewModel.openScriptingPaywall()
+                }
             },
             onWriteManually = {
                 showCreateSheet = false
@@ -480,17 +525,22 @@ fun SceneListScreen(
     }
 
     if (showCreateDialog) {
+        val defaultVoice = scriptVoices.firstOrNull { it.id == settings.defaultScriptVoiceId }
         SceneEditorDialog(
             initialTitle = "",
             initialScript = "",
             dialogTitle = "New Scene",
             isAiBusy = isEditorAiBusy,
             settings = settings,
+            hasProAccess = hasProAccess,
+            activeVoiceName = defaultVoice?.name,
+            onRequestProUpgrade = { viewModel.openScriptingPaywall() },
             onAiEnhance = { action, title, script, onScriptReady, onHooksReady ->
                 viewModel.enhanceEditorScript(
                     action = action,
                     title = title,
                     currentScript = script,
+                    voiceId = defaultVoice?.id,
                     onScriptReady = onScriptReady,
                     onHooksReady = onHooksReady,
                 )
@@ -500,7 +550,23 @@ fun SceneListScreen(
                     title = title,
                     currentScript = script,
                     instruction = instruction,
+                    voiceId = defaultVoice?.id,
                     onScriptReady = onScriptReady,
+                )
+            },
+            onSplitShot = { title, script, caretIndex ->
+                viewModel.splitShotAtCaret(
+                    sceneId = null,
+                    title = title,
+                    rawScript = script,
+                    caretIndex = caretIndex,
+                    voiceId = defaultVoice?.id,
+                    voiceName = defaultVoice?.name,
+                    onSplitComplete = { outcome ->
+                        showCreateDialog = false
+                        editorStatusBanner = "Split into Shot ${outcome.firstShot.shotNumber} & Shot ${outcome.secondShot.shotNumber} — editing Shot ${outcome.secondShot.shotNumber}"
+                        editingSceneId = outcome.secondShot.id
+                    },
                 )
             },
             onDismiss = { showCreateDialog = false },
@@ -512,17 +578,31 @@ fun SceneListScreen(
     }
 
     editingScene?.let { scene ->
+        val sceneVoiceLabel = scene.voiceName
+            ?: scene.voiceId?.let { id -> scriptVoices.firstOrNull { it.id == id }?.name }
+        val previousShot = remember(scenes, scene.id) {
+            ScriptReaderFormatter.previousShotInGroup(scenes, scene.id)
+        }
         SceneEditorDialog(
+            editorSessionKey = scene.id,
             initialTitle = scene.title,
             initialScript = scene.rawScript,
-            dialogTitle = "Edit Scene",
+            dialogTitle = scene.shotNumber?.let { "Edit Shot $it" } ?: "Edit Scene",
+            shotStatusBanner = editorStatusBanner,
             isAiBusy = isEditorAiBusy,
             settings = settings,
+            hasProAccess = hasProAccess,
+            activeVoiceName = sceneVoiceLabel,
+            canMergeWithPrevious = previousShot != null,
+            previousShotLabel = previousShot?.shotNumber?.let { "Shot $it" },
+            currentShotTakeCount = scene.takes.size,
+            onRequestProUpgrade = { viewModel.openScriptingPaywall() },
             onAiEnhance = { action, title, script, onScriptReady, onHooksReady ->
                 viewModel.enhanceEditorScript(
                     action = action,
                     title = title,
                     currentScript = script,
+                    voiceId = scene.voiceId,
                     onScriptReady = onScriptReady,
                     onHooksReady = onHooksReady,
                 )
@@ -533,13 +613,48 @@ fun SceneListScreen(
                     currentScript = script,
                     instruction = instruction,
                     sceneQuotaKey = "scene-${scene.id}",
+                    voiceId = scene.voiceId,
                     onScriptReady = onScriptReady,
                 )
             },
-            onDismiss = { editingScene = null },
+            onSplitShot = { title, script, caretIndex ->
+                viewModel.splitShotAtCaret(
+                    sceneId = scene.id,
+                    title = title,
+                    rawScript = script,
+                    caretIndex = caretIndex,
+                    onSplitComplete = { outcome ->
+                        editorStatusBanner = "Split into Shot ${outcome.firstShot.shotNumber} & Shot ${outcome.secondShot.shotNumber} — editing Shot ${outcome.secondShot.shotNumber}"
+                        editingSceneId = outcome.secondShot.id
+                    },
+                )
+            },
+            onMergeWithPrevious = if (previousShot != null) {
+                { currentRawScript ->
+                    viewModel.mergeShotWithPrevious(
+                        sceneId = scene.id,
+                        currentRawScriptOverride = currentRawScript,
+                        onMergeComplete = { outcome ->
+                            editorStatusBanner = if (outcome.remainingShotsInScene == 1) {
+                                "Merged back into 1 shot"
+                            } else {
+                                "Merged into Shot ${outcome.mergedShot.shotNumber ?: 1}"
+                            }
+                            editingSceneId = outcome.mergedShot.id
+                        },
+                    )
+                }
+            } else {
+                null
+            },
+            onDismiss = {
+                editingSceneId = null
+                editorStatusBanner = null
+            },
             onSave = { title, script ->
                 viewModel.updateScene(scene.id, title, script)
-                editingScene = null
+                editingSceneId = null
+                editorStatusBanner = null
             },
         )
     }
@@ -549,11 +664,14 @@ fun SceneListScreen(
             studioState = aiStudioState,
             settings = settings,
             billingState = billingState,
-            onGenerateScript = { topic, bullets, durationSec, tone ->
-                viewModel.generateVpmlFromIdea(topic, bullets, durationSec, tone)
+            voices = scriptVoices,
+            onSelectVoice = viewModel::selectStudioVoice,
+            onRewriteInVoice = viewModel::rewriteSceneInVoice,
+            onGenerateScript = { topic, bullets, durationSec, voiceId ->
+                viewModel.generateVpmlFromIdea(topic, bullets, durationSec, voiceId)
             },
-            onGenerateHooks = { topic, notes, tone ->
-                viewModel.generateHooksInStudio(topic, notes, tone)
+            onGenerateHooks = { topic, notes, voiceId ->
+                viewModel.generateHooksInStudio(topic, notes, voiceId)
             },
             onSwitchToAutoCloud = { onDone ->
                 viewModel.switchToAutoCloudEngine(onDone)
@@ -580,7 +698,15 @@ fun SceneListScreen(
                 if (aiStudioState.isEditingSavedScene) {
                     viewModel.saveEditedExistingScene(title, vpml)
                 } else {
-                    viewModel.createScene(title, vpml)
+                    val committedVoiceId = aiStudioState.originalSceneVoiceId ?: aiStudioState.selectedVoiceId
+                    val committedVoiceName = scriptVoices.firstOrNull { it.id == committedVoiceId }?.name
+                        ?: aiStudioState.selectedVoiceName
+                    viewModel.createScene(
+                        title = title,
+                        rawScript = vpml,
+                        voiceId = committedVoiceId,
+                        voiceName = committedVoiceName,
+                    )
                     viewModel.clearAiStudioState()
                 }
                 showAiStudio = false
@@ -589,6 +715,21 @@ fun SceneListScreen(
                 viewModel.clearAiStudioState()
                 showAiStudio = false
             },
+        )
+    }
+
+    if (showScriptingPaywall) {
+        StudioPaywallSheet(
+            billingState = billingState,
+            headline = "Unlock AI Scripting & Voices",
+            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices with Prod Pro Studio.",
+            onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
+            onRestorePurchases = viewModel::restoreStudioPurchases,
+            onUseOwnApiKey = {
+                viewModel.dismissScriptingPaywall()
+                onOpenSettings()
+            },
+            onDismiss = viewModel::dismissScriptingPaywall,
         )
     }
 
@@ -2325,6 +2466,8 @@ internal fun SceneCard(
     totalCount: Int,
     canMoveUp: Boolean = index > 0,
     canMoveDown: Boolean = index < totalCount - 1,
+    canMergeWithPrevious: Boolean = false,
+    onMergeWithPrevious: (() -> Unit)? = null,
     onFilm: () -> Unit,
     onOpenTakes: () -> Unit,
     onReadScript: () -> Unit,
@@ -2416,6 +2559,15 @@ internal fun SceneCard(
                         contentDescription = "Read script",
                         modifier = Modifier.size(18.dp),
                     )
+                }
+                if (canMergeWithPrevious && onMergeWithPrevious != null) {
+                    IconButton(onClick = onMergeWithPrevious, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.MergeType,
+                            contentDescription = "Merge shot with previous",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
                 IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
                     Icon(
@@ -2608,6 +2760,7 @@ fun DirectionBadge(
 @Composable
 private fun EmptyScenesState(
     modifier: Modifier = Modifier,
+    hasProAccess: Boolean = false,
     onImportZip: () -> Unit,
     onNewScene: () -> Unit,
     onOpenAiStudio: () -> Unit = {},
@@ -2631,7 +2784,7 @@ private fun EmptyScenesState(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Generate a multi-shot VPML script with AI, import a .zip of scripts, write one manually, or load samples.",
+                text = "Generate multi-shot script cards with AI, import a .zip of scripts, write one manually, or load samples.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -2640,9 +2793,12 @@ private fun EmptyScenesState(
                 onClick = onOpenAiStudio,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                Icon(
+                    imageVector = if (hasProAccess) Icons.Default.AutoAwesome else Icons.Default.Lock,
+                    contentDescription = null,
+                )
                 Spacer(Modifier.width(8.dp))
-                Text("Generate Script with AI")
+                Text(if (hasProAccess) "Generate Script with AI" else "Generate Script with AI · Pro")
             }
             FilledTonalButton(
                 onClick = onImportZip,
@@ -2678,6 +2834,7 @@ private fun EmptyScenesState(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateSceneBottomSheet(
+    hasProAccess: Boolean = false,
     onDismiss: () -> Unit,
     onCreateWithAi: () -> Unit,
     onWriteManually: () -> Unit,
@@ -2709,10 +2866,14 @@ private fun CreateSceneBottomSheet(
             Spacer(Modifier.height(2.dp))
 
             CreateSceneOptionRow(
-                icon = Icons.Default.AutoAwesome,
+                icon = if (hasProAccess) Icons.Default.AutoAwesome else Icons.Default.Lock,
                 iconTint = MaterialTheme.colorScheme.primary,
-                title = "Create with AI",
-                subtitle = "Turn a topic or bullets into a multi-shot VPML script or 3 hooks",
+                title = if (hasProAccess) "Create with AI" else "Create with AI · Pro",
+                subtitle = if (hasProAccess) {
+                    "Turn a topic or bullets into shot cards or 3 hooks"
+                } else {
+                    "Unlock AI Script Studio and custom Script Voices with Studio"
+                },
                 highlighted = true,
                 onClick = onCreateWithAi,
             )
@@ -2720,14 +2881,14 @@ private fun CreateSceneBottomSheet(
                 icon = Icons.Default.Edit,
                 iconTint = MaterialTheme.colorScheme.secondary,
                 title = "Write or Paste Script",
-                subtitle = "Open a blank scene editor (with AI Enhance & Visual Pills)",
+                subtitle = "Open a blank scene editor (with Visual Pills & direction tags)",
                 onClick = onWriteManually,
             )
             CreateSceneOptionRow(
                 icon = Icons.Default.Description,
                 iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
                 title = "Import Script (.md / .txt)",
-                subtitle = "Load a single plain text or VPML Markdown file",
+                subtitle = "Load a single plain text or Markdown script file",
                 onClick = onImportSingleFile,
             )
             CreateSceneOptionRow(
@@ -2809,8 +2970,16 @@ fun SceneEditorDialog(
     initialTitle: String,
     initialScript: String,
     dialogTitle: String,
+    editorSessionKey: Any = Unit,
+    shotStatusBanner: String? = null,
     isAiBusy: Boolean = false,
     settings: TeleprompterSettings = TeleprompterSettings(),
+    hasProAccess: Boolean = false,
+    activeVoiceName: String? = null,
+    canMergeWithPrevious: Boolean = false,
+    previousShotLabel: String? = null,
+    currentShotTakeCount: Int = 0,
+    onRequestProUpgrade: () -> Unit = {},
     onAiEnhance: (
         (
             action: AiScriptAction,
@@ -2828,28 +2997,62 @@ fun SceneEditorDialog(
             onScriptReady: (String) -> Unit,
         ) -> Unit
     )? = null,
+    onSplitShot: ((title: String, rawScript: String, caretIndex: Int) -> Unit)? = null,
+    onMergeWithPrevious: ((currentRawScript: String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (title: String, rawScript: String) -> Unit,
 ) {
-    var title by remember { mutableStateOf(initialTitle) }
-    var script by remember { mutableStateOf(initialScript) }
-    var previousScriptBeforeAiEdit by remember { mutableStateOf<String?>(null) }
-    var customAiInstruction by remember { mutableStateOf("") }
-    var suggestedHooks by remember { mutableStateOf<List<HookVariation>>(emptyList()) }
-    var showVisualPreview by remember { mutableStateOf(false) }
+    var title by remember(editorSessionKey, initialTitle) { mutableStateOf(initialTitle) }
+    var scriptField by remember(editorSessionKey, initialScript) {
+        mutableStateOf(TextFieldValue(text = initialScript, selection = TextRange(0)))
+    }
+    var previousScriptBeforeAiEdit by remember(editorSessionKey) { mutableStateOf<String?>(null) }
+    var customAiInstruction by remember(editorSessionKey) { mutableStateOf("") }
+    var suggestedHooks by remember(editorSessionKey) { mutableStateOf<List<HookVariation>>(emptyList()) }
+    var showVisualPreview by remember(editorSessionKey) { mutableStateOf(false) }
+    var showConfirmMergeTakes by remember(editorSessionKey) { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+
+    fun setScriptText(updated: String) {
+        scriptField = TextFieldValue(
+            text = updated,
+            selection = TextRange(updated.length),
+        )
+    }
+
+    fun insertAtCaret(snippet: String) {
+        val current = scriptField.text
+        val start = scriptField.selection.min.coerceIn(0, current.length)
+        val end = scriptField.selection.max.coerceIn(0, current.length)
+        val updated = current.substring(0, start) + snippet + current.substring(end)
+        val nextCursor = (start + snippet.length).coerceIn(0, updated.length)
+        scriptField = TextFieldValue(
+            text = updated,
+            selection = TextRange(nextCursor),
+        )
+    }
+
+    val script = scriptField.text
+    val caretIndex = scriptField.selection.start.coerceIn(0, script.length)
+    val canSplitHere = remember(script, caretIndex) {
+        ShotSplitMergeHelper.canSplitAtCaret(script, caretIndex)
+    }
 
     fun submitCustomAiEdit() {
         val trimmed = customAiInstruction.trim()
         if (trimmed.isBlank() || isAiBusy || onAiCustomEdit == null) return
+        if (!hasProAccess) {
+            onRequestProUpgrade()
+            return
+        }
         keyboardController?.hide()
         focusManager.clearFocus()
         suggestedHooks = emptyList()
         val snapshotBefore = script
         onAiCustomEdit(trimmed, title, script) { updated ->
             previousScriptBeforeAiEdit = snapshotBefore
-            script = updated
+            setScriptText(updated)
             customAiInstruction = ""
         }
     }
@@ -2864,6 +3067,22 @@ fun SceneEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (!shotStatusBanner.isNullOrBlank()) {
+                    Surface(
+                        color = StudioTertiary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = shotStatusBanner,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StudioTertiary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -2872,163 +3091,223 @@ fun SceneEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (onAiEnhance != null || onAiCustomEdit != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                    if (!hasProAccess) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onRequestProUpgrade() },
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = if (isAiBusy) "AI editing…" else "AI Edit & Enhance",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = "AI Auto-Direct & Edit · Pro",
+                                        style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
-                                    if (isAiBusy) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
-                                        )
-                                    }
-                                }
-                                if (previousScriptBeforeAiEdit != null) {
-                                    TextButton(
-                                        onClick = {
-                                            script = previousScriptBeforeAiEdit ?: script
-                                            previousScriptBeforeAiEdit = null
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Undo,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Spacer(Modifier.width(3.dp))
-                                        Text("Undo AI", style = MaterialTheme.typography.labelSmall)
-                                    }
+                                    Text(
+                                        text = "Split shots manually below for free, or upgrade to Studio to auto-split into directed shots, polish, and edit with AI.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
-                            if (onAiEnhance != null) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    listOf(
-                                        AiScriptAction.AUTO_DIRECT_SHOTS to "Auto-Direct Shots",
-                                        AiScriptAction.GENERATE_HOOKS to "3 Hooks",
-                                        AiScriptAction.TIGHTEN_TO_DURATION to "Tighten",
-                                        AiScriptAction.POLISH_DELIVERY to "Polish Flow",
-                                    ).forEach { (action, chipLabel) ->
-                                        AssistChip(
-                                            enabled = !isAiBusy,
-                                            onClick = {
-                                                keyboardController?.hide()
-                                                focusManager.clearFocus()
-                                                suggestedHooks = emptyList()
-                                                val snapshotBefore = script
-                                                onAiEnhance(
-                                                    action,
-                                                    title,
-                                                    script,
-                                                    { updated ->
-                                                        previousScriptBeforeAiEdit = snapshotBefore
-                                                        script = updated
-                                                        if (action == AiScriptAction.AUTO_DIRECT_SHOTS) {
-                                                            showVisualPreview = true
-                                                        }
-                                                    },
-                                                    { hooks -> suggestedHooks = hooks },
-                                                )
-                                            },
-                                            label = { Text(chipLabel) },
-                                        )
-                                    }
-                                }
-                            }
-                            if (onAiCustomEdit != null) {
+                        }
+                    } else {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    OutlinedTextField(
-                                        value = customAiInstruction,
-                                        onValueChange = { customAiInstruction = it },
-                                        placeholder = { Text("Ask AI to edit (e.g. punchier hook…)") },
-                                        singleLine = true,
-                                        enabled = !isAiBusy,
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                        keyboardActions = KeyboardActions(onSend = { submitCustomAiEdit() }),
-                                        textStyle = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    FilledTonalIconButton(
-                                        onClick = { submitCustomAiEdit() },
-                                        enabled = !isAiBusy && customAiInstruction.isNotBlank() && script.isNotBlank(),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Send,
-                                            contentDescription = "Apply AI edit",
-                                            modifier = Modifier.size(18.dp),
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = if (isAiBusy) "AI editing…" else "AI Edit & Enhance",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        if (isAiBusy) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        }
+                                    }
+                                    if (previousScriptBeforeAiEdit != null) {
+                                        TextButton(
+                                            onClick = {
+                                                setScriptText(previousScriptBeforeAiEdit ?: script)
+                                                previousScriptBeforeAiEdit = null
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("Undo AI", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                                if (!activeVoiceName.isNullOrBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.RecordVoiceOver,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = "Scene voice: $activeVoiceName",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                 }
-                            }
-                            if (suggestedHooks.isNotEmpty()) {
-                                Text(
-                                    text = "Tap a hook to insert at the start:",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                suggestedHooks.forEach { hook ->
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(
-                                            1.dp,
-                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                        ),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                script = if (script.isBlank()) {
-                                                    hook.text
-                                                } else {
-                                                    "${hook.text}\n\n$script"
-                                                }
-                                                suggestedHooks = emptyList()
-                                            },
+                                if (onAiEnhance != null) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Column(modifier = Modifier.padding(8.dp)) {
-                                            Text(
-                                                text = hook.style,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary,
+                                        listOf(
+                                            AiScriptAction.AUTO_DIRECT_SHOTS to "Auto-Direct Shots",
+                                            AiScriptAction.GENERATE_HOOKS to "3 Hooks",
+                                            AiScriptAction.TIGHTEN_TO_DURATION to "Tighten",
+                                            AiScriptAction.POLISH_DELIVERY to "Polish Flow",
+                                        ).forEach { (action, chipLabel) ->
+                                            AssistChip(
+                                                enabled = !isAiBusy,
+                                                onClick = {
+                                                    keyboardController?.hide()
+                                                    focusManager.clearFocus()
+                                                    suggestedHooks = emptyList()
+                                                    val snapshotBefore = script
+                                                    onAiEnhance(
+                                                        action,
+                                                        title,
+                                                        script,
+                                                        { updated ->
+                                                            previousScriptBeforeAiEdit = snapshotBefore
+                                                            setScriptText(updated)
+                                                            if (action == AiScriptAction.AUTO_DIRECT_SHOTS) {
+                                                                showVisualPreview = true
+                                                            }
+                                                        },
+                                                        { hooks -> suggestedHooks = hooks },
+                                                    )
+                                                },
+                                                label = { Text(chipLabel) },
                                             )
-                                            Text(
-                                                text = hook.text,
-                                                style = MaterialTheme.typography.bodySmall,
+                                        }
+                                    }
+                                }
+                                if (onAiCustomEdit != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = customAiInstruction,
+                                            onValueChange = { customAiInstruction = it },
+                                            placeholder = { Text("Ask AI to edit (e.g. punchier hook…)") },
+                                            singleLine = true,
+                                            enabled = !isAiBusy,
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                            keyboardActions = KeyboardActions(onSend = { submitCustomAiEdit() }),
+                                            textStyle = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        FilledTonalIconButton(
+                                            onClick = { submitCustomAiEdit() },
+                                            enabled = !isAiBusy && customAiInstruction.isNotBlank() && script.isNotBlank(),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = "Apply AI edit",
+                                                modifier = Modifier.size(18.dp),
                                             )
+                                        }
+                                    }
+                                }
+                                if (suggestedHooks.isNotEmpty()) {
+                                    Text(
+                                        text = "Tap a hook to insert at the start:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    suggestedHooks.forEach { hook ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    setScriptText(
+                                                        if (script.isBlank()) {
+                                                            hook.text
+                                                        } else {
+                                                            "${hook.text}\n\n$script"
+                                                        },
+                                                    )
+                                                    suggestedHooks = emptyList()
+                                                },
+                                        ) {
+                                            Column(modifier = Modifier.padding(8.dp)) {
+                                                Text(
+                                                    text = hook.style,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Text(
+                                                    text = hook.text,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -3087,10 +3366,12 @@ fun SceneEditorDialog(
                                     )
                                     TextButton(
                                         onClick = {
-                                            script = TransitionVarietyChecker.rewrite(
-                                                vpml = script,
-                                                targetWpm = settings.targetWordsPerMinute,
-                                            ).rewrittenVpml
+                                            setScriptText(
+                                                TransitionVarietyChecker.rewrite(
+                                                    vpml = script,
+                                                    targetWpm = settings.targetWordsPerMinute,
+                                                ).rewrittenVpml,
+                                            )
                                         },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     ) {
@@ -3142,38 +3423,98 @@ fun SceneEditorDialog(
                         settings = settings,
                     )
                 } else {
+                    if (onSplitShot != null || (canMergeWithPrevious && onMergeWithPrevious != null)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (onSplitShot != null) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            keyboardController?.hide()
+                                            onSplitShot(title, script, caretIndex)
+                                        },
+                                        enabled = !isAiBusy && canSplitHere,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCut,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Split Shot", maxLines = 1)
+                                    }
+                                }
+                                if (canMergeWithPrevious && onMergeWithPrevious != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            keyboardController?.hide()
+                                            if (currentShotTakeCount > 0) {
+                                                showConfirmMergeTakes = true
+                                            } else {
+                                                onMergeWithPrevious(script)
+                                            }
+                                        },
+                                        enabled = !isAiBusy,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.MergeType,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Merge Shot", maxLines = 1)
+                                    }
+                                }
+                            }
+                            if (onSplitShot != null && !canSplitHere && script.isNotBlank()) {
+                                Text(
+                                    text = "Place cursor inside the script to split into a new shot",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         AssistChip(
                             onClick = {
-                                script = "<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script"
+                                setScriptText("<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script")
                             },
                             label = { Text("+ <dir>") },
                         )
                         AssistChip(
                             onClick = {
-                                script = "$script\n<punch-in to=\"1.5x\" />\n"
+                                insertAtCaret("\n<punch-in to=\"1.5x\" />\n")
                             },
                             label = { Text("+ <punch-in />") },
                         )
                         AssistChip(
                             onClick = {
-                                script = "$script\n<look-off dir=\"left\" />\n"
+                                insertAtCaret("\n<look-off dir=\"left\" />\n")
                             },
                             label = { Text("+ <look-off />") },
                         )
                         AssistChip(
                             onClick = {
-                                script = "$script\n<hold sec=\"0.5\" end=\"true\" />"
+                                insertAtCaret("\n<hold sec=\"0.5\" end=\"true\" />")
                             },
                             label = { Text("+ <hold />") },
                         )
                     }
                     OutlinedTextField(
-                        value = script,
-                        onValueChange = { script = it },
+                        value = scriptField,
+                        onValueChange = { scriptField = it },
                         label = { Text("Script & Direction Markup") },
                         placeholder = {
                             Text(
@@ -3201,6 +3542,36 @@ fun SceneEditorDialog(
             }
         },
     )
+
+    if (showConfirmMergeTakes && onMergeWithPrevious != null) {
+        val targetLabel = previousShotLabel ?: "the previous shot"
+        AlertDialog(
+            onDismissRequest = { showConfirmMergeTakes = false },
+            title = { Text("Merge into $targetLabel?") },
+            text = {
+                Text(
+                    "This shot has $currentShotTakeCount recorded ${if (currentShotTakeCount == 1) "take" else "takes"}. " +
+                        "Merging it into $targetLabel will remove this shot's takes. " +
+                        "Any videos already exported to Photos will remain safe.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showConfirmMergeTakes = false
+                        onMergeWithPrevious(script)
+                    },
+                ) {
+                    Text("Merge Shot", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmMergeTakes = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -3208,8 +3579,11 @@ fun AiScriptStudioDialog(
     studioState: AiStudioUiState,
     settings: TeleprompterSettings,
     billingState: BillingUiState,
-    onGenerateScript: (topic: String, bullets: String, durationSec: Int, tone: AiTone) -> Unit,
-    onGenerateHooks: (topic: String, notes: String, tone: AiTone) -> Unit,
+    voices: List<ScriptVoice> = BuiltInScriptVoices.all,
+    onSelectVoice: (String) -> Unit = {},
+    onRewriteInVoice: (String) -> Unit = {},
+    onGenerateScript: (topic: String, bullets: String, durationSec: Int, voiceId: String) -> Unit,
+    onGenerateHooks: (topic: String, notes: String, voiceId: String) -> Unit,
     onSwitchToAutoCloud: (onSwitched: () -> Unit) -> Unit,
     onOpenUpgradePaywall: () -> Unit,
     onDismissUpgradePaywall: () -> Unit,
@@ -3233,10 +3607,14 @@ fun AiScriptStudioDialog(
     }
     var notes by remember { mutableStateOf("") }
     var targetDurationSec by remember { mutableStateOf(45) }
-    var selectedTone by remember { mutableStateOf(AiTone.WARM_CONFIDENT) }
     var showPromptForm by remember(isSavedSceneEdit) { mutableStateOf(!isSavedSceneEdit) }
     var showRawVpml by remember { mutableStateOf(false) }
     var editInstructionInput by remember { mutableStateOf("") }
+
+    val availableVoices = voices.ifEmpty { BuiltInScriptVoices.all }
+    val activeVoice = availableVoices.firstOrNull { it.id == studioState.selectedVoiceId }
+        ?: availableVoices.firstOrNull { it.id == settings.defaultScriptVoiceId }
+        ?: availableVoices.first()
 
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -3251,9 +3629,9 @@ fun AiScriptStudioDialog(
         keyboardController?.hide()
         focusManager.clearFocus()
         if (studioModeHooks) {
-            onGenerateHooks(topic, notes, selectedTone)
+            onGenerateHooks(topic, notes, activeVoice.id)
         } else {
-            onGenerateScript(topic, notes, targetDurationSec, selectedTone)
+            onGenerateScript(topic, notes, targetDurationSec, activeVoice.id)
         }
     }
 
@@ -3493,23 +3871,51 @@ fun AiScriptStudioDialog(
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Delivery Tone",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.RecordVoiceOver,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Script Voice",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = onOpenSettingsForApiKey,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) {
+                                    Text("Manage", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                AiTone.entries.forEach { tone ->
+                                availableVoices.forEach { voice ->
                                     FilterChip(
-                                        selected = selectedTone == tone,
-                                        onClick = { selectedTone = tone },
-                                        label = { Text(tone.displayName) },
+                                        selected = activeVoice.id == voice.id,
+                                        onClick = { onSelectVoice(voice.id) },
+                                        label = { Text(voice.name) },
                                     )
                                 }
                             }
+                            Text(
+                                text = "${activeVoice.pacing.displayName} · ${activeVoice.shortSummary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     } else {
                         // Collapsed Prompt Summary Bar so the generated script takes full focus
@@ -3544,23 +3950,25 @@ fun AiScriptStudioDialog(
                                             if (!studioModeHooks) {
                                                 append("${targetDurationSec}s · ")
                                             }
-                                            append(selectedTone.displayName)
+                                            append(activeVoice.name)
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
-                                TextButton(
-                                    onClick = { showPromptForm = true },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Edit Prompt")
+                                if (!isSavedSceneEdit) {
+                                    TextButton(
+                                        onClick = { showPromptForm = true },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Edit Prompt")
+                                    }
                                 }
                             }
                         }
@@ -3784,8 +4192,98 @@ fun AiScriptStudioDialog(
                         }
                     }
 
-                    // Generated Multi-Shot Script Result (Ask AI to Edit + Visual Pills + Raw VPML)
+                    // Generated Multi-Shot Script Result (Scene Voice + Ask AI to Edit + Visual Pills + Raw VPML)
                     if (!studioModeHooks && studioState.generatedVpml.isNotBlank()) {
+                        // Scene Voice selector (1 consistent voice per scene + 1-tap whole-scene rewrite on switch)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (studioState.hasPendingVoiceSwitch) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                },
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.RecordVoiceOver,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "Scene Voice",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = onOpenSettingsForApiKey,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    ) {
+                                        Text("Manage", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    availableVoices.forEach { voice ->
+                                        FilterChip(
+                                            selected = activeVoice.id == voice.id,
+                                            enabled = !studioState.isGenerating,
+                                            onClick = { onSelectVoice(voice.id) },
+                                            label = {
+                                                Text(voice.name, style = MaterialTheme.typography.labelSmall)
+                                            },
+                                        )
+                                    }
+                                }
+                                if (studioState.hasPendingVoiceSwitch) {
+                                    FilledTonalButton(
+                                        onClick = { onRewriteInVoice(activeVoice.id) },
+                                        enabled = !studioState.isGenerating,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Rewrite whole scene in ${activeVoice.name} (1 credit)")
+                                    }
+                                    Text(
+                                        text = "Applies to every shot in this scene for consistent delivery.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    Text(
+                                        text = "One voice applies across all shots in this scene. Pick another voice above to rewrite.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+
                         // Conversational "Ask AI to Edit" bar (whole-scene or surgical single-shot)
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f),
@@ -4004,7 +4502,7 @@ fun AiScriptStudioDialog(
                             OutlinedTextField(
                                 value = studioState.generatedVpml,
                                 onValueChange = onDraftVpmlChange,
-                                label = { Text("Raw VPML Markup (editable)") },
+                                label = { Text("Raw Script Markup (editable)") },
                                 minLines = 8,
                                 maxLines = 18,
                                 textStyle = MaterialTheme.typography.bodySmall.copy(
@@ -4157,14 +4655,14 @@ fun AiScriptStudioDialog(
 fun MarkupGuideDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Video Markup Guide (VPML v1.1)") },
+        title = { Text("Script Formatting Guide") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "A single VPML file can hold one scene subdivided into sequential <shot> blocks. Each shot has its own camera/zoom preset, START/END banners, inline cues, and sequential output filename.",
+                    text = "A single script file can hold one scene subdivided into sequential <shot> blocks. Each shot has its own camera/zoom preset, START/END banners, inline cues, and sequential output filename.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Surface(
@@ -4592,18 +5090,28 @@ private fun ScenesHubPreview() {
             ),
         )
     }
-    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+    com.uppergrades.videoprodpro.ui.theme.ProdProTheme {
         Scaffold(
             topBar = {
                 TopAppBar(
                     title = {
-                        Column {
-                            Text("VideoProdPro", fontWeight = FontWeight.Bold)
-                            Text(
-                                text = "2 scenes",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_prodpro_mark),
+                                contentDescription = "Prod Pro",
+                                modifier = Modifier.size(28.dp),
                             )
+                            Column {
+                                Text("Prod Pro", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "2 scenes",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -4675,7 +5183,7 @@ private fun ScenesHubPreview() {
 )
 @Composable
 private fun CreateSceneSheetPreview() {
-    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+    com.uppergrades.videoprodpro.ui.theme.ProdProTheme {
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -4709,7 +5217,7 @@ private fun CreateSceneSheetPreview() {
                     icon = Icons.Default.AutoAwesome,
                     iconTint = MaterialTheme.colorScheme.primary,
                     title = "Create with AI",
-                    subtitle = "Turn a topic or bullets into a multi-shot VPML script or 3 hooks",
+                    subtitle = "Turn a topic or bullets into shot cards or 3 hooks",
                     highlighted = true,
                     onClick = {},
                 )
@@ -4724,7 +5232,7 @@ private fun CreateSceneSheetPreview() {
                     icon = Icons.Default.Description,
                     iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
                     title = "Import Script (.md / .txt)",
-                    subtitle = "Load a single plain text or VPML Markdown file",
+                    subtitle = "Load a single plain text or Markdown script file",
                     onClick = {},
                 )
                 CreateSceneOptionRow(
@@ -4746,7 +5254,7 @@ private fun CreateSceneSheetPreview() {
 )
 @Composable
 private fun AiScriptStudioPromptPreview() {
-    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+    com.uppergrades.videoprodpro.ui.theme.ProdProTheme {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize(),
@@ -4896,7 +5404,7 @@ private fun AiScriptStudioPromptPreview() {
 )
 @Composable
 private fun AiScriptStudioResultPreview() {
-    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+    com.uppergrades.videoprodpro.ui.theme.ProdProTheme {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize(),
@@ -5023,7 +5531,7 @@ private fun AiScriptStudioResultPreview() {
 )
 @Composable
 private fun AssemblyStudioPreview() {
-    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+    com.uppergrades.videoprodpro.ui.theme.ProdProTheme {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize(),

@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.VideoProdPro.Wear" parent="android:Theme.DeviceDefault" />
+    <!-- Wear window theme: black background saves power on OLED watches. -->
+    <style name="Theme.ProdPro.Wear" parent="@android:style/Theme.DeviceDefault">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorAccent">@color/prodpro_sky</item>
+    </style>
 </resources>

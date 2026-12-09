@@ -12,10 +12,14 @@ import com.uppergrades.videoprodpro.billing.PlanOffer
 import com.uppergrades.videoprodpro.billing.ShotEditAllowance
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
 import com.uppergrades.videoprodpro.camera.AssemblyInputClip
+import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
 import com.uppergrades.videoprodpro.data.IntroClip
+import com.uppergrades.videoprodpro.data.MergeShotOutcome
 import com.uppergrades.videoprodpro.data.MusicTrack
 import com.uppergrades.videoprodpro.data.OutroClip
 import com.uppergrades.videoprodpro.data.Scene
+import com.uppergrades.videoprodpro.data.ScriptVoice
+import com.uppergrades.videoprodpro.data.SplitShotOutcome
 import com.uppergrades.videoprodpro.data.Take
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.AiEngineUsed
@@ -32,6 +36,7 @@ import com.uppergrades.videoprodpro.domain.ScriptMarkupParser
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.ShotColorMatcher
 import com.uppergrades.videoprodpro.domain.ShotColorProfile
+import com.uppergrades.videoprodpro.domain.ShotSplitMergeHelper
 import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
 import com.uppergrades.videoprodpro.domain.TransitionVarietyReport
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
@@ -132,6 +137,9 @@ data class AiStudioUiState(
     val error: String? = null,
     val showUpgradePaywall: Boolean = false,
     val lastTone: AiTone = AiTone.WARM_CONFIDENT,
+    val selectedVoiceId: String = BuiltInScriptVoices.DEFAULT_ID,
+    val selectedVoiceName: String = BuiltInScriptVoices.defaultVoice().name,
+    val originalSceneVoiceId: String? = null,
     val transitionReport: TransitionVarietyReport? = null,
     val originalVpmlBeforeRewrite: String? = null,
     val varietyChangesApplied: Int = 0,
@@ -149,6 +157,10 @@ data class AiStudioUiState(
     val isEditingSavedScene: Boolean get() = editingExistingShots.isNotEmpty()
     val canUndoRevision: Boolean get() = revisionIndex > 0 && revisionHistory.isNotEmpty()
     val canRedoRevision: Boolean get() = revisionIndex >= 0 && revisionIndex < revisionHistory.lastIndex
+    val hasPendingVoiceSwitch: Boolean
+        get() = generatedVpml.isNotBlank() &&
+            originalSceneVoiceId != null &&
+            selectedVoiceId != originalSceneVoiceId
 }
 
 class ScenesViewModel(application: Application) : AndroidViewModel(application) {
@@ -158,6 +170,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val introRepository = container.introRepository
     private val outroRepository = container.outroRepository
     private val musicRepository = container.musicRepository
+    private val voiceRepository = container.voiceRepository
     private val preferencesRepository = container.preferencesRepository
     private val entitlementRepository = container.entitlementRepository
     private val playBillingManager = container.playBillingManager
@@ -171,6 +184,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     val intros: StateFlow<List<IntroClip>> = introRepository.intros
     val outros: StateFlow<List<OutroClip>> = outroRepository.outros
     val musicTracks: StateFlow<List<MusicTrack>> = musicRepository.tracks
+    val scriptVoices: StateFlow<List<ScriptVoice>> = voiceRepository.voices
     val settings: StateFlow<TeleprompterSettings> = preferencesRepository.settings.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -185,6 +199,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _aiStudioState = MutableStateFlow(AiStudioUiState())
     val aiStudioState: StateFlow<AiStudioUiState> = _aiStudioState.asStateFlow()
+
+    private val _showScriptingPaywall = MutableStateFlow(false)
+    val showScriptingPaywall: StateFlow<Boolean> = _showScriptingPaywall.asStateFlow()
 
     private val _isEditorAiBusy = MutableStateFlow(false)
     val isEditorAiBusy: StateFlow<Boolean> = _isEditorAiBusy.asStateFlow()
@@ -250,9 +267,20 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun createScene(title: String, rawScript: String) {
+    fun createScene(
+        title: String,
+        rawScript: String,
+        voiceId: String? = null,
+        voiceName: String? = null,
+    ) {
         viewModelScope.launch {
-            val created = sceneRepository.createScenesFromInput(title, rawScript)
+            val resolvedVoice = voiceId?.let { voiceRepository.findById(it) }
+            val created = sceneRepository.createScenesFromInput(
+                title = title,
+                rawScript = rawScript,
+                voiceId = voiceId ?: resolvedVoice?.id,
+                voiceName = voiceName ?: resolvedVoice?.name,
+            )
             if (created.size > 1) {
                 val parentName = created.first().parentSceneTitle ?: title.ifBlank { "Scene" }
                 _messages.tryEmit("Added \"$parentName\" (${created.size} shots)")
@@ -266,6 +294,72 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             sceneRepository.updateScene(sceneId, title, rawScript)
             _messages.tryEmit("Updated scene")
+        }
+    }
+
+    fun splitShotAtCaret(
+        sceneId: String?,
+        title: String,
+        rawScript: String,
+        caretIndex: Int,
+        voiceId: String? = null,
+        voiceName: String? = null,
+        onSplitComplete: (SplitShotOutcome) -> Unit = {},
+    ) {
+        if (!ShotSplitMergeHelper.canSplitAtCaret(rawScript, caretIndex)) {
+            _messages.tryEmit("Place the cursor between lines of text to split the shot")
+            return
+        }
+        viewModelScope.launch {
+            val outcome = if (sceneId != null) {
+                sceneRepository.splitShotAtCaret(
+                    sceneId = sceneId,
+                    titleOverride = title,
+                    rawScriptOverride = rawScript,
+                    caretIndex = caretIndex,
+                )
+            } else {
+                val resolvedVoice = voiceId?.let { voiceRepository.findById(it) }
+                sceneRepository.createAndSplitSceneAtCaret(
+                    title = title,
+                    rawScript = rawScript,
+                    caretIndex = caretIndex,
+                    voiceId = voiceId ?: resolvedVoice?.id,
+                    voiceName = voiceName ?: resolvedVoice?.name,
+                )
+            }
+            if (outcome != null) {
+                _messages.tryEmit(
+                    "Split into Shot ${outcome.firstShot.shotNumber} & Shot ${outcome.secondShot.shotNumber}",
+                )
+                onSplitComplete(outcome)
+            } else {
+                _messages.tryEmit("Could not split at the current cursor position")
+            }
+        }
+    }
+
+    fun mergeShotWithPrevious(
+        sceneId: String,
+        currentRawScriptOverride: String? = null,
+        onMergeComplete: (MergeShotOutcome) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val outcome = sceneRepository.mergeShotWithPrevious(
+                sceneId = sceneId,
+                currentRawScriptOverride = currentRawScriptOverride,
+            )
+            if (outcome != null) {
+                val label = if (outcome.remainingShotsInScene == 1) {
+                    "Merged back into 1 shot"
+                } else {
+                    "Merged into Shot ${outcome.mergedShot.shotNumber ?: 1}"
+                }
+                _messages.tryEmit(label)
+                onMergeComplete(outcome)
+            } else {
+                _messages.tryEmit("No previous shot to merge into")
+            }
         }
     }
 
@@ -326,7 +420,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             val res = takeStorageManager.exportTakeToPhotos(take)
             res.onSuccess { uri ->
                 sceneRepository.markTakeExported(sceneId, take.id, uri.toString())
-                _messages.tryEmit("Exported \"${take.displayName}\" to Photos (Movies/VideoProdPro)")
+                _messages.tryEmit("Exported \"${take.displayName}\" to Photos (Movies/ProdPro)")
             }.onFailure { err ->
                 _messages.tryEmit("Export failed: ${err.localizedMessage ?: "Unknown error"}")
             }
@@ -967,7 +1061,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                         exportedMediaStoreUri = exportedUri.toString(),
                     )
                 }
-                _messages.tryEmit("Saved \"${result.displayName}\" to Photos (Movies/VideoProdPro)")
+                _messages.tryEmit("Saved \"${result.displayName}\" to Photos (Movies/ProdPro)")
             }.onFailure { err ->
                 _messages.tryEmit("Export failed: ${err.localizedMessage ?: "Unknown error"}")
             }
@@ -978,11 +1072,29 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         _assemblyUiState.value = SceneAssemblyUiState.Idle
     }
 
+    fun prepareNewAiStudioSession() {
+        val defaultVoice = voiceRepository.resolveVoice(settings.value.defaultScriptVoiceId)
+        _aiStudioState.value = AiStudioUiState(
+            selectedVoiceId = defaultVoice.id,
+            selectedVoiceName = defaultVoice.name,
+            lastTone = defaultVoice.effectiveTone,
+        )
+    }
+
+    fun selectStudioVoice(voiceId: String) {
+        val resolved = voiceRepository.resolveVoice(voiceId, settings.value.defaultScriptVoiceId)
+        _aiStudioState.value = _aiStudioState.value.copy(
+            selectedVoiceId = resolved.id,
+            selectedVoiceName = resolved.name,
+            lastTone = resolved.effectiveTone,
+        )
+    }
+
     fun generateVpmlFromIdea(
         topic: String,
         bullets: String,
         targetDurationSec: Int,
-        tone: AiTone,
+        voiceId: String,
     ) {
         if (topic.isBlank() && bullets.isBlank()) {
             _aiStudioState.value = _aiStudioState.value.copy(
@@ -992,13 +1104,22 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
         aiStudioJob?.cancel()
         aiStudioJob = viewModelScope.launch {
+            val entitlement = entitlementRepository.getEntitlement()
+            if (!entitlement.hasProFeatures) {
+                _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = true)
+                return@launch
+            }
+            val currentSettings = preferencesRepository.getSettings()
+            val voice = voiceRepository.resolveVoice(voiceId, currentSettings.defaultScriptVoiceId)
+            val tone = voice.effectiveTone
             _aiStudioState.value = _aiStudioState.value.copy(
                 isGenerating = true,
                 error = null,
                 note = null,
+                selectedVoiceId = voice.id,
+                selectedVoiceName = voice.name,
+                lastTone = tone,
             )
-            val currentSettings = preferencesRepository.getSettings()
-            val entitlement = entitlementRepository.getEntitlement()
             val request = AiScriptRequest(
                 action = AiScriptAction.GENERATE_FROM_IDEA,
                 topicOrTitle = topic.trim(),
@@ -1007,6 +1128,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 tone = tone,
                 targetWpm = currentSettings.targetWordsPerMinute,
                 targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                voiceId = voice.id,
+                voiceName = voice.name,
+                voiceInstructions = voice.toCloudPromptInstructions(),
             )
             val result = aiScriptService.runAction(
                 request = request,
@@ -1037,6 +1161,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     estimatedDurationSec = estSec,
                     note = res.note,
                     lastTone = tone,
+                    selectedVoiceId = voice.id,
+                    selectedVoiceName = voice.name,
+                    originalSceneVoiceId = voice.id,
                     transitionReport = report,
                     originalVpmlBeforeRewrite = res.originalVpmlBeforeRewrite,
                     varietyChangesApplied = res.varietyChangesApplied,
@@ -1057,7 +1184,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     fun generateHooksInStudio(
         topic: String,
         notes: String,
-        tone: AiTone,
+        voiceId: String,
     ) {
         if (topic.isBlank() && notes.isBlank()) {
             _aiStudioState.value = _aiStudioState.value.copy(
@@ -1067,13 +1194,22 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
         aiStudioJob?.cancel()
         aiStudioJob = viewModelScope.launch {
+            val entitlement = entitlementRepository.getEntitlement()
+            if (!entitlement.hasProFeatures) {
+                _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = true)
+                return@launch
+            }
+            val currentSettings = preferencesRepository.getSettings()
+            val voice = voiceRepository.resolveVoice(voiceId, currentSettings.defaultScriptVoiceId)
+            val tone = voice.effectiveTone
             _aiStudioState.value = _aiStudioState.value.copy(
                 isGenerating = true,
                 error = null,
                 note = null,
+                selectedVoiceId = voice.id,
+                selectedVoiceName = voice.name,
+                lastTone = tone,
             )
-            val currentSettings = preferencesRepository.getSettings()
-            val entitlement = entitlementRepository.getEntitlement()
             val request = AiScriptRequest(
                 action = AiScriptAction.GENERATE_HOOKS,
                 topicOrTitle = topic.trim(),
@@ -1081,6 +1217,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 tone = tone,
                 targetWpm = currentSettings.targetWordsPerMinute,
                 targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                voiceId = voice.id,
+                voiceName = voice.name,
+                voiceInstructions = voice.toCloudPromptInstructions(),
             )
             val result = aiScriptService.runAction(
                 request = request,
@@ -1182,12 +1321,18 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         if (shots.isEmpty()) return
         aiStudioJob?.cancel()
         val currentSettings = settings.value
-        val vpml = VpmlShotEditor.reconstructMultiShotVpml(sceneTitle, shots)
+        val savedVoiceId = shots.firstNotNullOfOrNull { it.voiceId?.takeIf { id -> id.isNotBlank() } }
+        val resolvedVoice = voiceRepository.resolveVoice(savedVoiceId, currentSettings.defaultScriptVoiceId)
+        val vpml = VpmlShotEditor.reconstructMultiShotVpml(
+            sceneTitle = sceneTitle,
+            shots = shots,
+            voiceId = resolvedVoice.id,
+        )
         val (shotCount, estSec) = inspectVpmlStats(vpml, currentSettings)
         val report = if (vpml.contains("<shot", ignoreCase = true)) {
             TransitionVarietyChecker.check(
                 vpml = vpml,
-                tone = AiTone.WARM_CONFIDENT,
+                tone = resolvedVoice.effectiveTone,
                 targetWpm = currentSettings.targetWordsPerMinute,
             )
         } else {
@@ -1200,7 +1345,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             suggestedTitle = sceneTitle,
             parsedShotCount = shotCount,
             estimatedDurationSec = estSec,
-            lastTone = AiTone.WARM_CONFIDENT,
+            lastTone = resolvedVoice.effectiveTone,
+            selectedVoiceId = resolvedVoice.id,
+            selectedVoiceName = resolvedVoice.name,
+            originalSceneVoiceId = resolvedVoice.id,
             transitionReport = report,
             editingExistingSceneTitle = sceneTitle,
             editingExistingShots = shots,
@@ -1217,9 +1365,29 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         _aiStudioState.value = current.copy(targetShotId = next)
     }
 
+    /**
+     * Rewrites the entire active scene in a new [ScriptVoice] (uses 1 credit, clears single-shot
+     * targeting so all shots stay consistent in a single voice).
+     */
+    fun rewriteSceneInVoice(voiceId: String) {
+        val voice = voiceRepository.resolveVoice(voiceId, settings.value.defaultScriptVoiceId)
+        _aiStudioState.value = _aiStudioState.value.copy(
+            selectedVoiceId = voice.id,
+            selectedVoiceName = voice.name,
+            lastTone = voice.effectiveTone,
+            targetShotId = null,
+        )
+        reviseStudioScript(
+            instruction = "Rewrite the entire scene in the ${voice.name} voice while keeping the same core message, key facts, and multi-shot structure.",
+            voiceOverride = voice,
+            forceWholeScene = true,
+        )
+    }
+
     fun reviseStudioScript(
         instruction: String,
-        toneOverride: AiTone? = null,
+        voiceOverride: ScriptVoice? = null,
+        forceWholeScene: Boolean = false,
     ) {
         val trimmed = instruction.trim()
         val current = _aiStudioState.value
@@ -1234,22 +1402,35 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
         aiStudioJob?.cancel()
         aiStudioJob = viewModelScope.launch {
+            val entitlement = entitlementRepository.getEntitlement()
+            if (!entitlement.hasProFeatures) {
+                _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = true)
+                return@launch
+            }
+            val currentSettings = preferencesRepository.getSettings()
+            // For single-shot edits, preserve the scene's original voice so a scene never mixes two voices.
+            val effectiveTargetId = if (forceWholeScene) null else current.targetShotId
+            val voice = when {
+                voiceOverride != null -> voiceOverride
+                effectiveTargetId != null && !current.originalSceneVoiceId.isNullOrBlank() ->
+                    voiceRepository.resolveVoice(current.originalSceneVoiceId, currentSettings.defaultScriptVoiceId)
+                else -> voiceRepository.resolveVoice(current.selectedVoiceId, currentSettings.defaultScriptVoiceId)
+            }
+            val activeTone = voice.effectiveTone
+
             _aiStudioState.value = _aiStudioState.value.copy(
                 isGenerating = true,
                 error = null,
                 note = null,
                 lastEditInstruction = trimmed,
             )
-            val currentSettings = preferencesRepository.getSettings()
-            val entitlement = entitlementRepository.getEntitlement()
-            val activeTone = toneOverride ?: current.lastTone
             val quotaKey = current.sceneQuotaKey.ifBlank {
                 VpmlShotEditor.buildSceneQuotaKey(
                     sceneTitle = current.suggestedTitle.ifBlank { "AI Scene" },
                     existingShots = current.editingExistingShots,
                 )
             }
-            val targetIds = current.targetShotId?.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty()
+            val targetIds = effectiveTargetId?.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty()
             val request = AiScriptRequest(
                 action = AiScriptAction.REVISE_SCRIPT,
                 topicOrTitle = current.suggestedTitle.ifBlank { current.editingExistingSceneTitle.orEmpty() },
@@ -1261,6 +1442,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 editInstruction = trimmed,
                 targetShotIds = targetIds,
                 sceneQuotaKey = quotaKey,
+                voiceId = voice.id,
+                voiceName = voice.name,
+                voiceInstructions = voice.toCloudPromptInstructions(),
             )
             val result = aiScriptService.runAction(
                 request = request,
@@ -1288,6 +1472,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val updatedHistory = (baseHistory + nextVpml).takeLast(12)
                 val changedIds = VpmlShotEditor.diffChangedShotIds(prevVpml, nextVpml)
+                val updatedOriginalVoiceId = if (targetIds.isEmpty()) voice.id else current.originalSceneVoiceId
                 _aiStudioState.value = current.copy(
                     isGenerating = false,
                     generatedVpml = nextVpml,
@@ -1298,10 +1483,14 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     note = res.note,
                     error = null,
                     lastTone = activeTone,
+                    selectedVoiceId = if (targetIds.isEmpty()) voice.id else current.selectedVoiceId,
+                    selectedVoiceName = if (targetIds.isEmpty()) voice.name else current.selectedVoiceName,
+                    originalSceneVoiceId = updatedOriginalVoiceId,
                     transitionReport = report,
                     originalVpmlBeforeRewrite = res.originalVpmlBeforeRewrite,
                     varietyChangesApplied = res.varietyChangesApplied,
                     sceneQuotaKey = quotaKey,
+                    targetShotId = effectiveTargetId,
                     revisionHistory = updatedHistory,
                     revisionIndex = updatedHistory.lastIndex,
                     lastEditedShotIds = changedIds,
@@ -1378,8 +1567,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     fun saveEditedExistingScene(title: String, updatedVpml: String) {
         val current = _aiStudioState.value
         val existingShots = current.editingExistingShots
+        val committedVoiceId = current.originalSceneVoiceId ?: current.selectedVoiceId
+        val committedVoice = voiceRepository.resolveVoice(committedVoiceId, settings.value.defaultScriptVoiceId)
         if (existingShots.isEmpty()) {
-            createScene(title, updatedVpml)
+            createScene(
+                title = title,
+                rawScript = updatedVpml,
+                voiceId = committedVoice.id,
+                voiceName = committedVoice.name,
+            )
             clearAiStudioState()
             return
         }
@@ -1389,6 +1585,8 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 existingShots = existingShots,
                 fallbackSceneTitle = resolvedTitle,
                 updatedVpml = updatedVpml,
+                voiceId = committedVoice.id,
+                voiceName = committedVoice.name,
             )
             clearAiStudioState()
             _messages.tryEmit("Updated \"$resolvedTitle\" ($updatedCount shots, filmed takes preserved)")
@@ -1398,7 +1596,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     fun clearAiStudioState() {
         aiStudioJob?.cancel()
         aiStudioJob = null
-        _aiStudioState.value = AiStudioUiState()
+        val defaultVoice = voiceRepository.resolveVoice(settings.value.defaultScriptVoiceId)
+        _aiStudioState.value = AiStudioUiState(
+            selectedVoiceId = defaultVoice.id,
+            selectedVoiceName = defaultVoice.name,
+            lastTone = defaultVoice.effectiveTone,
+        )
     }
 
     fun openUpgradePaywall() {
@@ -1408,6 +1611,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissUpgradePaywall() {
         _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = false)
+    }
+
+    fun openScriptingPaywall() {
+        playBillingManager.clearTransientMessages()
+        _showScriptingPaywall.value = true
+    }
+
+    fun dismissScriptingPaywall() {
+        _showScriptingPaywall.value = false
     }
 
     fun launchStudioPurchase(activity: Activity, offer: PlanOffer) {
@@ -1431,6 +1643,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         instruction: String,
         sceneQuotaKey: String? = null,
         targetShotId: String? = null,
+        voiceId: String? = null,
         onScriptReady: (String) -> Unit,
     ) {
         if (_isEditorAiBusy.value) return
@@ -1444,10 +1657,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
+            val entitlement = entitlementRepository.getEntitlement()
+            if (!entitlement.hasProFeatures) {
+                openScriptingPaywall()
+                return@launch
+            }
             _isEditorAiBusy.value = true
             try {
                 val currentSettings = preferencesRepository.getSettings()
-                val entitlement = entitlementRepository.getEntitlement()
+                val voice = voiceRepository.resolveVoice(voiceId, currentSettings.defaultScriptVoiceId)
                 val currentWords = ScriptMarkupParser.parse(currentScript).spokenScript
                     .trim()
                     .split(Regex("\\s+"))
@@ -1458,12 +1676,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     topicOrTitle = title.trim(),
                     notesOrScript = currentScript,
                     targetDurationSec = currentEstSec,
-                    tone = AiTone.WARM_CONFIDENT,
+                    tone = voice.effectiveTone,
                     targetWpm = currentSettings.targetWordsPerMinute,
                     targetSecondsPerCut = currentSettings.targetSecondsPerCut,
                     editInstruction = trimmedInstruction,
                     targetShotIds = targetShotId?.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty(),
                     sceneQuotaKey = sceneQuotaKey,
+                    voiceId = voice.id,
+                    voiceName = voice.name,
+                    voiceInstructions = voice.toCloudPromptInstructions(),
                 )
                 val result = aiScriptService.runAction(
                     request = request,
@@ -1477,6 +1698,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     val msg = res.note ?: "Updated with ${res.engineUsed.displayLabel}$allowanceText"
                     _messages.tryEmit(msg)
                 }.onFailure { err ->
+                    if (err is ManagedAiQuotaExceededException) {
+                        openScriptingPaywall()
+                    }
                     _messages.tryEmit(err.localizedMessage ?: "AI edit failed")
                 }
             } finally {
@@ -1489,6 +1713,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         action: AiScriptAction,
         title: String,
         currentScript: String,
+        voiceId: String? = null,
         onScriptReady: (String) -> Unit,
         onHooksReady: (List<HookVariation>) -> Unit = {},
     ) {
@@ -1502,10 +1727,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch {
+            val entitlement = entitlementRepository.getEntitlement()
+            if (!entitlement.hasProFeatures) {
+                openScriptingPaywall()
+                return@launch
+            }
             _isEditorAiBusy.value = true
             try {
                 val currentSettings = preferencesRepository.getSettings()
-                val entitlement = entitlementRepository.getEntitlement()
+                val voice = voiceRepository.resolveVoice(voiceId, currentSettings.defaultScriptVoiceId)
                 val currentWords = ScriptMarkupParser.parse(currentScript).spokenScript
                     .trim()
                     .split(Regex("\\s+"))
@@ -1517,9 +1747,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     topicOrTitle = title.trim(),
                     notesOrScript = currentScript,
                     targetDurationSec = tightenTargetSec,
-                    tone = AiTone.WARM_CONFIDENT,
+                    tone = voice.effectiveTone,
                     targetWpm = currentSettings.targetWordsPerMinute,
                     targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                    voiceId = voice.id,
+                    voiceName = voice.name,
+                    voiceInstructions = voice.toCloudPromptInstructions(),
                 )
                 val result = aiScriptService.runAction(
                     request = request,
@@ -1536,6 +1769,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     val engineNote = res.note ?: "Enhanced with ${res.engineUsed.displayLabel}"
                     _messages.tryEmit(engineNote)
                 }.onFailure { err ->
+                    if (err is ManagedAiQuotaExceededException) {
+                        openScriptingPaywall()
+                    }
                     _messages.tryEmit(err.localizedMessage ?: "AI enhancement failed")
                 }
             } finally {

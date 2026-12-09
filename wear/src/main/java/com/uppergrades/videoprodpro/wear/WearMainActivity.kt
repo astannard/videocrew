@@ -6,14 +6,14 @@ import androidx.activity.compose.setContent
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.uppergrades.videoprodpro.wear.ui.WearCompanionApp
 import com.uppergrades.videoprodpro.wear.ui.WearRemoteViewModel
-import com.uppergrades.videoprodpro.wear.ui.theme.VideoProdProWearTheme
+import com.uppergrades.videoprodpro.wear.ui.theme.ProdProWearTheme
 
 class WearMainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            VideoProdProWearTheme {
+            ProdProWearTheme {
                 val remoteViewModel: WearRemoteViewModel = viewModel(
                     factory = WearRemoteViewModel.factory(application),
                 )

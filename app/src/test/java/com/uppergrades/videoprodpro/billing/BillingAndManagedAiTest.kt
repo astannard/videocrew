@@ -456,4 +456,30 @@ class BillingAndManagedAiTest {
         assertTrue(result.vpmlScript.contains("Turn forty-five degrees toward a bright window"))
         assertEquals(9, result.shotEditAllowance?.freeRemaining)
     }
+
+    @Test
+    fun managedAiProxyCodec_encodesOptionalScriptVoiceFields() {
+        val withVoice = ManagedAiProxyCodec.encodeRequest(
+            request = AiScriptRequest(
+                action = AiScriptAction.GENERATE_FROM_IDEA,
+                topicOrTitle = "Quarterly Brief",
+                voiceId = "professional_business",
+                voiceName = "Professional Business",
+                voiceInstructions = "Deliver crisp, credible executive clarity.",
+            ),
+            entitlement = UserEntitlement(installId = "inst-voice"),
+        )
+        assertTrue(withVoice.contains("\"voiceName\":\"Professional Business\""))
+        assertTrue(withVoice.contains("\"voiceInstructions\":\"Deliver crisp, credible executive clarity.\""))
+
+        val withoutVoice = ManagedAiProxyCodec.encodeRequest(
+            request = AiScriptRequest(
+                action = AiScriptAction.GENERATE_FROM_IDEA,
+                topicOrTitle = "Quarterly Brief",
+            ),
+            entitlement = UserEntitlement(installId = "inst-no-voice"),
+        )
+        assertFalse(withoutVoice.contains("\"voiceName\""))
+        assertFalse(withoutVoice.contains("\"voiceInstructions\""))
+    }
 }

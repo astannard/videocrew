@@ -406,9 +406,9 @@ class PlayBillingManager(
 
         val message = when {
             showActivatedBanner && studioPurchase != null ->
-                "Welcome to VideoProdPro Studio! 200 Cloud AI scripts/month unlocked."
+                "Welcome to Prod Pro Studio. 200 Cloud AI scripts/month unlocked."
             showActivatedBanner && activePurchased.isNotEmpty() ->
-                "Purchase activated! Thank you for supporting VideoProdPro."
+                "Purchase activated. Thank you for supporting Prod Pro."
             hasPending ->
                 "Your purchase is pending confirmation from Google Play."
             else -> null

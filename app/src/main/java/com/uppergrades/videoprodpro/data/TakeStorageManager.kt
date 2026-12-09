@@ -70,7 +70,7 @@ class TakeStorageManager(private val context: Context) {
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(
                 MediaStore.Video.Media.RELATIVE_PATH,
-                "${Environment.DIRECTORY_MOVIES}/VideoProdPro",
+                "${Environment.DIRECTORY_MOVIES}/ProdPro",
             )
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }

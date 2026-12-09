@@ -74,6 +74,8 @@ data class Scene(
     val shotId: String? = null,
     val shotNumber: Int? = null,
     val totalShotsInScene: Int? = null,
+    val voiceId: String? = null,
+    val voiceName: String? = null,
 ) {
     val wordCount: Int
         get() = spokenScript
@@ -110,6 +112,7 @@ data class TeleprompterSettings(
     val geminiApiKey: String = "",
     val geminiModelName: String = DEFAULT_GEMINI_MODEL,
     val managedAiEndpointUrl: String = "",
+    val defaultScriptVoiceId: String = BuiltInScriptVoices.DEFAULT_ID,
 ) {
     /** Average number of spoken words expected per camera cut based on target pacing. */
     val targetWordsPerCut: Float

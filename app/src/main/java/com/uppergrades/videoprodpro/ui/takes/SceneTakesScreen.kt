@@ -85,12 +85,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.Take
-import com.uppergrades.videoprodpro.ui.scenes.DirectionBadge
+import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
+import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
 import com.uppergrades.videoprodpro.ui.scenes.SceneEditorDialog
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
+import com.uppergrades.videoprodpro.ui.components.Direction
+import com.uppergrades.videoprodpro.ui.components.DirectionPill
 import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
+import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import java.io.File
 import java.text.DateFormat
@@ -110,7 +114,15 @@ fun SceneTakesScreen(
     onOpenSceneScript: (String) -> Unit = {},
 ) {
     val scenes by viewModel.scenes.collectAsStateWithLifecycle()
-    val sceneIndex = scenes.indexOfFirst { it.id == sceneId }
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val scriptVoices by viewModel.scriptVoices.collectAsStateWithLifecycle()
+    val billingState by viewModel.billingState.collectAsStateWithLifecycle()
+    val showScriptingPaywall by viewModel.showScriptingPaywall.collectAsStateWithLifecycle()
+    val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
+    val hasProAccess = billingState.entitlement.hasProFeatures
+
+    var activeSceneId by remember(sceneId) { mutableStateOf(sceneId) }
+    val sceneIndex = scenes.indexOfFirst { it.id == activeSceneId }
     val scene = scenes.getOrNull(sceneIndex)
     val nextScene = scenes.getOrNull(sceneIndex + 1)
     val nextActionLabel = remember(scene, nextScene) {
@@ -130,6 +142,7 @@ fun SceneTakesScreen(
     var previewTake by remember { mutableStateOf<Take?>(null) }
     var takePendingDelete by remember { mutableStateOf<Take?>(null) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var editorStatusBanner by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
@@ -310,15 +323,96 @@ fun SceneTakesScreen(
     }
 
     if (showEditDialog && scene != null) {
+        val previousShot = remember(scenes, scene.id) {
+            ScriptReaderFormatter.previousShotInGroup(scenes, scene.id)
+        }
+        val sceneVoiceLabel = scene.voiceName
+            ?: scene.voiceId?.let { id -> scriptVoices.firstOrNull { it.id == id }?.name }
         SceneEditorDialog(
+            editorSessionKey = scene.id,
             initialTitle = scene.title,
             initialScript = scene.rawScript,
-            dialogTitle = "Edit Scene",
-            onDismiss = { showEditDialog = false },
+            dialogTitle = scene.shotNumber?.let { "Edit Shot $it" } ?: "Edit Scene",
+            shotStatusBanner = editorStatusBanner,
+            isAiBusy = isEditorAiBusy,
+            settings = settings,
+            hasProAccess = hasProAccess,
+            activeVoiceName = sceneVoiceLabel,
+            canMergeWithPrevious = previousShot != null,
+            previousShotLabel = previousShot?.shotNumber?.let { "Shot $it" },
+            currentShotTakeCount = scene.takes.size,
+            onRequestProUpgrade = { viewModel.openScriptingPaywall() },
+            onAiEnhance = { action, title, script, onScriptReady, onHooksReady ->
+                viewModel.enhanceEditorScript(
+                    action = action,
+                    title = title,
+                    currentScript = script,
+                    voiceId = scene.voiceId,
+                    onScriptReady = onScriptReady,
+                    onHooksReady = onHooksReady,
+                )
+            },
+            onAiCustomEdit = { instruction, title, script, onScriptReady ->
+                viewModel.reviseEditorScript(
+                    title = title,
+                    currentScript = script,
+                    instruction = instruction,
+                    sceneQuotaKey = "scene-${scene.id}",
+                    targetShotId = scene.shotId ?: scene.shotNumber?.toString(),
+                    voiceId = scene.voiceId,
+                    onScriptReady = onScriptReady,
+                )
+            },
+            onSplitShot = { title, script, caretIndex ->
+                viewModel.splitShotAtCaret(
+                    sceneId = scene.id,
+                    title = title,
+                    rawScript = script,
+                    caretIndex = caretIndex,
+                    onSplitComplete = { outcome ->
+                        editorStatusBanner = "Split into Shot ${outcome.firstShot.shotNumber} & Shot ${outcome.secondShot.shotNumber} — editing Shot ${outcome.secondShot.shotNumber}"
+                        activeSceneId = outcome.secondShot.id
+                    },
+                )
+            },
+            onMergeWithPrevious = if (previousShot != null) {
+                { currentRawScript ->
+                    viewModel.mergeShotWithPrevious(
+                        sceneId = scene.id,
+                        currentRawScriptOverride = currentRawScript,
+                        onMergeComplete = { outcome ->
+                            editorStatusBanner = if (outcome.remainingShotsInScene == 1) {
+                                "Merged back into 1 shot"
+                            } else {
+                                "Merged into Shot ${outcome.mergedShot.shotNumber ?: 1}"
+                            }
+                            activeSceneId = outcome.mergedShot.id
+                        },
+                    )
+                }
+            } else {
+                null
+            },
+            onDismiss = {
+                showEditDialog = false
+                editorStatusBanner = null
+            },
             onSave = { title, script ->
                 viewModel.updateScene(scene.id, title, script)
                 showEditDialog = false
+                editorStatusBanner = null
             },
+        )
+    }
+
+    if (showScriptingPaywall) {
+        StudioPaywallSheet(
+            billingState = billingState,
+            headline = "Unlock AI Scripting & Voices",
+            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices with Prod Pro Studio.",
+            onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
+            onRestorePurchases = viewModel::restoreStudioPurchases,
+            onDismiss = viewModel::dismissScriptingPaywall,
         )
     }
 }
@@ -350,13 +444,13 @@ private fun SceneSummaryHeader(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     scene.startDirections.forEach {
-                        DirectionBadge("START: $it", DirectionStartAmber, maxLines = 4)
+                        DirectionPill(Direction.START, it, maxLines = 4)
                     }
                     scene.cueMarkers.forEach {
-                        DirectionBadge("CUE: ${it.text}", DirectionCueViolet, maxLines = 4)
+                        DirectionPill(Direction.CUE, it.text, maxLines = 4)
                     }
                     scene.endDirections.forEach {
-                        DirectionBadge("END: $it", DirectionEndCyan, maxLines = 4)
+                        DirectionPill(Direction.END, it, maxLines = 4)
                     }
                 }
             }
@@ -829,7 +923,7 @@ private fun SceneTakesScreenPreview() {
         shotNumber = 1,
         totalShotsInScene = 3,
     )
-    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+    ProdProTheme {
         Scaffold(
             topBar = {
                 TopAppBar(

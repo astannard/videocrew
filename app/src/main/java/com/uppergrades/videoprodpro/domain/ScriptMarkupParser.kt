@@ -23,6 +23,7 @@ data class ParsedScript(
     val endHoldSeconds: Float = 0f,
     val preserveSilence: Boolean = false,
     val timelineActions: List<TimelineAction> = emptyList(),
+    val voiceId: String? = null,
 )
 
 data class ParsedShot(
@@ -184,6 +185,7 @@ object ScriptMarkupParser {
                 zoomRatio = shotZoom,
                 wpm = shotWpm,
                 preserveSilence = shotPreserveSilence,
+                voiceId = sceneHeader.voiceId,
                 body = innerBody,
             )
             val parsedShot = parse(standaloneRaw, transitionCatalog)
@@ -219,6 +221,7 @@ object ScriptMarkupParser {
         var startHoldSeconds = 0f
         var endHoldSeconds = 0f
         var preserveSilence = false
+        var voiceId: String? = null
 
         val startDirections = mutableListOf<String>()
         val endDirections = mutableListOf<String>()
@@ -231,11 +234,12 @@ object ScriptMarkupParser {
                 val idx = line.indexOf(':')
                 if (idx <= 0) continue
                 val key = line.substring(0, idx).trim().lowercase()
-                val value = line.substring(idx + 1).trim().trim('"', '\'')
+                val value = line.substring(idx + 1).trim().trim('"', '\'').decodeHtmlEntities()
                 if (value.isBlank()) continue
                 when (key) {
                     "title", "scene" -> if (title == null) title = value
                     "topic", "subject" -> if (topic == null) topic = value
+                    "voice", "voice_id", "script_voice" -> if (voiceId == null) voiceId = value
                     "output", "target_file", "target_video_file", "target video file", "file" -> {
                         if (targetFileName == null) targetFileName = value
                     }
@@ -705,6 +709,7 @@ object ScriptMarkupParser {
             endHoldSeconds = endHoldSeconds,
             preserveSilence = preserveSilence,
             timelineActions = resolvedTimeline,
+            voiceId = voiceId?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -780,7 +785,7 @@ object ScriptMarkupParser {
         for (m in htmlAttributeRegex.findAll(rawAttrs)) {
             val key = m.groupValues[1].lowercase()
             val value = m.groupValues[2].ifEmpty { m.groupValues[3].ifEmpty { m.groupValues[4] } }
-            result[key] = value.trim()
+            result[key] = value.trim().decodeHtmlEntities()
         }
         return result
     }
@@ -898,11 +903,13 @@ object ScriptMarkupParser {
         zoomRatio: Float?,
         wpm: Int?,
         preserveSilence: Boolean = false,
+        voiceId: String? = null,
         body: String,
     ): String {
         val fm = buildList {
             add("title: $title")
             topic?.takeIf { it.isNotBlank() }?.let { add("topic: $it") }
+            voiceId?.takeIf { it.isNotBlank() }?.let { add("voice: $it") }
             outputFileName?.takeIf { it.isNotBlank() }?.let { add("output: $it") }
             cameraFront?.let { add("camera: ${if (it) "front" else "rear"}") }
             zoomRatio?.let { add("zoom: ${formatZoomLabel(it)}") }
@@ -967,6 +974,7 @@ object ScriptMarkupParser {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString(" ")
+            .decodeHtmlEntities()
     }
 
     private fun cleanTextSegment(segment: String): String {
@@ -984,7 +992,7 @@ object ScriptMarkupParser {
         result = mdBoldItalicRegex.replace(result, "$2")
         result = mdBoldRegex.replace(result, "$2")
         result = mdItalicRegex.replace(result, "$2")
-        return result
+        return result.decodeHtmlEntities()
     }
 
     private fun normalizeParagraphSpacing(text: String): String {
@@ -1007,4 +1015,36 @@ object ScriptMarkupParser {
         }
         return result.toString().trim()
     }
+}
+
+private val HTML_NAMED_ENTITIES = mapOf(
+    "&lt;" to "<",
+    "&gt;" to ">",
+    "&quot;" to "\"",
+    "&#39;" to "'",
+    "&apos;" to "'",
+    "&nbsp;" to " ",
+)
+
+private val HTML_DECIMAL_ENTITY_REGEX = Regex("&#(\\d+);")
+private val HTML_HEX_ENTITY_REGEX = Regex("&#[xX]([0-9a-fA-F]+);")
+
+/**
+ * Decodes common HTML/XML entities once at parse time (pure JVM-safe so unit tests run
+ * without Android framework dependencies). Decodes `&amp;` last so `&amp;lt;` becomes `&lt;`.
+ */
+fun String.decodeHtmlEntities(): String {
+    if ('&' !in this) return this
+    var s = HTML_DECIMAL_ENTITY_REGEX.replace(this) { m ->
+        val code = m.groupValues[1].toIntOrNull()
+        if (code != null && code in 0..0xFFFF) code.toChar().toString() else m.value
+    }
+    s = HTML_HEX_ENTITY_REGEX.replace(s) { m ->
+        val code = m.groupValues[1].toIntOrNull(16)
+        if (code != null && code in 0..0xFFFF) code.toChar().toString() else m.value
+    }
+    for ((entity, replacement) in HTML_NAMED_ENTITIES) {
+        if (entity in s) s = s.replace(entity, replacement)
+    }
+    return s.replace("&amp;", "&")
 }

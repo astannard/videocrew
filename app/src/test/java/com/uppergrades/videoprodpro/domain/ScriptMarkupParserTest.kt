@@ -359,4 +359,73 @@ class ScriptMarkupParserTest {
         val parsed = ScriptMarkupParser.parse(raw)
         assertThat(parsed.preserveSilence).isTrue()
     }
+
+    @Test
+    fun decodeHtmlEntities_decodesAmpersandQuotesAndSinglePass() {
+        assertThat("Smile &amp; look at camera".decodeHtmlEntities())
+            .isEqualTo("Smile & look at camera")
+        assertThat("Rock & roll".decodeHtmlEntities())
+            .isEqualTo("Rock & roll")
+        assertThat("&amp;lt;".decodeHtmlEntities())
+            .isEqualTo("&lt;")
+        assertThat("Say &quot;hi&quot;".decodeHtmlEntities())
+            .isEqualTo("Say \"hi\"")
+        assertThat("Don&#39;t pause &apos;now&apos;".decodeHtmlEntities())
+            .isEqualTo("Don't pause 'now'")
+    }
+
+    @Test
+    fun parseMultiShot_decodesHtmlEntitiesInDirectionsTitlesAndSpokenLines() {
+        val raw = """
+            ---
+            title: Lighting &amp; Sound
+            camera: front
+            ---
+            <shot id="1" title="Setup &amp; Check" zoom="1.0x">
+              <dir when="start">Smile &amp; look at camera</dir>
+              Keep your audio &amp; framing clean.
+              <dir when="end">Pause &amp; hold</dir>
+            </shot>
+        """.trimIndent()
+
+        val shots = ScriptMarkupParser.parseMultiShot(raw)
+        assertThat(shots).hasSize(1)
+        val shot = shots.first()
+        assertThat(shot.parentSceneTitle).isEqualTo("Lighting & Sound")
+        assertThat(shot.shotTitle).isEqualTo("Setup & Check")
+        assertThat(shot.parsedScript.startDirections).containsExactly("Smile & look at camera")
+        assertThat(shot.parsedScript.endDirections).containsExactly("Pause & hold")
+        assertThat(shot.parsedScript.spokenScript).isEqualTo("Keep your audio & framing clean.")
+    }
+
+    @Test
+    fun parseMultiShot_parsesFrontmatterVoiceIdAndPropagatesToStandaloneShots() {
+        val raw = """
+            ---
+            title: Quarterly Update
+            voice: professional_business
+            camera: front
+            ---
+            <shot id="1" title="Headline" zoom="1.0x">
+              Three operational changes cut onboarding time in half.
+            </shot>
+            <shot id="2" title="Breakdown" zoom="1.3x">
+              First, we removed manual approvals from day one.
+            </shot>
+        """.trimIndent()
+
+        val singleParsed = ScriptMarkupParser.parse(raw)
+        assertThat(singleParsed.voiceId).isEqualTo("professional_business")
+
+        val shots = ScriptMarkupParser.parseMultiShot(raw)
+        assertThat(shots).hasSize(2)
+        assertThat(shots[0].parsedScript.voiceId).isEqualTo("professional_business")
+        assertThat(shots[1].parsedScript.voiceId).isEqualTo("professional_business")
+
+        // Round-tripping each standalone shot preserves the shared scene voice
+        assertThat(ScriptMarkupParser.parse(shots[0].standaloneRawScript).voiceId)
+            .isEqualTo("professional_business")
+        assertThat(ScriptMarkupParser.parse(shots[1].standaloneRawScript).voiceId)
+            .isEqualTo("professional_business")
+    }
 }

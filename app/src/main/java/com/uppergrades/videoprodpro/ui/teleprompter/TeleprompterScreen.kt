@@ -136,7 +136,7 @@ import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioRecordRed
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
-import com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme
+import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -2161,7 +2161,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 )
 @Composable
 private fun TeleprompterDirectionBannerPreview() {
-    VideoProdProTheme {
+    ProdProTheme {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2459,7 +2459,7 @@ private fun TeleprompterVpmlPreview() {
         "Here is the exact rule the examiner is looking for..."
     val blocks = buildScriptDisplayBlocks(spoken, sampleActions)
 
-    VideoProdProTheme {
+    ProdProTheme {
         Box(
             modifier = Modifier
                 .fillMaxSize()

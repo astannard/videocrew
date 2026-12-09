@@ -11,6 +11,7 @@ import com.uppergrades.videoprodpro.data.PreferencesRepository
 import com.uppergrades.videoprodpro.data.SceneRepository
 import com.uppergrades.videoprodpro.data.TakeStorageManager
 import com.uppergrades.videoprodpro.data.TransitionCatalog
+import com.uppergrades.videoprodpro.data.VoiceRepository
 import com.uppergrades.videoprodpro.domain.FirebaseManagedAiAuthProvider
 import com.uppergrades.videoprodpro.domain.HttpManagedAiTransport
 import com.uppergrades.videoprodpro.domain.ManagedAiTransport
@@ -25,6 +26,7 @@ class AppContainer(application: Application) {
     val introRepository = IntroRepository(application)
     val outroRepository = OutroRepository(application)
     val musicRepository = MusicRepository(application)
+    val voiceRepository = VoiceRepository(application)
     val preferencesRepository = PreferencesRepository(application)
     val entitlementRepository = EntitlementRepository(application)
     val playBillingManager = PlayBillingManager(application, entitlementRepository)
@@ -64,6 +66,9 @@ class VideoProdProApp : Application() {
         }
         appScope.launch {
             container.musicRepository.load()
+        }
+        appScope.launch {
+            container.voiceRepository.load()
         }
         appScope.launch {
             container.sceneRepository.scenes.collect { scenes ->

@@ -26,13 +26,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -70,6 +73,7 @@ import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.ScriptReadSegment
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.domain.VpmlShotEditor
+import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
 import com.uppergrades.videoprodpro.ui.scenes.AiScriptStudioDialog
 import com.uppergrades.videoprodpro.ui.scenes.SceneEditorDialog
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
@@ -89,21 +93,31 @@ fun SceneScriptScreen(
     onBack: () -> Unit,
     onFilmScene: (String) -> Unit,
     onOpenSceneTakes: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val allScenes by viewModel.scenes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val scriptVoices by viewModel.scriptVoices.collectAsStateWithLifecycle()
     val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
+    val showScriptingPaywall by viewModel.showScriptingPaywall.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val hasProAccess = billingState.entitlement.hasProFeatures
 
-    val scriptGroup = remember(allScenes, focusSceneId) {
-        ScriptReaderFormatter.resolveSceneGroup(allScenes, focusSceneId)
+    var activeFocusSceneId by remember(focusSceneId) { mutableStateOf(focusSceneId) }
+    val scriptGroup = remember(allScenes, activeFocusSceneId) {
+        ScriptReaderFormatter.resolveSceneGroup(allScenes, activeFocusSceneId)
     }
 
     var showDirections by remember { mutableStateOf(true) }
     var largeText by remember { mutableStateOf(false) }
-    var editingScene by remember { mutableStateOf<Scene?>(null) }
+    var editingSceneId by remember { mutableStateOf<String?>(null) }
+    var editorStatusBanner by remember { mutableStateOf<String?>(null) }
+    val editingScene = remember(allScenes, editingSceneId) {
+        editingSceneId?.let { id -> allScenes.firstOrNull { it.id == id } }
+    }
+    var shotPendingMerge by remember { mutableStateOf<Scene?>(null) }
     var showAiWholeSceneEdit by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
@@ -148,11 +162,15 @@ fun SceneScriptScreen(
                     if (scriptGroup.shots.isNotEmpty()) {
                         IconButton(
                             onClick = {
-                                viewModel.openAiEditForExistingScene(
-                                    sceneTitle = scriptGroup.title,
-                                    shots = scriptGroup.shots,
-                                )
-                                showAiWholeSceneEdit = true
+                                if (hasProAccess) {
+                                    viewModel.openAiEditForExistingScene(
+                                        sceneTitle = scriptGroup.title,
+                                        shots = scriptGroup.shots,
+                                    )
+                                    showAiWholeSceneEdit = true
+                                } else {
+                                    viewModel.openScriptingPaywall()
+                                }
                             },
                         ) {
                             Icon(
@@ -262,8 +280,12 @@ fun SceneScriptScreen(
                     val shot = scriptGroup.shots.getOrNull(idx)
                     shot?.shotNumber?.let { "Jump to Shot $it" } ?: "Jump to Shot ${idx + 1}"
                 }
+                val sceneVoiceId = scriptGroup.shots.firstNotNullOfOrNull { it.voiceId }
+                val sceneVoiceLabel = scriptGroup.shots.firstNotNullOfOrNull { it.voiceName }
+                    ?: sceneVoiceId?.let { id -> scriptVoices.firstOrNull { it.id == id }?.name }
                 ScriptSummaryHeader(
                     topic = scriptGroup.topic,
+                    voiceName = sceneVoiceLabel,
                     shotCount = scriptGroup.shots.size,
                     filmedCount = scriptGroup.filmedShotCount,
                     totalWords = scriptGroup.totalWords,
@@ -284,7 +306,7 @@ fun SceneScriptScreen(
             }
 
             itemsIndexed(scriptGroup.shots, key = { _, shot -> shot.id }) { index, shot ->
-                val isFocused = focusSceneId != null && shot.id == focusSceneId && scriptGroup.shots.size > 1
+                val isFocused = activeFocusSceneId != null && shot.id == activeFocusSceneId && scriptGroup.shots.size > 1
                 ShotScriptCard(
                     shot = shot,
                     index = index,
@@ -293,9 +315,28 @@ fun SceneScriptScreen(
                     showDirections = showDirections,
                     largeText = largeText,
                     isHighlighted = isFocused,
+                    canMergeWithPrevious = index > 0,
+                    onMergeWithPrevious = if (index > 0) {
+                        {
+                            if (shot.takes.isNotEmpty()) {
+                                shotPendingMerge = shot
+                            } else {
+                                viewModel.mergeShotWithPrevious(shot.id) { outcome ->
+                                    if (shot.id == activeFocusSceneId) {
+                                        activeFocusSceneId = outcome.mergedShot.id
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     onFilm = { onFilmScene(shot.id) },
                     onOpenTakes = { onOpenSceneTakes(shot.id) },
-                    onEdit = { editingScene = shot },
+                    onEdit = {
+                        editorStatusBanner = null
+                        editingSceneId = shot.id
+                    },
                 )
             }
         }
@@ -306,17 +347,33 @@ fun SceneScriptScreen(
             sceneTitle = scriptGroup.title,
             existingShots = scriptGroup.shots,
         )
+        val shotVoiceId = shot.voiceId ?: scriptGroup.shots.firstNotNullOfOrNull { it.voiceId }
+        val shotVoiceLabel = shot.voiceName
+            ?: scriptGroup.shots.firstNotNullOfOrNull { it.voiceName }
+            ?: shotVoiceId?.let { id -> scriptVoices.firstOrNull { it.id == id }?.name }
+        val previousShot = remember(allScenes, shot.id) {
+            ScriptReaderFormatter.previousShotInGroup(allScenes, shot.id)
+        }
         SceneEditorDialog(
+            editorSessionKey = shot.id,
             initialTitle = shot.title,
             initialScript = shot.rawScript,
-            dialogTitle = "Edit Shot Script",
+            dialogTitle = shot.shotNumber?.let { "Edit Shot $it Script" } ?: "Edit Shot Script",
+            shotStatusBanner = editorStatusBanner,
             isAiBusy = isEditorAiBusy,
             settings = settings,
+            hasProAccess = hasProAccess,
+            activeVoiceName = shotVoiceLabel,
+            canMergeWithPrevious = previousShot != null,
+            previousShotLabel = previousShot?.shotNumber?.let { "Shot $it" },
+            currentShotTakeCount = shot.takes.size,
+            onRequestProUpgrade = { viewModel.openScriptingPaywall() },
             onAiEnhance = { action, title, script, onScriptReady, onHooksReady ->
                 viewModel.enhanceEditorScript(
                     action = action,
                     title = title,
                     currentScript = script,
+                    voiceId = shotVoiceId,
                     onScriptReady = onScriptReady,
                     onHooksReady = onHooksReady,
                 )
@@ -328,13 +385,86 @@ fun SceneScriptScreen(
                     instruction = instruction,
                     sceneQuotaKey = sceneQuotaKey,
                     targetShotId = shot.shotId ?: shot.shotNumber?.toString(),
+                    voiceId = shotVoiceId,
                     onScriptReady = onScriptReady,
                 )
             },
-            onDismiss = { editingScene = null },
+            onSplitShot = { title, script, caretIndex ->
+                viewModel.splitShotAtCaret(
+                    sceneId = shot.id,
+                    title = title,
+                    rawScript = script,
+                    caretIndex = caretIndex,
+                    onSplitComplete = { outcome ->
+                        editorStatusBanner = "Split into Shot ${outcome.firstShot.shotNumber} & Shot ${outcome.secondShot.shotNumber} — editing Shot ${outcome.secondShot.shotNumber}"
+                        editingSceneId = outcome.secondShot.id
+                    },
+                )
+            },
+            onMergeWithPrevious = if (previousShot != null) {
+                { currentRawScript ->
+                    viewModel.mergeShotWithPrevious(
+                        sceneId = shot.id,
+                        currentRawScriptOverride = currentRawScript,
+                        onMergeComplete = { outcome ->
+                            if (shot.id == activeFocusSceneId) {
+                                activeFocusSceneId = outcome.mergedShot.id
+                            }
+                            editorStatusBanner = if (outcome.remainingShotsInScene == 1) {
+                                "Merged back into 1 shot"
+                            } else {
+                                "Merged into Shot ${outcome.mergedShot.shotNumber ?: 1}"
+                            }
+                            editingSceneId = outcome.mergedShot.id
+                        },
+                    )
+                }
+            } else {
+                null
+            },
+            onDismiss = {
+                editingSceneId = null
+                editorStatusBanner = null
+            },
             onSave = { title, script ->
                 viewModel.updateScene(shot.id, title, script)
-                editingScene = null
+                editingSceneId = null
+                editorStatusBanner = null
+            },
+        )
+    }
+
+    shotPendingMerge?.let { shot ->
+        val prevLabel = ScriptReaderFormatter.previousShotInGroup(allScenes, shot.id)
+            ?.shotNumber?.let { "Shot $it" } ?: "the previous shot"
+        AlertDialog(
+            onDismissRequest = { shotPendingMerge = null },
+            title = { Text("Merge into $prevLabel?") },
+            text = {
+                Text(
+                    "\"${shot.title}\" has ${shot.takes.size} recorded ${if (shot.takes.size == 1) "take" else "takes"}. " +
+                        "Merging it into $prevLabel will remove this shot's takes. " +
+                        "Videos already exported to Photos will remain safe.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.mergeShotWithPrevious(shot.id) { outcome ->
+                            if (shot.id == activeFocusSceneId) {
+                                activeFocusSceneId = outcome.mergedShot.id
+                            }
+                        }
+                        shotPendingMerge = null
+                    },
+                ) {
+                    Text("Merge Shot", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { shotPendingMerge = null }) {
+                    Text("Cancel")
+                }
             },
         )
     }
@@ -344,6 +474,9 @@ fun SceneScriptScreen(
             studioState = aiStudioState,
             settings = settings,
             billingState = billingState,
+            voices = scriptVoices,
+            onSelectVoice = viewModel::selectStudioVoice,
+            onRewriteInVoice = viewModel::rewriteSceneInVoice,
             onGenerateScript = { _, _, _, _ -> },
             onGenerateHooks = { _, _, _ -> },
             onSwitchToAutoCloud = { onDone -> viewModel.switchToAutoCloudEngine(onDone) },
@@ -355,6 +488,7 @@ fun SceneScriptScreen(
                 viewModel.dismissUpgradePaywall()
                 viewModel.clearAiStudioState()
                 showAiWholeSceneEdit = false
+                onOpenSettings()
             },
             onDraftVpmlChange = viewModel::updateStudioDraftVpml,
             onUndoVarietyRewrite = viewModel::undoStudioVarietyRewrite,
@@ -373,11 +507,27 @@ fun SceneScriptScreen(
             },
         )
     }
+
+    if (showScriptingPaywall) {
+        StudioPaywallSheet(
+            billingState = billingState,
+            headline = "Unlock AI Scripting & Voices",
+            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices with Prod Pro Studio.",
+            onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
+            onRestorePurchases = viewModel::restoreStudioPurchases,
+            onUseOwnApiKey = {
+                viewModel.dismissScriptingPaywall()
+                onOpenSettings()
+            },
+            onDismiss = viewModel::dismissScriptingPaywall,
+        )
+    }
 }
 
 @Composable
 private fun ScriptSummaryHeader(
     topic: String?,
+    voiceName: String? = null,
     shotCount: Int,
     filmedCount: Int,
     totalWords: Int,
@@ -406,6 +556,25 @@ private fun ScriptSummaryHeader(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
+            }
+            if (!voiceName.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.RecordVoiceOver,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Voice: $voiceName",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
             Text(
                 text = "$filmedCount / $shotCount filmed • $totalWords words • ~${formatEstimatedTime(estimatedSeconds)}",
@@ -466,6 +635,8 @@ private fun ShotScriptCard(
     showDirections: Boolean,
     largeText: Boolean,
     isHighlighted: Boolean,
+    canMergeWithPrevious: Boolean = false,
+    onMergeWithPrevious: (() -> Unit)? = null,
     onFilm: () -> Unit,
     onOpenTakes: () -> Unit,
     onEdit: () -> Unit,
@@ -649,6 +820,18 @@ private fun ShotScriptCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (canMergeWithPrevious && onMergeWithPrevious != null) {
+                    TextButton(onClick = onMergeWithPrevious) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MergeType,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Merge Shot")
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
                 if (shot.takes.isNotEmpty()) {
                     TextButton(onClick = onOpenTakes) {
                         Icon(
@@ -862,7 +1045,7 @@ private fun SceneScriptScreenPreview() {
             totalShotsInScene = 3,
         ),
     )
-    com.uppergrades.videoprodpro.ui.theme.VideoProdProTheme {
+    com.uppergrades.videoprodpro.ui.theme.ProdProTheme {
         Scaffold(
             topBar = {
                 TopAppBar(

@@ -190,7 +190,7 @@ class WearRemoteViewModel(
             val sent = gateway.sendCommand(command)
             if (!sent) {
                 _uiState.value = _uiState.value.copy(
-                    connectionWarning = "Phone not reachable. Open VideoProdPro on your phone.",
+                    connectionWarning = "Phone not reachable. Open Prod Pro on your phone.",
                 )
             } else {
                 _uiState.value = _uiState.value.copy(connectionWarning = null)

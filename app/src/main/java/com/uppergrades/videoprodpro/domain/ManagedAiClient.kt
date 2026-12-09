@@ -153,6 +153,10 @@ object ManagedAiProxyCodec {
                 )
             }
             request.sceneQuotaKey?.takeIf { it.isNotBlank() }?.let { put("sceneQuotaKey", it) }
+            request.voiceName?.trim()?.takeIf { it.isNotBlank() }?.let { put("voiceName", it.take(60)) }
+            request.voiceInstructions?.trim()?.takeIf { it.isNotBlank() }?.let {
+                put("voiceInstructions", it.take(600))
+            }
             put("installId", entitlement.installId)
             entitlement.activeProductId?.let { put("productId", it) }
             entitlement.activePurchaseToken?.let { put("purchaseToken", it) }

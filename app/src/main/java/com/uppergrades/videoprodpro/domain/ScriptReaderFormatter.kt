@@ -130,6 +130,19 @@ object ScriptReaderFormatter {
     }
 
     /**
+     * Returns the immediately preceding shot in the same multi-shot scene group as [sceneId],
+     * or null if [sceneId] is a standalone scene or the first shot in its group.
+     */
+    fun previousShotInGroup(scenes: List<Scene>, sceneId: String?): Scene? {
+        if (sceneId.isNullOrBlank()) return null
+        val index = scenes.indexOfFirst { it.id == sceneId }
+        if (index <= 0) return null
+        val group = contiguousGroupAt(scenes, index)
+        val indexInGroup = group.indexOfFirst { it.id == sceneId }
+        return if (indexInGroup > 0) group[indexInGroup - 1] else null
+    }
+
+    /**
      * Resolves which shots belong together in the shot-by-shot script reader.
      * - When [focusSceneId] is null, returns all scenes in order.
      * - When the focused scene belongs to a multi-shot group (`parentSceneTitle != null`),

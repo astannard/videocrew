@@ -1,8 +1,46 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+val releaseStoreFilePath = (
+    System.getenv("RELEASE_STORE_FILE")
+        ?: providers.gradleProperty("RELEASE_STORE_FILE").orNull
+        ?: localProps.getProperty("releaseStoreFile")
+        ?: ""
+    ).trim()
+val releaseStorePassword = (
+    System.getenv("RELEASE_STORE_PASSWORD")
+        ?: providers.gradleProperty("RELEASE_STORE_PASSWORD").orNull
+        ?: localProps.getProperty("releaseStorePassword")
+        ?: ""
+    ).trim()
+val releaseKeyAlias = (
+    System.getenv("RELEASE_KEY_ALIAS")
+        ?: providers.gradleProperty("RELEASE_KEY_ALIAS").orNull
+        ?: localProps.getProperty("releaseKeyAlias")
+        ?: ""
+    ).trim()
+val releaseKeyPassword = (
+    System.getenv("RELEASE_KEY_PASSWORD")
+        ?: providers.gradleProperty("RELEASE_KEY_PASSWORD").orNull
+        ?: localProps.getProperty("releaseKeyPassword")
+        ?: ""
+    ).trim()
+val hasReleaseSigning = releaseStoreFilePath.isNotEmpty() &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty() &&
+    rootProject.file(releaseStoreFilePath).exists()
 
 android {
     namespace = "com.uppergrades.videoprodpro.wear"
@@ -15,12 +53,27 @@ android {
         applicationId = "com.uppergrades.videoprodpro"
         minSdk = 30
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        // Wear OS uses 200xxx so Play Console accepts both Phone (100xxx) and Wear bundles
+        versionCode = 200001
+        versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")

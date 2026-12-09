@@ -425,4 +425,58 @@ class AiScriptAssistantTest {
         assertEquals(baseVpml, custom.vpmlScript)
         assertTrue(custom.note?.contains("Cloud AI or Gemini Nano") == true)
     }
+
+    @Test
+    fun aiPromptBuilder_injectsScriptVoiceForCloudAndNano() {
+        val voice = com.uppergrades.videoprodpro.data.BuiltInScriptVoices.findById(
+            com.uppergrades.videoprodpro.data.BuiltInScriptVoices.ID_PROFESSIONAL_BUSINESS,
+        )!!
+        val req = AiScriptRequest(
+            action = AiScriptAction.GENERATE_FROM_IDEA,
+            topicOrTitle = "Q3 Product Rollout",
+            notesOrScript = "- Faster setup\n- Clearer reporting",
+            targetDurationSec = 45,
+            tone = voice.effectiveTone,
+            voiceId = voice.id,
+            voiceName = voice.name,
+            voiceInstructions = voice.toCloudPromptInstructions(),
+        )
+
+        val cloudPrompt = AiPromptBuilder.buildPrompt(req, forCloud = true)
+        assertTrue(cloudPrompt.contains("## Script Voice"))
+        assertTrue(cloudPrompt.contains("Voice: Professional Business"))
+        assertTrue(cloudPrompt.contains("Avoid: slang"))
+
+        val nanoPrompt = AiPromptBuilder.buildPrompt(req, forCloud = false)
+        assertTrue(nanoPrompt.contains("- Script Voice (Professional Business):"))
+
+        val reviseReq = req.copy(
+            action = AiScriptAction.REVISE_SCRIPT,
+            notesOrScript = "---\ntitle: Q3 Product Rollout\n---\n<shot id=\"1\" zoom=\"1.0x\">Hello.</shot>",
+            editInstruction = "Rewrite in the selected voice",
+        )
+        val reviseCloud = AiPromptBuilder.buildPrompt(reviseReq, forCloud = true)
+        assertTrue(reviseCloud.contains("## Script Voice"))
+        assertTrue(reviseCloud.contains("Voice: Professional Business"))
+    }
+
+    @Test
+    fun vpmlShotEditor_reconstructMultiShotVpmlPreservesSharedSceneVoice() {
+        val shot = com.uppergrades.videoprodpro.data.Scene(
+            id = "v1",
+            title = "Team Update — Shot 1: Hook",
+            rawScript = "Three changes moved the needle this quarter.",
+            spokenScript = "Three changes moved the needle this quarter.",
+            parentSceneTitle = "Team Update",
+            shotNumber = 1,
+            shotId = "1",
+            voiceId = "professional_business",
+            voiceName = "Professional Business",
+        )
+
+        val reconstructed = VpmlShotEditor.reconstructMultiShotVpml("Team Update", listOf(shot))
+        assertTrue(reconstructed.contains("voice: professional_business"))
+        val reparsed = ScriptMarkupParser.parseMultiShot(reconstructed)
+        assertEquals("professional_business", reparsed.first().parsedScript.voiceId)
+    }
 }

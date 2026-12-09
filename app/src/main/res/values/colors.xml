@@ -1,5 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Prod Pro brand colours. Values match ui/theme/Color.kt and brand/tokens.json. -->
 <resources>
+    <!-- Surfaces and text (Studio = dark theme, the default) -->
+    <color name="prodpro_bg">#FF0E1117</color>
+    <color name="prodpro_surface">#FF171C24</color>
+    <color name="prodpro_surface_raised">#FF1F2733</color>
+    <color name="prodpro_line">#FF2C3644</color>
+    <color name="prodpro_ink">#FFF2F5F9</color>
+    <color name="prodpro_ink_muted">#FF9AA6B6</color>
+
+    <!-- Brand -->
+    <color name="prodpro_sky">#FF5BC4FF</color>
+    <color name="prodpro_on_sky">#FF04263D</color>
+    <color name="prodpro_sky_deep">#FF12395A</color>
+    <color name="prodpro_take">#FF4A3200</color>
+    <color name="prodpro_on_take">#FFFFD9A0</color>
+    <color name="prodpro_rec">#FFFF3B5C</color>
+    <color name="prodpro_rec_ink">#FFFF5C77</color>
+
+    <!-- Direction Strip: START, CUE, END, ZOOM -->
+    <color name="prodpro_dir_start">#FFF5B82E</color>
+    <color name="prodpro_dir_start_tint">#FF2A2108</color>
+    <color name="prodpro_dir_cue">#FFD39BF0</color>
+    <color name="prodpro_dir_cue_tint">#FF261A2E</color>
+    <color name="prodpro_dir_end">#FF2EC4D6</color>
+    <color name="prodpro_dir_end_tint">#FF0C2A2F</color>
+    <color name="prodpro_dir_zoom">#FF3DD68C</color>
+    <color name="prodpro_dir_zoom_tint">#FF0F2A1E</color>
+
+    <!-- Launcher icon background -->
+    <color name="ic_launcher_background">#FF0E1117</color>
+
+    <!-- Retained legacy colours -->
     <color name="purple_200">#FFBB86FC</color>
     <color name="purple_500">#FF6200EE</color>
     <color name="purple_700">#FF3700B3</color>

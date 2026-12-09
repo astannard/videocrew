@@ -41,7 +41,8 @@ import com.uppergrades.videoprodpro.domain.ParsedScript
 import com.uppergrades.videoprodpro.domain.ScriptMarkupParser
 import com.uppergrades.videoprodpro.domain.ScriptReadSegment
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
-import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
+import com.uppergrades.videoprodpro.ui.components.Direction
+import com.uppergrades.videoprodpro.ui.components.DirectionPill
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
@@ -328,9 +329,8 @@ private fun VisualShotPreviewCard(
                 ) {
                     parsed.startDirections.forEach { dir ->
                         DirectionPill(
-                            tag = "START",
+                            direction = Direction.START,
                             text = dir,
-                            accent = DirectionStartAmber,
                             icon = Icons.Default.PlayArrow,
                         )
                     }
@@ -359,9 +359,8 @@ private fun VisualShotPreviewCard(
                             }
                             is ScriptReadSegment.InlineCue -> {
                                 DirectionPill(
-                                    tag = if (segment.isZoom) "ZOOM" else "CUE",
+                                    direction = if (segment.isZoom) Direction.ZOOM else Direction.CUE,
                                     text = segment.label,
-                                    accent = if (segment.isZoom) StudioTertiary else DirectionCueViolet,
                                     icon = if (segment.isZoom) Icons.Default.ZoomIn else null,
                                 )
                             }
@@ -378,9 +377,8 @@ private fun VisualShotPreviewCard(
                 ) {
                     parsed.endDirections.forEach { dir ->
                         DirectionPill(
-                            tag = "END",
+                            direction = Direction.END,
                             text = dir,
-                            accent = DirectionEndCyan,
                             icon = Icons.Default.Flag,
                         )
                     }
@@ -419,53 +417,6 @@ private fun ColoredMarkupPill(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = accent,
-            )
-        }
-    }
-}
-
-@Composable
-private fun DirectionPill(
-    tag: String,
-    text: String,
-    accent: Color,
-    icon: ImageVector? = null,
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = accent.copy(alpha = 0.13f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            Surface(
-                shape = RoundedCornerShape(5.dp),
-                color = accent.copy(alpha = 0.22f),
-            ) {
-                Text(
-                    text = tag,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = accent,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                )
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
             )
         }
     }

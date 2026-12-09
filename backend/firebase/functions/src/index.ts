@@ -205,6 +205,14 @@ export const generateScript = onRequest(
         typeof body.sceneQuotaKey === "string"
           ? body.sceneQuotaKey.trim().slice(0, 120)
           : undefined;
+      const voiceName =
+        typeof body.voiceName === "string"
+          ? body.voiceName.trim().slice(0, 60) || undefined
+          : undefined;
+      const voiceInstructions =
+        typeof body.voiceInstructions === "string"
+          ? body.voiceInstructions.trim().slice(0, 600) || undefined
+          : undefined;
 
       if (!topicOrTitle && !notesOrScript) {
         throw new HttpError(400, "EMPTY_INPUT", "Provide a topic or script notes.");
@@ -224,6 +232,8 @@ export const generateScript = onRequest(
         editInstruction,
         targetShotIds,
         sceneQuotaKey,
+        voiceName,
+        voiceInstructions,
       };
 
       const isSingleShotEdit =
@@ -287,7 +297,7 @@ export const generateScript = onRequest(
           message:
             reservation.quota.tier === "STUDIO"
               ? "You've reached your monthly Studio AI script limit (200/month). It resets automatically next cycle."
-              : "You've used all 5 free Cloud AI scripts. Upgrade to VideoProdPro Studio for 200 scripts/month.",
+              : "You've used all 5 free Cloud AI scripts. Upgrade to Prod Pro Studio for 200 scripts/month.",
           quota: reservation.quota,
           ...(shotEditAllowance ? { shotEditAllowance } : {}),
         });

@@ -22,6 +22,48 @@ val managedAiEndpointUrl = (
         ?: ""
     ).trim().replace("\"", "\\\"")
 
+val privacyPolicyUrl = (
+    providers.gradleProperty("PRIVACY_POLICY_URL").orNull
+        ?: localProps.getProperty("privacyPolicyUrl")
+        ?: "https://prodpro.app/privacy"
+    ).trim().replace("\"", "\\\"")
+
+val termsOfServiceUrl = (
+    providers.gradleProperty("TERMS_OF_SERVICE_URL").orNull
+        ?: localProps.getProperty("termsOfServiceUrl")
+        ?: "https://prodpro.app/terms"
+    ).trim().replace("\"", "\\\"")
+
+val releaseStoreFilePath = (
+    System.getenv("RELEASE_STORE_FILE")
+        ?: providers.gradleProperty("RELEASE_STORE_FILE").orNull
+        ?: localProps.getProperty("releaseStoreFile")
+        ?: ""
+    ).trim()
+val releaseStorePassword = (
+    System.getenv("RELEASE_STORE_PASSWORD")
+        ?: providers.gradleProperty("RELEASE_STORE_PASSWORD").orNull
+        ?: localProps.getProperty("releaseStorePassword")
+        ?: ""
+    ).trim()
+val releaseKeyAlias = (
+    System.getenv("RELEASE_KEY_ALIAS")
+        ?: providers.gradleProperty("RELEASE_KEY_ALIAS").orNull
+        ?: localProps.getProperty("releaseKeyAlias")
+        ?: ""
+    ).trim()
+val releaseKeyPassword = (
+    System.getenv("RELEASE_KEY_PASSWORD")
+        ?: providers.gradleProperty("RELEASE_KEY_PASSWORD").orNull
+        ?: localProps.getProperty("releaseKeyPassword")
+        ?: ""
+    ).trim()
+val hasReleaseSigning = releaseStoreFilePath.isNotEmpty() &&
+    releaseStorePassword.isNotEmpty() &&
+    releaseKeyAlias.isNotEmpty() &&
+    releaseKeyPassword.isNotEmpty() &&
+    rootProject.file(releaseStoreFilePath).exists()
+
 android {
     namespace = "com.uppergrades.videoprodpro"
     compileSdk {
@@ -32,16 +74,33 @@ android {
         applicationId = "com.uppergrades.videoprodpro"
         minSdk = 33
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        // Phone uses 100xxx; Wear OS uses 200xxx so Play Console accepts both under the same applicationId
+        versionCode = 100001
+        versionName = "1.0.0"
 
         buildConfigField("String", "MANAGED_AI_ENDPOINT_URL", "\"$managedAiEndpointUrl\"")
+        buildConfigField("String", "PRIVACY_POLICY_URL", "\"$privacyPolicyUrl\"")
+        buildConfigField("String", "TERMS_OF_SERVICE_URL", "\"$termsOfServiceUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
