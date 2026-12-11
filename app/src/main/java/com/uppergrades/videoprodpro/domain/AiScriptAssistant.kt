@@ -128,6 +128,7 @@ data class AiScriptRequest(
     val voiceId: String? = null,
     val voiceName: String? = null,
     val voiceInstructions: String? = null,
+    val isTrialFollowUp: Boolean = false,
 ) {
     val isSingleShotEdit: Boolean
         get() = action == AiScriptAction.REVISE_SCRIPT &&
@@ -148,6 +149,7 @@ data class AiScriptResult(
     val originalVpmlBeforeRewrite: String? = null,
     val varietyChangesApplied: Int = 0,
     val shotEditAllowance: ShotEditAllowance? = null,
+    val quota: AiQuotaSnapshot? = null,
 )
 
 /**
@@ -245,7 +247,7 @@ camera: front
                     appendLine("- Start with YAML frontmatter containing a sharp, natural `title:`$voiceFmHint, and `camera: front`.")
                     appendLine("- Write $shotCount sequential `<shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\">` blocks.")
                     appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, fitting ${safeDuration}s at $safeWpm WPM).")
-                    appendLine("- Story arc: Shot 1 = compelling specific hook; middle shots = crisp, concrete points with real examples/insights; final shot = memorable takeaway or natural CTA.")
+                    appendLine("- Story arc: Shot 1 = compelling specific hook paired with an intentional visual opening move (such as walking into camera, stepping into frame, or raising the subject into view) inside `<dir when=\"start\" ...>`; middle shots = crisp, concrete points with real examples/insights; final shot = memorable takeaway or natural CTA.")
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
                     cloudVoiceLines.forEach { appendLine(it) }
                     appendLine("## VPML Directing Rules")
@@ -274,7 +276,7 @@ camera: front
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
                     nanoVoiceLine?.let { appendLine(it) }
                     appendLine("- ${varietyBudget.toNanoCompactPromptBlock()}")
-                    appendLine("- Include <dir when=\"start\" tone=\"${request.tone.directionTone}\"> on shot 1 and <hold sec=\"0.5\" end=\"true\" /> on the final shot.")
+                    appendLine("- Include <dir when=\"start\" tone=\"${request.tone.directionTone}\"> on shot 1 with a hook and a clear visual opening move (e.g., walking into frame or stepping into camera), and <hold sec=\"0.5\" end=\"true\" /> on the final shot.")
                     appendLine("## Format Example")
                     appendLine(example)
                     appendLine("## Topic")
@@ -293,7 +295,7 @@ camera: front
                 appendLine("- Preserve the speaker's exact voice, meaning, and wording — only break into visual beats.")
                 appendLine("- Output ONLY raw VPML (no markdown fences or explanation).")
                 appendLine("- Split into sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks of ~${wordsPerShot} words each, breaking at natural thought boundaries.")
-                appendLine("- Add concise <dir when=\"start\" tone=\"${request.tone.directionTone}\"> cues and <hold sec=\"0.6\" end=\"true\" /> on the last shot.")
+                appendLine("- Add concise <dir when=\"start\" tone=\"${request.tone.directionTone}\"> cues (opening Shot 1 with a strong hook and an intentional visual move such as walking into camera or stepping into frame) and <hold sec=\"0.6\" end=\"true\" /> on the last shot.")
                 if (forCloud) {
                     cloudVoiceLines.forEach { appendLine(it) }
                     appendLine("## Transition Variety")
@@ -1688,9 +1690,13 @@ class AiScriptService(
 
                 if (hasManagedBackend) {
                     val effectiveEntitlement = entitlement ?: UserEntitlement()
-                    // Single-shot edits may still have free per-scene allowance on the server even
-                    // when script credits are 0; let the server enforce authoritatively.
-                    if (effectiveEntitlement.canUseManagedCloudAi || request.isSingleShotEdit) {
+                    // Single-shot edits and trial follow-ups (rewrites/hooks on a trial script)
+                    // may still be allowed on the server even when script credits are 0; let the
+                    // server enforce authoritatively.
+                    if (effectiveEntitlement.canUseManagedCloudAi ||
+                        request.isSingleShotEdit ||
+                        request.isTrialFollowUp
+                    ) {
                         val managedResult = runManagedCloudAi(
                             endpointUrl = managedEndpoint,
                             request = request,
@@ -1700,23 +1706,17 @@ class AiScriptService(
                         if (managedResult.isSuccess) return@withContext managedResult
                         val err = managedResult.exceptionOrNull()
                         if (err is ManagedAiQuotaExceededException) {
-                            // Try free on-device Gemini Nano before prompting for Studio upgrade.
-                            val nanoResult = runOnDeviceNano(request)
-                            if (nanoResult.isSuccess) return@withContext nanoResult
                             return@withContext Result.failure(err)
                         }
                         fallbackReason = err?.localizedMessage
                     } else {
-                        // Trial/monthly quota exhausted locally — try free on-device Nano, else surface quota exception.
-                        val nanoResult = runOnDeviceNano(request)
-                        if (nanoResult.isSuccess) return@withContext nanoResult
                         return@withContext Result.failure(
                             ManagedAiQuotaExceededException(
                                 quota = effectiveEntitlement.quota,
                                 message = if (effectiveEntitlement.hasStudioSubscription) {
                                     "You've reached your monthly Pro AI script limit. Quota resets automatically next billing cycle."
                                 } else {
-                                    "You've used all ${effectiveEntitlement.quota.limit} free Cloud AI scripts. Upgrade to VideoCrew Pro for 200 scripts/month."
+                                    "You've used all ${effectiveEntitlement.quota.limit} Pro trial scripts. Upgrade to VideoCrew Pro for 200 scripts/month."
                                 },
                             ),
                         )
@@ -1779,6 +1779,7 @@ class AiScriptService(
                             suggestedTitle = proxyRes.suggestedTitle.ifBlank { fallbackTitle },
                             engineUsed = AiEngineUsed.MANAGED_CLOUD,
                             hooks = hooks,
+                            quota = proxyRes.quota,
                         )
                     }
                     AiScriptAction.GENERATE_FROM_IDEA,
@@ -1794,6 +1795,7 @@ class AiScriptService(
                                 vpmlScript = vpml,
                                 suggestedTitle = VpmlSanitizer.extractTitle(vpml, proxyRes.suggestedTitle),
                                 engineUsed = AiEngineUsed.MANAGED_CLOUD,
+                                quota = proxyRes.quota,
                             ),
                             request,
                         )
@@ -1818,6 +1820,7 @@ class AiScriptService(
                                 suggestedTitle = VpmlSanitizer.extractTitle(spliced, proxyRes.suggestedTitle),
                                 engineUsed = AiEngineUsed.MANAGED_CLOUD,
                                 shotEditAllowance = proxyRes.shotEditAllowance,
+                                quota = proxyRes.quota,
                             ),
                             request,
                         )

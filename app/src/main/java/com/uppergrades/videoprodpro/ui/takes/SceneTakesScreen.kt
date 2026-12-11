@@ -86,6 +86,7 @@ import androidx.media3.ui.PlayerView
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.Take
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
+import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
 import com.uppergrades.videoprodpro.ui.scenes.SceneEditorDialog
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
@@ -119,7 +120,7 @@ fun SceneTakesScreen(
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
     val showScriptingPaywall by viewModel.showScriptingPaywall.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
-    val hasProAccess = billingState.entitlement.hasProFeatures
+    val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
 
     var activeSceneId by remember(sceneId) { mutableStateOf(sceneId) }
     val sceneIndex = scenes.indexOfFirst { it.id == activeSceneId }

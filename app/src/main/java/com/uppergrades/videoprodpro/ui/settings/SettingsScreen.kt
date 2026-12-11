@@ -91,6 +91,8 @@ import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.data.VoicePacing
 import com.uppergrades.videoprodpro.domain.NanoDownloadState
 import com.uppergrades.videoprodpro.domain.NanoModelAvailability
+import com.uppergrades.videoprodpro.analytics.PaywallSource
+import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
 import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
 import java.util.Locale
@@ -136,6 +138,7 @@ fun SettingsScreen(
         onPurchaseOffer = viewModel::launchPurchase,
         onRestorePurchases = viewModel::restorePurchases,
         onClearBillingMessages = viewModel::clearBillingMessages,
+        onLogPaywallShown = viewModel::logPaywallShown,
         onRefreshNanoStatus = viewModel::refreshNanoStatus,
         onDownloadNanoModel = viewModel::downloadNanoModel,
         onResetDefaults = viewModel::resetToDefaults,
@@ -172,6 +175,7 @@ fun SettingsScreenContent(
     onPurchaseOffer: (Activity, PlanOffer) -> Unit = { _, _ -> },
     onRestorePurchases: () -> Unit = {},
     onClearBillingMessages: () -> Unit = {},
+    onLogPaywallShown: (PaywallSource) -> Unit = {},
     onRefreshNanoStatus: () -> Unit = {},
     onDownloadNanoModel: () -> Unit = {},
     onResetDefaults: () -> Unit,
@@ -180,7 +184,7 @@ fun SettingsScreenContent(
     var showPaywallSheet by remember { mutableStateOf(false) }
     var editingVoice by remember { mutableStateOf<ScriptVoice?>(null) }
     var creatingNewVoice by remember { mutableStateOf(false) }
-    val hasProAccess = billingState.entitlement.hasProFeatures
+    val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
     var wpmText by remember { mutableStateOf(settings.targetWordsPerMinute.toString()) }
     var cutSecText by remember {
         mutableStateOf(String.format(Locale.US, "%.1f", settings.targetSecondsPerCut))
@@ -317,9 +321,9 @@ fun SettingsScreenContent(
 
                     Text(
                         text = if (billingState.entitlement.hasStudioSubscription) {
-                            "Managed Cloud AI scripting (200 scripts/month) and all Pro studio tools are active — no API key needed."
+                            "Managed Cloud AI scripting (200 scripts/month), Auto-Direct and Script Voices are active — no API key needed."
                         } else {
-                            "Get 200 managed Cloud AI scripts/month with zero API key setup, plus Assembly Studio, Audio Polish, Captions, and Wear OS remote."
+                            "Turn rough notes into directed multi-shot scripts, Auto-Direct shots, and rewrite with Script Voices (200 scripts/month, 7-day free trial). Filming, assembly and captions stay free and unlimited."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -348,6 +352,7 @@ fun SettingsScreenContent(
                             Button(
                                 onClick = {
                                     onClearBillingMessages()
+                                    onLogPaywallShown(PaywallSource.SETTINGS)
                                     showPaywallSheet = true
                                 },
                                 modifier = Modifier.weight(1.2f),
@@ -927,6 +932,7 @@ fun SettingsScreenContent(
                                             editingVoice = voice
                                         } else {
                                             onClearBillingMessages()
+                                            onLogPaywallShown(PaywallSource.LOCKED_BUTTON)
                                             showPaywallSheet = true
                                         }
                                     },
@@ -992,6 +998,7 @@ fun SettingsScreenContent(
                                                     onDefaultScriptVoiceChange(voice.id)
                                                 } else {
                                                     onClearBillingMessages()
+                                                    onLogPaywallShown(PaywallSource.LOCKED_BUTTON)
                                                     showPaywallSheet = true
                                                 }
                                             },
@@ -1023,6 +1030,7 @@ fun SettingsScreenContent(
                                 creatingNewVoice = true
                             } else {
                                 onClearBillingMessages()
+                                onLogPaywallShown(PaywallSource.LOCKED_BUTTON)
                                 showPaywallSheet = true
                             }
                         },

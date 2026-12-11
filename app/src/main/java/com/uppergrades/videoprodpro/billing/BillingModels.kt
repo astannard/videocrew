@@ -87,7 +87,17 @@ data class AiQuotaSnapshot(
     val limit: Int = BillingCatalog.FREE_TRIAL_SCRIPT_LIMIT,
     val resetAtEpochMs: Long? = null,
     val isServerSynced: Boolean = false,
+    val trialRunsUsed: Int = 0,
+    val consumedTrialRun: Boolean = false,
+    val trialRunNumber: Int? = null,
 ) {
+    val effectiveTrialRunsUsed: Int
+        get() = if (tier == SubscriptionTier.STUDIO) {
+            trialRunsUsed.coerceAtLeast(0)
+        } else {
+            maxOf(used, trialRunsUsed).coerceAtLeast(0)
+        }
+
     val remaining: Int
         get() = (limit - used).coerceAtLeast(0)
 
@@ -97,15 +107,11 @@ data class AiQuotaSnapshot(
     fun badgeSummary(): String = when (tier) {
         SubscriptionTier.STUDIO -> "Pro · $remaining/$limit AI scripts left"
         SubscriptionTier.PRO -> if (remaining > 0) {
-            "Pro · $remaining/$limit trial AI scripts"
+            ProTrialPolicy.formatRemainingRunsChip(remaining, limit)
         } else {
-            "Pro · Upgrade to VideoCrew Pro for Cloud AI"
+            "0 of $limit Pro scripts left · Upgrade for Cloud AI"
         }
-        SubscriptionTier.FREE -> if (remaining > 0) {
-            "Free Trial · $remaining/$limit AI scripts left"
-        } else {
-            "Free Trial Used · Upgrade to VideoCrew Pro"
-        }
+        SubscriptionTier.FREE -> ProTrialPolicy.formatRemainingRunsChip(remaining, limit)
     }
 }
 
@@ -133,10 +139,17 @@ data class UserEntitlement(
     val activePurchaseToken: String? = null,
     val quota: AiQuotaSnapshot = AiQuotaSnapshot(),
     val installId: String = "",
+    val deviceHash: String = "",
     val lastSyncedEpochMs: Long = 0L,
 ) {
-    val hasProFeatures: Boolean
+    val hasPaidPro: Boolean
         get() = tier == SubscriptionTier.PRO || tier == SubscriptionTier.STUDIO
+
+    val hasActiveProTrial: Boolean
+        get() = !hasPaidPro && !quota.isExhausted
+
+    val hasProFeatures: Boolean
+        get() = hasPaidPro || hasActiveProTrial
 
     val hasStudioSubscription: Boolean
         get() = tier == SubscriptionTier.STUDIO

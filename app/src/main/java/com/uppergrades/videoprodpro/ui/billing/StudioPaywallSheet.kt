@@ -57,7 +57,7 @@ import com.uppergrades.videoprodpro.billing.PlanOffer
 fun StudioPaywallSheet(
     billingState: BillingUiState,
     headline: String = "Get VideoCrew Pro",
-    subtitle: String = "Managed Cloud AI scripts with zero API key setup — plus full studio assembly.",
+    subtitle: String = "Keep turning rough notes into directed multi-shot scripts — with a 7-day free trial.",
     onPurchaseOffer: (Activity, PlanOffer) -> Unit,
     onRestorePurchases: () -> Unit,
     onUseOwnApiKey: (() -> Unit)? = null,
@@ -103,7 +103,7 @@ fun StudioPaywallSheet(
 internal fun StudioPaywallContent(
     billingState: BillingUiState,
     headline: String = "Get VideoCrew Pro",
-    subtitle: String = "Managed Cloud AI scripts with zero API key setup — plus full studio assembly.",
+    subtitle: String = "Keep turning rough notes into directed multi-shot scripts — with a 7-day free trial.",
     subscriptionOffers: List<PlanOffer> = BillingCatalog.previewOffers(),
     selectedOffer: PlanOffer = subscriptionOffers.first(),
     onSelectProductId: (String) -> Unit = {},
@@ -182,14 +182,14 @@ internal fun StudioPaywallContent(
             }
         }
 
-        // Key Studio benefits
+        // Key Pro benefits
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
-                "200 managed Cloud AI scripts, edits and hook packs every month",
-                "6 customizable Script Voices plus unlimited custom voices",
-                "Zero setup — no Google Cloud or API keys required",
-                "Full multi-shot Assembly Studio, colour match and audio polish",
-                "Burned-in captions, SRT export and Wear OS watch remote",
+                "Turn rough notes into multi-shot scripts timed to your speaking pace",
+                "Auto-Direct framing, zoom cues and natural shot variety",
+                "Script Voices and 1-tap whole-scene or single-shot rewrites",
+                "Scene edits, tighten-to-length and 3 opening hooks with opening moves",
+                "200 managed Cloud AI scripts per month — zero API key setup",
             ).forEach { benefit ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -207,6 +207,11 @@ internal fun StudioPaywallContent(
                     )
                 }
             }
+            Text(
+                text = "Filming, assembly and captions always stay free and unlimited.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
@@ -328,12 +333,23 @@ internal fun StudioPaywallContent(
                 Text("Connecting to Google Play…")
             } else {
                 val ctaLabel = if (selectedOffer.trialDescription != null) {
-                    "Start Free Trial · ${selectedOffer.formattedPrice}"
+                    "Start 7-Day Free Trial · ${selectedOffer.formattedPrice}"
                 } else {
                     "Continue · ${selectedOffer.formattedPrice}"
                 }
                 Text(ctaLabel, fontWeight = FontWeight.SemiBold)
             }
+        }
+
+        TextButton(
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "Not now",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         val renewalDisclosure = if (selectedOffer.trialDescription != null) {

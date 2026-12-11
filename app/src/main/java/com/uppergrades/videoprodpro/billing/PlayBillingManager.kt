@@ -36,7 +36,16 @@ import kotlinx.coroutines.launch
 class PlayBillingManager(
     context: Context,
     private val entitlementRepository: EntitlementRepository,
+    private val analytics: com.uppergrades.videoprodpro.analytics.ProTrialAnalytics =
+        com.uppergrades.videoprodpro.analytics.NoOpProTrialAnalytics,
 ) : PurchasesUpdatedListener {
+
+    @Volatile
+    private var lastPaywallSource: com.uppergrades.videoprodpro.analytics.PaywallSource? = null
+
+    fun setLastPaywallSource(source: com.uppergrades.videoprodpro.analytics.PaywallSource?) {
+        lastPaywallSource = source
+    }
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -403,6 +412,15 @@ class PlayBillingManager(
             primaryProductId = primaryProductId,
             primaryPurchaseToken = primaryPurchase?.purchaseToken,
         )
+
+        if (showActivatedBanner && activePurchased.isNotEmpty() && primaryProductId != null) {
+            val resolvedTier = QuotaPolicy.resolveHighestTier(allProductIds)
+            analytics.logUpgradeCompleted(
+                productId = primaryProductId,
+                tier = resolvedTier.displayName,
+                source = lastPaywallSource,
+            )
+        }
 
         val message = when {
             showActivatedBanner && studioPurchase != null ->

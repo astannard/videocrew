@@ -47,15 +47,18 @@ object QuotaPolicy {
                 limit = limit,
                 resetAtEpochMs = effectiveReset,
                 isServerSynced = isServerSynced,
+                trialRunsUsed = freeTrialUsed.coerceAtLeast(0),
             )
         } else {
             val limit = (serverLimitOverride ?: BillingCatalog.FREE_TRIAL_SCRIPT_LIMIT).coerceAtLeast(1)
+            val safeTrialUsed = freeTrialUsed.coerceAtLeast(0)
             AiQuotaSnapshot(
                 tier = tier,
-                used = freeTrialUsed.coerceAtLeast(0),
+                used = safeTrialUsed,
                 limit = limit,
                 resetAtEpochMs = null,
                 isServerSynced = isServerSynced,
+                trialRunsUsed = safeTrialUsed,
             )
         }
     }
@@ -87,6 +90,7 @@ object QuotaPolicy {
 class EntitlementRepository(
     private val context: Context,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val deviceHashProvider: DeviceHashProvider = AndroidDeviceHashProvider(context),
 ) {
 
     private object Keys {
@@ -117,12 +121,14 @@ class EntitlementRepository(
             isServerSynced = prefs[Keys.IS_SERVER_SYNCED] ?: false,
             serverLimitOverride = if (tier == SubscriptionTier.STUDIO) serverLimit else null,
         )
+        val installId = prefs[Keys.INSTALL_ID].orEmpty()
         UserEntitlement(
             tier = tier,
             activeProductId = prefs[Keys.ACTIVE_PRODUCT_ID]?.takeIf { it.isNotBlank() },
             activePurchaseToken = prefs[Keys.ACTIVE_PURCHASE_TOKEN]?.takeIf { it.isNotBlank() },
             quota = quota,
-            installId = prefs[Keys.INSTALL_ID].orEmpty(),
+            installId = installId,
+            deviceHash = deviceHashProvider.getDeviceHash(installId),
             lastSyncedEpochMs = prefs[Keys.LAST_SYNCED_MS] ?: 0L,
         )
     }
@@ -169,7 +175,7 @@ class EntitlementRepository(
             } else {
                 prefs.remove(Keys.ACTIVE_PURCHASE_TOKEN)
             }
-            // Start a fresh monthly window when newly upgrading to Studio.
+            // Start a fresh monthly window when newly upgrading to Pro.
             if (resolvedTier == SubscriptionTier.STUDIO && previousTier != SubscriptionTier.STUDIO) {
                 prefs[Keys.STUDIO_MONTHLY_USED] = 0
                 prefs[Keys.STUDIO_RESET_AT_MS] = now + BillingCatalog.MONTHLY_RESET_WINDOW_MS
@@ -190,8 +196,11 @@ class EntitlementRepository(
                 if (serverQuota.resetAtEpochMs != null && serverQuota.resetAtEpochMs > 0L) {
                     prefs[Keys.STUDIO_RESET_AT_MS] = serverQuota.resetAtEpochMs
                 }
+                if (serverQuota.trialRunsUsed > 0) {
+                    prefs[Keys.FREE_TRIAL_USED] = serverQuota.trialRunsUsed.coerceAtLeast(0)
+                }
             } else {
-                prefs[Keys.FREE_TRIAL_USED] = serverQuota.used.coerceAtLeast(0)
+                prefs[Keys.FREE_TRIAL_USED] = serverQuota.effectiveTrialRunsUsed.coerceAtLeast(0)
             }
             prefs[Keys.IS_SERVER_SYNCED] = true
             prefs[Keys.LAST_SYNCED_MS] = now

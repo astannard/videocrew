@@ -5,13 +5,18 @@ import { onMessagePublished } from "firebase-functions/v2/pubsub";
 import { defineSecret } from "firebase-functions/params";
 import { logger } from "firebase-functions";
 import {
+  checkScriptQuotaEligibility,
+  commitSuccessfulScriptQuota,
+  DeviceTrialDoc,
   EntitlementDoc,
   MONTHLY_WINDOW_MS,
+  normalizeDeviceHash,
   normalizeEntitlementDoc,
-  reserveScriptQuota,
+  QuotaResponse,
   reserveSingleShotEditQuota,
   SceneShotEditDoc,
   ShotEditAllowanceResponse,
+  TrialScriptDoc,
 } from "./quota";
 import {
   AiScriptAction,
@@ -57,19 +62,30 @@ function hashPurchaseToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
 }
 
+function hashSceneKey(sceneKey: string): string {
+  return crypto.createHash("sha256").update(sceneKey).digest("hex").slice(0, 32);
+}
+
 function entitlementDocRef(uid: string) {
   return db.collection("users").doc(uid).collection("entitlement").doc("current");
 }
 
+function deviceTrialDocRef(deviceHash: string) {
+  return db.collection("trialDevices").doc(deviceHash);
+}
+
+function trialScriptDocRef(uid: string, sceneKey: string) {
+  return db.collection("users").doc(uid).collection("trialScripts").doc(hashSceneKey(sceneKey));
+}
+
 function sceneShotEditDocRef(uid: string, sceneKey: string) {
-  const keyHash = crypto.createHash("sha256").update(sceneKey).digest("hex").slice(0, 32);
-  return db.collection("users").doc(uid).collection("sceneShotEdits").doc(keyHash);
+  return db.collection("users").doc(uid).collection("sceneShotEdits").doc(hashSceneKey(sceneKey));
 }
 
 async function authenticateRequest(req: {
   header(name: string): string | undefined;
 }): Promise<{ uid: string }> {
-  // 1. Verify Firebase App Check (Play Integrity) when enforced
+  // 1. Verify Firebase App Check (Play Integrity / App Attest) when enforced
   const enforceAppCheck = process.env.ALLOW_UNVERIFIED_APP_CHECK !== "true";
   const appCheckToken = req.header("X-Firebase-AppCheck");
   if (enforceAppCheck) {
@@ -159,10 +175,11 @@ async function syncPlayTokenIfPresent(
  * Cross-platform contract (Android & future iOS/watchOS):
  * - Auth: `Authorization: Bearer <Firebase ID Token>` + `X-Firebase-AppCheck`
  *   (Play Integrity on Android; App Attest on iOS — verified identically by Admin SDK).
- * - Request JSON accepts optional `platform: "android" | "ios"` and store-specific receipt fields
- *   (`purchaseToken` on Android; future `appStoreTransactionId` on iOS).
- * - Enforces per-user Firestore quotas (5 free / 200 Studio monthly), then invokes Gemini
- *   using the server-side Secret Manager API key.
+ * - Abuse protection: tracks `trialRunsUsed` on both `users/{uid}/entitlement/current` and
+ *   `trialDevices/{deviceHash}` so reinstalling or creating new accounts on the same device
+ *   does not reset the 5-run lifetime Pro trial.
+ * - Decrements ONLY after Gemini succeeds (never on failure). Follow-up rewrites and 3 opening
+ *   hooks on a trial script do not consume another run.
  */
 export const generateScript = onRequest(
   {
@@ -213,6 +230,7 @@ export const generateScript = onRequest(
         typeof body.voiceInstructions === "string"
           ? body.voiceInstructions.trim().slice(0, 600) || undefined
           : undefined;
+      const deviceHash = normalizeDeviceHash(body.deviceHash);
 
       if (!topicOrTitle && !notesOrScript) {
         throw new HttpError(400, "EMPTY_INPUT", "Provide a topic or script notes.");
@@ -251,60 +269,79 @@ export const generateScript = onRequest(
         );
       }
 
-      // Atomically check & reserve quota in Firestore:
-      // - Full scripts & whole-scene edits: 1 script credit
-      // - Single-shot edits: free for edits 1..10 per scene, then 1 credit per 5-edit pack
-      const nowMs = Date.now();
-      let shotEditAllowance: ShotEditAllowanceResponse | null = null;
-      let chargedCredit = true;
+      // 1. Pre-flight eligibility check BEFORE calling Gemini (zero counter mutation).
+      //    If Gemini fails, nothing was decremented.
+      const preflightNowMs = Date.now();
+      const userSnap = await entitlementDocRef(uid).get();
+      const currentEntitlement = normalizeEntitlementDoc(
+        userSnap.data() as Partial<EntitlementDoc> | undefined,
+        preflightNowMs,
+      );
+      const deviceSnap = deviceHash ? await deviceTrialDocRef(deviceHash).get() : null;
+      const deviceDoc = deviceSnap?.data() as Partial<DeviceTrialDoc> | undefined;
+      const trialScriptSnap =
+        sceneQuotaKey && currentEntitlement.tier !== "STUDIO"
+          ? await trialScriptDocRef(uid, sceneQuotaKey).get()
+          : null;
+      const trialScriptDoc = trialScriptSnap?.data() as Partial<TrialScriptDoc> | undefined;
 
-      const reservation = await db.runTransaction(async (tx) => {
-        const ref = entitlementDocRef(uid);
-        const snap = await tx.get(ref);
-        const current = normalizeEntitlementDoc(snap.data() as Partial<EntitlementDoc>, nowMs);
+      let preflightAllowed = true;
+      let preflightQuota: QuotaResponse;
+      let preflightShotEditAllowance: ShotEditAllowanceResponse | null = null;
 
-        if (isSingleShotEdit && sceneQuotaKey) {
-          const shotEditRef = sceneShotEditDocRef(uid, sceneQuotaKey);
-          const shotSnap = await tx.get(shotEditRef);
-          const shotRes = reserveSingleShotEditQuota(
-            current,
-            shotSnap.data() as Partial<SceneShotEditDoc> | undefined,
-            sceneQuotaKey,
-            nowMs,
+      if (currentEntitlement.tier === "STUDIO" && isSingleShotEdit && sceneQuotaKey) {
+        const shotSnap = await sceneShotEditDocRef(uid, sceneQuotaKey).get();
+        const dryRun = reserveSingleShotEditQuota(
+          currentEntitlement,
+          shotSnap.data() as Partial<SceneShotEditDoc> | undefined,
+          sceneQuotaKey,
+          preflightNowMs,
+        );
+        preflightAllowed = dryRun.allowed;
+        preflightQuota = dryRun.quota;
+        preflightShotEditAllowance = dryRun.shotEditAllowance;
+      } else {
+        const eligibility = checkScriptQuotaEligibility({
+          current: currentEntitlement,
+          deviceDoc,
+          trialScriptDoc,
+          action,
+          nowMs: preflightNowMs,
+        });
+        preflightAllowed = eligibility.allowed;
+        preflightQuota = eligibility.quota;
+
+        // If device history already exceeded this account's local count, sync the account doc.
+        if (
+          !eligibility.allowed &&
+          currentEntitlement.tier !== "STUDIO" &&
+          eligibility.effectiveTrialRunsUsed > currentEntitlement.trialRunsUsed
+        ) {
+          await entitlementDocRef(uid).set(
+            {
+              trialRunsUsed: eligibility.effectiveTrialRunsUsed,
+              freeTrialUsed: eligibility.effectiveTrialRunsUsed,
+              updatedAtEpochMs: preflightNowMs,
+            },
+            { merge: true },
           );
-          if (shotRes.allowed) {
-            if (shotRes.chargedCredit) {
-              tx.set(ref, shotRes.nextDoc, { merge: true });
-            }
-            tx.set(shotEditRef, shotRes.nextSceneShotEditDoc, { merge: true });
-          }
-          shotEditAllowance = shotRes.shotEditAllowance;
-          chargedCredit = shotRes.chargedCredit;
-          return shotRes;
         }
+      }
 
-        const result = reserveScriptQuota(current, nowMs);
-        if (result.allowed) {
-          tx.set(ref, result.nextDoc, { merge: true });
-        }
-        chargedCredit = result.allowed;
-        return result;
-      });
-
-      if (!reservation.allowed) {
+      if (!preflightAllowed) {
         res.status(402).json({
           code: "QUOTA_EXCEEDED",
           message:
-            reservation.quota.tier === "STUDIO"
+            preflightQuota.tier === "STUDIO"
               ? "You've reached your monthly Pro AI script limit (200/month). It resets automatically next cycle."
-              : "You've used all 5 free Cloud AI scripts. Upgrade to VideoCrew Pro for 200 scripts/month.",
-          quota: reservation.quota,
-          ...(shotEditAllowance ? { shotEditAllowance } : {}),
+              : "You've used all 5 Pro trial scripts on this account or device. Upgrade to VideoCrew Pro for 200 scripts/month.",
+          quota: preflightQuota,
+          ...(preflightShotEditAllowance ? { shotEditAllowance: preflightShotEditAllowance } : {}),
         });
         return;
       }
 
-      // Call Gemini using server-side secret key; refund quota/shot-edit on upstream failure.
+      // 2. Call Gemini using server-side secret key. On failure, return 503 with ZERO deduction.
       let rawText: string;
       let modelUsed: string;
       let usage: GeminiUsageMetadata | undefined;
@@ -319,44 +356,15 @@ export const generateScript = onRequest(
         modelUsed = geminiRes.modelUsed;
         usage = geminiRes.usage;
       } catch (upstreamErr) {
-        logger.error("Gemini upstream failed; refunding quota", {
+        logger.error("Gemini upstream failed; no trial run or quota deducted", {
           uid,
           action,
           isSingleShotEdit,
-          chargedCredit,
           err: String(upstreamErr),
-        });
-        await db.runTransaction(async (tx) => {
-          if (chargedCredit) {
-            const ref = entitlementDocRef(uid);
-            const snap = await tx.get(ref);
-            const current = normalizeEntitlementDoc(
-              snap.data() as Partial<EntitlementDoc>,
-              Date.now(),
-            );
-            if (reservation.countedAgainst === "STUDIO_MONTHLY") {
-              current.studioMonthlyUsed = Math.max(0, current.studioMonthlyUsed - 1);
-            } else if (reservation.countedAgainst === "FREE_TRIAL") {
-              current.freeTrialUsed = Math.max(0, current.freeTrialUsed - 1);
-            }
-            tx.set(ref, current, { merge: true });
-          }
-          if (isSingleShotEdit && sceneQuotaKey) {
-            const shotEditRef = sceneShotEditDocRef(uid, sceneQuotaKey);
-            const shotSnap = await tx.get(shotEditRef);
-            const usedNow = Number(shotSnap.data()?.shotEditsUsed ?? 0);
-            if (usedNow > 0) {
-              tx.set(
-                shotEditRef,
-                { shotEditsUsed: usedNow - 1, updatedAtEpochMs: Date.now() },
-                { merge: true },
-              );
-            }
-          }
         });
         res.status(503).json({
           code: "UPSTREAM_AI_UNAVAILABLE",
-          message: "Cloud AI is temporarily busy. Your script credit was not deducted — please try again.",
+          message: "Cloud AI is temporarily busy. Your script run was not deducted — please try again.",
         });
         return;
       }
@@ -407,13 +415,100 @@ export const generateScript = onRequest(
         }
       }
 
+      // 3. Commit quota atomically ONLY AFTER Gemini succeeded (enforcing hard cap at 5 across
+      //    user + device even under concurrent requests).
+      const commitNowMs = Date.now();
+      let shotEditAllowance: ShotEditAllowanceResponse | null = null;
+      let finalQuota: QuotaResponse = preflightQuota;
+      let commitAllowed = true;
+      let countedAgainst = "NONE";
+
+      await db.runTransaction(async (tx) => {
+        const userRef = entitlementDocRef(uid);
+        const txUserSnap = await tx.get(userRef);
+        const txCurrent = normalizeEntitlementDoc(
+          txUserSnap.data() as Partial<EntitlementDoc> | undefined,
+          commitNowMs,
+        );
+
+        if (txCurrent.tier === "STUDIO" && isSingleShotEdit && sceneQuotaKey) {
+          const shotRef = sceneShotEditDocRef(uid, sceneQuotaKey);
+          const txShotSnap = await tx.get(shotRef);
+          const shotRes = reserveSingleShotEditQuota(
+            txCurrent,
+            txShotSnap.data() as Partial<SceneShotEditDoc> | undefined,
+            sceneQuotaKey,
+            commitNowMs,
+          );
+          commitAllowed = shotRes.allowed;
+          finalQuota = shotRes.quota;
+          shotEditAllowance = shotRes.shotEditAllowance;
+          countedAgainst = shotRes.countedAgainst;
+          if (shotRes.allowed) {
+            if (shotRes.chargedCredit) {
+              tx.set(userRef, shotRes.nextDoc, { merge: true });
+            }
+            tx.set(shotRef, shotRes.nextSceneShotEditDoc, { merge: true });
+          }
+          return;
+        }
+
+        const txDeviceRef = deviceHash ? deviceTrialDocRef(deviceHash) : null;
+        const txDeviceSnap = txDeviceRef ? await tx.get(txDeviceRef) : null;
+        const txTrialScriptRef =
+          sceneQuotaKey && txCurrent.tier !== "STUDIO"
+            ? trialScriptDocRef(uid, sceneQuotaKey)
+            : null;
+        const txTrialScriptSnap = txTrialScriptRef ? await tx.get(txTrialScriptRef) : null;
+
+        const commitRes = commitSuccessfulScriptQuota({
+          uid,
+          current: txCurrent,
+          deviceDoc: txDeviceSnap?.data() as Partial<DeviceTrialDoc> | undefined,
+          hasDeviceHash: Boolean(txDeviceRef),
+          trialScriptDoc: txTrialScriptSnap?.data() as Partial<TrialScriptDoc> | undefined,
+          sceneKey: sceneQuotaKey ?? null,
+          action,
+          nowMs: commitNowMs,
+        });
+
+        commitAllowed = commitRes.allowed;
+        finalQuota = commitRes.quota;
+        countedAgainst = commitRes.countedAgainst;
+
+        if (commitRes.allowed) {
+          tx.set(userRef, commitRes.nextDoc, { merge: true });
+          if (txDeviceRef && commitRes.nextDeviceDoc) {
+            tx.set(txDeviceRef, commitRes.nextDeviceDoc, { merge: true });
+          }
+          if (txTrialScriptRef && commitRes.nextTrialScriptDoc) {
+            tx.set(txTrialScriptRef, commitRes.nextTrialScriptDoc, { merge: true });
+          }
+        }
+      });
+
+      if (!commitAllowed) {
+        res.status(402).json({
+          code: "QUOTA_EXCEEDED",
+          message:
+            finalQuota.tier === "STUDIO"
+              ? "You've reached your monthly Pro AI script limit (200/month). It resets automatically next cycle."
+              : "You've used all 5 Pro trial scripts on this account or device. Upgrade to VideoCrew Pro for 200 scripts/month.",
+          quota: finalQuota,
+          ...(shotEditAllowance ? { shotEditAllowance } : {}),
+        });
+        return;
+      }
+
       // Log token usage so real per-action costs can be monitored in Cloud Logs
       logger.info("generateScript completed", {
         uid,
         action,
         isSingleShotEdit,
         modelUsed,
-        chargedCredit,
+        countedAgainst,
+        trialRunsUsed: finalQuota.trialRunsUsed ?? null,
+        consumedTrialRun: finalQuota.consumedTrialRun ?? false,
         varietyRepaired,
         promptTokens: usage?.promptTokens ?? null,
         outputTokens: usage?.outputTokens ?? null,
@@ -430,7 +525,7 @@ export const generateScript = onRequest(
         suggestedTitle,
         hooks,
         modelUsed,
-        quota: reservation.quota,
+        quota: finalQuota,
         ...(shotEditAllowance ? { shotEditAllowance } : {}),
         ...(transitionCheck
           ? {

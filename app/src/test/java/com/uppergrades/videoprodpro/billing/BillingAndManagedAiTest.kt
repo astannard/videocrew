@@ -32,7 +32,7 @@ class BillingAndManagedAiTest {
         )
         assertEquals(3, fresh.remaining)
         assertFalse(fresh.isExhausted)
-        assertTrue(fresh.badgeSummary().contains("3/5"))
+        assertEquals("3 of 5 Pro scripts left", fresh.badgeSummary())
 
         val exhausted = QuotaPolicy.computeEffectiveQuota(
             tier = SubscriptionTier.FREE,
@@ -44,7 +44,7 @@ class BillingAndManagedAiTest {
         )
         assertEquals(0, exhausted.remaining)
         assertTrue(exhausted.isExhausted)
-        assertTrue(exhausted.badgeSummary().contains("Upgrade"))
+        assertEquals("0 of 5 Pro scripts left", exhausted.badgeSummary())
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.uppergrades.videoprodpro
 
 import android.app.Application
+import com.uppergrades.videoprodpro.analytics.FirebaseProTrialAnalytics
+import com.uppergrades.videoprodpro.analytics.ProTrialAnalytics
 import com.uppergrades.videoprodpro.billing.EntitlementRepository
 import com.uppergrades.videoprodpro.billing.PlayBillingManager
 import com.uppergrades.videoprodpro.camera.SceneVideoAssembler
@@ -28,8 +30,9 @@ class AppContainer(application: Application) {
     val musicRepository = MusicRepository(application)
     val voiceRepository = VoiceRepository(application)
     val preferencesRepository = PreferencesRepository(application)
+    val proTrialAnalytics: ProTrialAnalytics = FirebaseProTrialAnalytics(application)
     val entitlementRepository = EntitlementRepository(application)
-    val playBillingManager = PlayBillingManager(application, entitlementRepository)
+    val playBillingManager = PlayBillingManager(application, entitlementRepository, proTrialAnalytics)
     val managedAiAuthProvider = FirebaseManagedAiAuthProvider(application)
     val managedAiTransport: ManagedAiTransport = HttpManagedAiTransport(managedAiAuthProvider)
     val takeStorageManager = TakeStorageManager(application)

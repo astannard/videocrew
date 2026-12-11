@@ -4,6 +4,7 @@
   "scripts": {
     "build": "tsc",
     "build:watch": "tsc --watch",
+    "test": "npm run build && node --test lib/*.test.js",
     "serve": "npm run build && npx -y firebase-tools@latest emulators:start --only functions,firestore,auth",
     "deploy": "npx -y firebase-tools@latest deploy --only functions,firestore:rules",
     "logs": "npx -y firebase-tools@latest functions:log"

@@ -3,15 +3,33 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Users may only read their own server-managed entitlement & AI quota snapshot.
+    // Users may only read their own server-managed entitlement & Pro trial/quota snapshot.
     // All creates, updates, and deletes are strictly forbidden from client SDKs —
-    // only Firebase Cloud Functions (Admin SDK) may mutate entitlements or quota counts.
+    // only Firebase Cloud Functions (Admin SDK) may mutate entitlements or trial counts.
     match /users/{uid}/entitlement/{docId} {
       allow get: if request.auth != null
         && request.auth.uid == uid
         && docId == 'current';
       allow list: if false;
       allow create, update, delete: if false;
+    }
+
+    // Per-user registered trial scripts (enables free rewrites & 3 opening hooks on a
+    // trial script without consuming another run). Strictly server-side.
+    match /users/{uid}/trialScripts/{sceneKeyHash} {
+      allow read, write: if false;
+    }
+
+    // Per-user per-scene single-shot edit counters. Strictly server-side.
+    match /users/{uid}/sceneShotEdits/{sceneKeyHash} {
+      allow read, write: if false;
+    }
+
+    // Per-device hashed trial counters (`trialRunsUsed`) so reinstalling or creating a
+    // new anonymous account on the same device cannot reset the 5-run Pro trial.
+    // Strictly server-side (Cloud Functions Admin SDK only).
+    match /trialDevices/{deviceHash} {
+      allow read, write: if false;
     }
 
     // Internal mapping of hashed Google Play purchase tokens -> Firebase UID.

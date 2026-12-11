@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
+import androidx.compose.material.icons.filled.Lock
+import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import kotlin.math.roundToInt
@@ -77,7 +79,7 @@ fun SceneShotsScreen(
     val showScriptingPaywall by viewModel.showScriptingPaywall.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    val hasProAccess = billingState.entitlement.hasProFeatures
+    val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
 
     var anchorShotId by remember(firstShotId) { mutableStateOf(firstShotId) }
     val scriptGroup = remember(allScenes, anchorShotId) {
@@ -134,24 +136,48 @@ fun SceneShotsScreen(
                 actions = {
                     val anchorId = scriptGroup.shots.firstOrNull()?.id
                     if (scriptGroup.shots.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                if (hasProAccess) {
+                        if (hasProAccess) {
+                            IconButton(
+                                onClick = {
                                     viewModel.openAiEditForExistingScene(
                                         sceneTitle = scriptGroup.title,
                                         shots = scriptGroup.shots,
                                     )
                                     showAiWholeSceneEdit = true
-                                } else {
-                                    viewModel.openScriptingPaywall()
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = "Edit scene with AI",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        } else {
+                            Surface(
+                                onClick = { viewModel.openScriptingPaywall() },
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.padding(end = 4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "AI editing requires Pro",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "Pro",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
-                            },
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AutoAwesome,
-                                contentDescription = "Edit scene with AI",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
+                            }
                         }
                     }
                     if (anchorId != null) {
@@ -478,8 +504,11 @@ fun SceneShotsScreen(
             onRewriteInVoice = viewModel::rewriteSceneInVoice,
             onGenerateScript = { _, _, _, _ -> },
             onGenerateHooks = { _, _, _ -> },
+            onGenerateHooksForActiveScript = viewModel::generateHooksForActiveScript,
+            onApplyHookToShotOne = viewModel::applyHookToActiveScriptShotOne,
+            onDismissRun3SoftBanner = viewModel::dismissRun3SoftBanner,
             onSwitchToAutoCloud = { onDone -> viewModel.switchToAutoCloudEngine(onDone) },
-            onOpenUpgradePaywall = viewModel::openUpgradePaywall,
+            onOpenUpgradePaywall = { source -> viewModel.openUpgradePaywall(source) },
             onDismissUpgradePaywall = viewModel::dismissUpgradePaywall,
             onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
             onRestorePurchases = viewModel::restoreStudioPurchases,

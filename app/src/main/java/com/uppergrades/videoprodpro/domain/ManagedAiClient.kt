@@ -158,6 +158,7 @@ object ManagedAiProxyCodec {
                 put("voiceInstructions", it.take(600))
             }
             put("installId", entitlement.installId)
+            entitlement.deviceHash.takeIf { it.isNotBlank() }?.let { put("deviceHash", it) }
             entitlement.activeProductId?.let { put("productId", it) }
             entitlement.activePurchaseToken?.let { put("purchaseToken", it) }
         }.toString()
@@ -230,12 +231,21 @@ object ManagedAiProxyCodec {
         } else {
             BillingCatalog.FREE_TRIAL_SCRIPT_LIMIT
         }
+        val used = (obj["used"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
+        val trialRunsUsed = (obj["trialRunsUsed"]?.jsonPrimitive?.intOrNull
+            ?: if (tier == SubscriptionTier.STUDIO) 0 else used).coerceAtLeast(0)
+        val consumedTrialRun =
+            obj["consumedTrialRun"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true
+        val trialRunNumber = obj["trialRunNumber"]?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
         return AiQuotaSnapshot(
             tier = tier,
-            used = (obj["used"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+            used = used,
             limit = (obj["limit"]?.jsonPrimitive?.intOrNull ?: defaultLimit).coerceAtLeast(1),
             resetAtEpochMs = obj["resetAtEpochMs"]?.jsonPrimitive?.longOrNull,
             isServerSynced = true,
+            trialRunsUsed = trialRunsUsed,
+            consumedTrialRun = consumedTrialRun,
+            trialRunNumber = trialRunNumber,
         )
     }
 

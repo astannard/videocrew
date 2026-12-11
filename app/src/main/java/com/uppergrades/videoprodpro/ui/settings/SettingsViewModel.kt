@@ -5,6 +5,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.VideoProdProApp
+import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
 import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
@@ -27,6 +28,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val preferencesRepository = container.preferencesRepository
     private val voiceRepository = container.voiceRepository
     private val playBillingManager = container.playBillingManager
+    private val analytics = container.proTrialAnalytics
     private val aiScriptService = AiScriptService(container.managedAiTransport)
 
     val billingState: StateFlow<BillingUiState> = playBillingManager.uiState
@@ -50,7 +52,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         refreshNanoStatus()
     }
 
+    fun logPaywallShown(source: PaywallSource = PaywallSource.SETTINGS) {
+        playBillingManager.setLastPaywallSource(source)
+        analytics.logPaywallShown(source)
+    }
+
     fun launchPurchase(activity: Activity, offer: PlanOffer) {
+        playBillingManager.setLastPaywallSource(PaywallSource.SETTINGS)
+        analytics.logUpgradeStarted(offer.productId, PaywallSource.SETTINGS)
         playBillingManager.launchPurchase(activity, offer)
     }
 

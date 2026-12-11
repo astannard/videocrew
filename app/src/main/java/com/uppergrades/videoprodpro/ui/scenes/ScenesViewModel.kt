@@ -7,9 +7,12 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.VideoProdProApp
+import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
+import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.billing.ShotEditAllowance
+import com.uppergrades.videoprodpro.billing.TrialTimeSavedEstimator
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
 import com.uppergrades.videoprodpro.camera.AssemblyInputClip
 import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
@@ -153,6 +156,14 @@ data class AiStudioUiState(
     val lastEditedShotIds: Set<String> = emptySet(),
     val shotEditAllowance: ShotEditAllowance? = null,
     val lastEditInstruction: String = "",
+    // Pro trial experience state (time saved, run-3 soft banner, run-5 paywall, inline hooks)
+    val isTrialScriptSession: Boolean = false,
+    val lastGenerationElapsedSec: Int? = null,
+    val lastTrialRunNumber: Int? = null,
+    val showRun3SoftBanner: Boolean = false,
+    val activeScriptHooks: List<HookVariation> = emptyList(),
+    val isGeneratingInlineHooks: Boolean = false,
+    val paywallSource: PaywallSource = PaywallSource.LOCKED_BUTTON,
 ) {
     val isEditingSavedScene: Boolean get() = editingExistingShots.isNotEmpty()
     val canUndoRevision: Boolean get() = revisionIndex > 0 && revisionHistory.isNotEmpty()
@@ -174,6 +185,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val preferencesRepository = container.preferencesRepository
     private val entitlementRepository = container.entitlementRepository
     private val playBillingManager = container.playBillingManager
+    private val analytics = container.proTrialAnalytics
     private val transitionCatalog = container.transitionCatalog
     private val sceneVideoAssembler = container.sceneVideoAssembler
     private val aiScriptService = AiScriptService(container.managedAiTransport)
@@ -202,6 +214,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _showScriptingPaywall = MutableStateFlow(false)
     val showScriptingPaywall: StateFlow<Boolean> = _showScriptingPaywall.asStateFlow()
+
+    private val _scriptingPaywallSource = MutableStateFlow(PaywallSource.LOCKED_BUTTON)
+    val scriptingPaywallSource: StateFlow<PaywallSource> = _scriptingPaywallSource.asStateFlow()
 
     private val _isEditorAiBusy = MutableStateFlow(false)
     val isEditorAiBusy: StateFlow<Boolean> = _isEditorAiBusy.asStateFlow()
@@ -1105,13 +1120,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         aiStudioJob?.cancel()
         aiStudioJob = viewModelScope.launch {
             val entitlement = entitlementRepository.getEntitlement()
-            if (!entitlement.hasProFeatures) {
-                _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = true)
+            val currentSettings = preferencesRepository.getSettings()
+            if (!ProTrialPolicy.canAccessAiScripting(entitlement, currentSettings)) {
+                openUpgradePaywall(PaywallSource.LOCKED_BUTTON)
                 return@launch
             }
-            val currentSettings = preferencesRepository.getSettings()
             val voice = voiceRepository.resolveVoice(voiceId, currentSettings.defaultScriptVoiceId)
             val tone = voice.effectiveTone
+            val stableQuotaKey = "studio-${UUID.randomUUID()}"
+            val startedAtMs = System.currentTimeMillis()
             _aiStudioState.value = _aiStudioState.value.copy(
                 isGenerating = true,
                 error = null,
@@ -1128,6 +1145,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 tone = tone,
                 targetWpm = currentSettings.targetWordsPerMinute,
                 targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                sceneQuotaKey = stableQuotaKey,
                 voiceId = voice.id,
                 voiceName = voice.name,
                 voiceInstructions = voice.toCloudPromptInstructions(),
@@ -1139,6 +1157,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 onQuotaUpdated = { entitlementRepository.syncServerQuota(it) },
             )
             result.onSuccess { res ->
+                val elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000L)
+                    .toInt()
+                    .coerceAtLeast(1)
                 val (shotCount, estSec) = inspectVpmlStats(res.vpmlScript, currentSettings)
                 val report = res.transitionReport ?: if (res.vpmlScript.contains("<shot", ignoreCase = true)) {
                     TransitionVarietyChecker.check(
@@ -1149,9 +1170,40 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 } else {
                     null
                 }
-                val stableQuotaKey = _aiStudioState.value.sceneQuotaKey.ifBlank {
-                    "studio-${UUID.randomUUID()}"
+                val isTrialManagedRun = !entitlement.hasPaidPro &&
+                    res.engineUsed == AiEngineUsed.MANAGED_CLOUD
+                val serverQuota = res.quota
+                val trialRunNumber = if (isTrialManagedRun) {
+                    serverQuota?.trialRunNumber
+                        ?: serverQuota?.effectiveTrialRunsUsed?.takeIf { it > 0 }
+                        ?: (entitlement.quota.effectiveTrialRunsUsed + 1)
+                            .coerceAtMost(ProTrialPolicy.MAX_TRIAL_RUNS)
+                } else {
+                    null
                 }
+                val showRun3Banner = ProTrialPolicy.shouldShowSoftUpgradeBanner(trialRunNumber)
+                val showRun5Paywall = ProTrialPolicy.shouldShowFullPaywall(trialRunNumber)
+
+                if (isTrialManagedRun && trialRunNumber != null) {
+                    val remaining = serverQuota?.remaining
+                        ?: (ProTrialPolicy.MAX_TRIAL_RUNS - trialRunNumber).coerceAtLeast(0)
+                    analytics.logTrialRunUsed(
+                        runNumber = trialRunNumber,
+                        remaining = remaining,
+                        action = AiScriptAction.GENERATE_FROM_IDEA.name,
+                    )
+                    analytics.logTrialTimeSavedShown(
+                        runNumber = trialRunNumber,
+                        elapsedSeconds = elapsedSec,
+                        estimatedManualMinutes = TrialTimeSavedEstimator.estimateManualMinutes(shotCount),
+                        shotCount = shotCount,
+                    )
+                    if (showRun5Paywall) {
+                        analytics.logPaywallShown(PaywallSource.RUN_5)
+                        playBillingManager.setLastPaywallSource(PaywallSource.RUN_5)
+                    }
+                }
+
                 _aiStudioState.value = AiStudioUiState(
                     isGenerating = false,
                     generatedVpml = res.vpmlScript,
@@ -1160,6 +1212,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     parsedShotCount = shotCount,
                     estimatedDurationSec = estSec,
                     note = res.note,
+                    showUpgradePaywall = showRun5Paywall,
                     lastTone = tone,
                     selectedVoiceId = voice.id,
                     selectedVoiceName = voice.name,
@@ -1170,12 +1223,23 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     sceneQuotaKey = stableQuotaKey,
                     revisionHistory = listOf(res.vpmlScript),
                     revisionIndex = 0,
+                    isTrialScriptSession = isTrialManagedRun,
+                    lastGenerationElapsedSec = if (isTrialManagedRun) elapsedSec else null,
+                    lastTrialRunNumber = trialRunNumber,
+                    showRun3SoftBanner = showRun3Banner,
+                    paywallSource = if (showRun5Paywall) PaywallSource.RUN_5 else PaywallSource.STUDIO_BAR,
                 )
             }.onFailure { err ->
+                val isQuotaErr = err is ManagedAiQuotaExceededException
+                if (isQuotaErr) {
+                    analytics.logPaywallShown(PaywallSource.LOCKED_BUTTON)
+                    playBillingManager.setLastPaywallSource(PaywallSource.LOCKED_BUTTON)
+                }
                 _aiStudioState.value = _aiStudioState.value.copy(
                     isGenerating = false,
                     error = err.localizedMessage ?: "AI script generation failed",
-                    showUpgradePaywall = err is ManagedAiQuotaExceededException,
+                    showUpgradePaywall = isQuotaErr,
+                    paywallSource = if (isQuotaErr) PaywallSource.LOCKED_BUTTON else _aiStudioState.value.paywallSource,
                 )
             }
         }
@@ -1195,11 +1259,14 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         aiStudioJob?.cancel()
         aiStudioJob = viewModelScope.launch {
             val entitlement = entitlementRepository.getEntitlement()
-            if (!entitlement.hasProFeatures) {
-                _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = true)
+            val currentSettings = preferencesRepository.getSettings()
+            val current = _aiStudioState.value
+            if (!ProTrialPolicy.canAccessAiScripting(entitlement, currentSettings) &&
+                !current.isTrialScriptSession
+            ) {
+                openUpgradePaywall(PaywallSource.LOCKED_BUTTON)
                 return@launch
             }
-            val currentSettings = preferencesRepository.getSettings()
             val voice = voiceRepository.resolveVoice(voiceId, currentSettings.defaultScriptVoiceId)
             val tone = voice.effectiveTone
             _aiStudioState.value = _aiStudioState.value.copy(
@@ -1217,9 +1284,11 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 tone = tone,
                 targetWpm = currentSettings.targetWordsPerMinute,
                 targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                sceneQuotaKey = current.sceneQuotaKey.takeIf { it.isNotBlank() },
                 voiceId = voice.id,
                 voiceName = voice.name,
                 voiceInstructions = voice.toCloudPromptInstructions(),
+                isTrialFollowUp = !entitlement.hasPaidPro,
             )
             val result = aiScriptService.runAction(
                 request = request,
@@ -1237,13 +1306,100 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     error = null,
                 )
             }.onFailure { err ->
+                val isQuotaErr = err is ManagedAiQuotaExceededException
+                if (isQuotaErr) {
+                    analytics.logPaywallShown(PaywallSource.LOCKED_BUTTON)
+                    playBillingManager.setLastPaywallSource(PaywallSource.LOCKED_BUTTON)
+                }
                 _aiStudioState.value = _aiStudioState.value.copy(
                     isGenerating = false,
                     error = err.localizedMessage ?: "Hook generation failed",
-                    showUpgradePaywall = err is ManagedAiQuotaExceededException,
+                    showUpgradePaywall = isQuotaErr,
                 )
             }
         }
+    }
+
+    /**
+     * Generates 3 opening hook alternatives for the active script without consuming another
+     * Pro trial run, so trial users can test and 1-tap apply hooks directly onto Shot 1.
+     */
+    fun generateHooksForActiveScript() {
+        val current = _aiStudioState.value
+        if (current.generatedVpml.isBlank() || current.isGenerating || current.isGeneratingInlineHooks) return
+        viewModelScope.launch {
+            val entitlement = entitlementRepository.getEntitlement()
+            val currentSettings = preferencesRepository.getSettings()
+            if (!ProTrialPolicy.canAccessAiScripting(entitlement, currentSettings) &&
+                !current.isTrialScriptSession
+            ) {
+                openUpgradePaywall(PaywallSource.LOCKED_BUTTON)
+                return@launch
+            }
+            val voice = voiceRepository.resolveVoice(current.selectedVoiceId, currentSettings.defaultScriptVoiceId)
+            _aiStudioState.value = _aiStudioState.value.copy(
+                isGeneratingInlineHooks = true,
+                error = null,
+            )
+            val request = AiScriptRequest(
+                action = AiScriptAction.GENERATE_HOOKS,
+                topicOrTitle = current.suggestedTitle.ifBlank { current.editingExistingSceneTitle.orEmpty() },
+                notesOrScript = current.generatedVpml,
+                tone = voice.effectiveTone,
+                targetWpm = currentSettings.targetWordsPerMinute,
+                targetSecondsPerCut = currentSettings.targetSecondsPerCut,
+                sceneQuotaKey = current.sceneQuotaKey.takeIf { it.isNotBlank() },
+                voiceId = voice.id,
+                voiceName = voice.name,
+                voiceInstructions = voice.toCloudPromptInstructions(),
+                isTrialFollowUp = current.isTrialScriptSession || !entitlement.hasPaidPro,
+            )
+            val result = aiScriptService.runAction(
+                request = request,
+                settings = currentSettings,
+                entitlement = entitlement,
+                onQuotaUpdated = { entitlementRepository.syncServerQuota(it) },
+            )
+            result.onSuccess { res ->
+                _aiStudioState.value = _aiStudioState.value.copy(
+                    isGeneratingInlineHooks = false,
+                    activeScriptHooks = res.hooks,
+                )
+            }.onFailure { err ->
+                _aiStudioState.value = _aiStudioState.value.copy(
+                    isGeneratingInlineHooks = false,
+                    error = err.localizedMessage ?: "Hook generation failed",
+                )
+            }
+        }
+    }
+
+    fun applyHookToActiveScriptShotOne(hookText: String) {
+        val current = _aiStudioState.value
+        val trimmed = hookText.trim()
+        if (trimmed.isBlank() || current.generatedVpml.isBlank()) return
+        val updatedVpml = replaceShotOneSpokenHook(current.generatedVpml, trimmed)
+        val currentSettings = settings.value
+        val (shotCount, estSec) = inspectVpmlStats(updatedVpml, currentSettings)
+        val baseHistory = if (current.revisionHistory.isEmpty()) {
+            listOf(current.generatedVpml)
+        } else {
+            current.revisionHistory.take((current.revisionIndex + 1).coerceAtLeast(1))
+        }
+        val updatedHistory = (baseHistory + updatedVpml).takeLast(12)
+        _aiStudioState.value = current.copy(
+            generatedVpml = updatedVpml,
+            parsedShotCount = shotCount,
+            estimatedDurationSec = estSec,
+            revisionHistory = updatedHistory,
+            revisionIndex = updatedHistory.lastIndex,
+            lastEditedShotIds = setOf("1"),
+            activeScriptHooks = emptyList(),
+        )
+    }
+
+    fun dismissRun3SoftBanner() {
+        _aiStudioState.value = _aiStudioState.value.copy(showRun3SoftBanner = false)
     }
 
     fun updateStudioDraftVpml(vpml: String) {
@@ -1403,11 +1559,13 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         aiStudioJob?.cancel()
         aiStudioJob = viewModelScope.launch {
             val entitlement = entitlementRepository.getEntitlement()
-            if (!entitlement.hasProFeatures) {
-                _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = true)
+            val currentSettings = preferencesRepository.getSettings()
+            if (!ProTrialPolicy.canAccessAiScripting(entitlement, currentSettings) &&
+                !current.isTrialScriptSession
+            ) {
+                openUpgradePaywall(PaywallSource.LOCKED_BUTTON)
                 return@launch
             }
-            val currentSettings = preferencesRepository.getSettings()
             // For single-shot edits, preserve the scene's original voice so a scene never mixes two voices.
             val effectiveTargetId = if (forceWholeScene) null else current.targetShotId
             val voice = when {
@@ -1445,6 +1603,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 voiceId = voice.id,
                 voiceName = voice.name,
                 voiceInstructions = voice.toCloudPromptInstructions(),
+                isTrialFollowUp = current.isTrialScriptSession || !entitlement.hasPaidPro,
             )
             val result = aiScriptService.runAction(
                 request = request,
@@ -1498,10 +1657,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     lastEditInstruction = trimmed,
                 )
             }.onFailure { err ->
+                val isQuotaErr = err is ManagedAiQuotaExceededException
+                if (isQuotaErr) {
+                    analytics.logPaywallShown(PaywallSource.LOCKED_BUTTON)
+                    playBillingManager.setLastPaywallSource(PaywallSource.LOCKED_BUTTON)
+                }
                 _aiStudioState.value = _aiStudioState.value.copy(
                     isGenerating = false,
                     error = err.localizedMessage ?: "AI edit failed",
-                    showUpgradePaywall = err is ManagedAiQuotaExceededException,
+                    showUpgradePaywall = isQuotaErr,
                 )
             }
         }
@@ -1604,17 +1768,25 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun openUpgradePaywall() {
+    fun openUpgradePaywall(source: PaywallSource = PaywallSource.STUDIO_BAR) {
         playBillingManager.clearTransientMessages()
-        _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = true)
+        playBillingManager.setLastPaywallSource(source)
+        analytics.logPaywallShown(source)
+        _aiStudioState.value = _aiStudioState.value.copy(
+            showUpgradePaywall = true,
+            paywallSource = source,
+        )
     }
 
     fun dismissUpgradePaywall() {
         _aiStudioState.value = _aiStudioState.value.copy(showUpgradePaywall = false)
     }
 
-    fun openScriptingPaywall() {
+    fun openScriptingPaywall(source: PaywallSource = PaywallSource.LOCKED_BUTTON) {
         playBillingManager.clearTransientMessages()
+        playBillingManager.setLastPaywallSource(source)
+        analytics.logPaywallShown(source)
+        _scriptingPaywallSource.value = source
         _showScriptingPaywall.value = true
     }
 
@@ -1622,7 +1794,19 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         _showScriptingPaywall.value = false
     }
 
-    fun launchStudioPurchase(activity: Activity, offer: PlanOffer) {
+    fun launchStudioPurchase(
+        activity: Activity,
+        offer: PlanOffer,
+        source: PaywallSource? = null,
+    ) {
+        val resolvedSource = source
+            ?: if (_aiStudioState.value.showUpgradePaywall) {
+                _aiStudioState.value.paywallSource
+            } else {
+                _scriptingPaywallSource.value
+            }
+        playBillingManager.setLastPaywallSource(resolvedSource)
+        analytics.logUpgradeStarted(offer.productId, resolvedSource)
         playBillingManager.launchPurchase(activity, offer)
     }
 
@@ -1658,13 +1842,13 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             val entitlement = entitlementRepository.getEntitlement()
-            if (!entitlement.hasProFeatures) {
-                openScriptingPaywall()
+            val currentSettings = preferencesRepository.getSettings()
+            if (!ProTrialPolicy.canAccessAiScripting(entitlement, currentSettings)) {
+                openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
                 return@launch
             }
             _isEditorAiBusy.value = true
             try {
-                val currentSettings = preferencesRepository.getSettings()
                 val voice = voiceRepository.resolveVoice(voiceId, currentSettings.defaultScriptVoiceId)
                 val currentWords = ScriptMarkupParser.parse(currentScript).spokenScript
                     .trim()
@@ -1685,6 +1869,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     voiceId = voice.id,
                     voiceName = voice.name,
                     voiceInstructions = voice.toCloudPromptInstructions(),
+                    isTrialFollowUp = !entitlement.hasPaidPro,
                 )
                 val result = aiScriptService.runAction(
                     request = request,
@@ -1699,7 +1884,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     _messages.tryEmit(msg)
                 }.onFailure { err ->
                     if (err is ManagedAiQuotaExceededException) {
-                        openScriptingPaywall()
+                        openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
                     }
                     _messages.tryEmit(err.localizedMessage ?: "AI edit failed")
                 }
@@ -1728,13 +1913,13 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             val entitlement = entitlementRepository.getEntitlement()
-            if (!entitlement.hasProFeatures) {
-                openScriptingPaywall()
+            val currentSettings = preferencesRepository.getSettings()
+            if (!ProTrialPolicy.canAccessAiScripting(entitlement, currentSettings)) {
+                openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
                 return@launch
             }
             _isEditorAiBusy.value = true
             try {
-                val currentSettings = preferencesRepository.getSettings()
                 val voice = voiceRepository.resolveVoice(voiceId, currentSettings.defaultScriptVoiceId)
                 val currentWords = ScriptMarkupParser.parse(currentScript).spokenScript
                     .trim()
@@ -1742,6 +1927,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     .count { it.isNotBlank() }
                 val currentEstSec = currentSettings.estimatedDurationSeconds(currentWords).roundToInt()
                 val tightenTargetSec = (currentEstSec * 0.72f).roundToInt().coerceIn(15, 180)
+                val isFollowUp = !entitlement.hasPaidPro && ProTrialPolicy.isFollowUpAction(action)
                 val request = AiScriptRequest(
                     action = action,
                     topicOrTitle = title.trim(),
@@ -1753,6 +1939,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     voiceId = voice.id,
                     voiceName = voice.name,
                     voiceInstructions = voice.toCloudPromptInstructions(),
+                    isTrialFollowUp = isFollowUp,
                 )
                 val result = aiScriptService.runAction(
                     request = request,
@@ -1766,11 +1953,25 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         onScriptReady(res.vpmlScript)
                     }
+                    if (!entitlement.hasPaidPro &&
+                        res.engineUsed == AiEngineUsed.MANAGED_CLOUD &&
+                        ProTrialPolicy.isNewScriptRunAction(action)
+                    ) {
+                        val runNum = res.quota?.trialRunNumber ?: res.quota?.effectiveTrialRunsUsed
+                        if (runNum != null && runNum > 0) {
+                            val rem = res.quota?.remaining
+                                ?: (ProTrialPolicy.MAX_TRIAL_RUNS - runNum).coerceAtLeast(0)
+                            analytics.logTrialRunUsed(runNum, rem, action.name)
+                            if (ProTrialPolicy.shouldShowFullPaywall(runNum)) {
+                                openScriptingPaywall(PaywallSource.RUN_5)
+                            }
+                        }
+                    }
                     val engineNote = res.note ?: "Enhanced with ${res.engineUsed.displayLabel}"
                     _messages.tryEmit(engineNote)
                 }.onFailure { err ->
                     if (err is ManagedAiQuotaExceededException) {
-                        openScriptingPaywall()
+                        openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
                     }
                     _messages.tryEmit(err.localizedMessage ?: "AI enhancement failed")
                 }
@@ -1778,6 +1979,27 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 _isEditorAiBusy.value = false
             }
         }
+    }
+
+    private fun replaceShotOneSpokenHook(vpml: String, newHookText: String): String {
+        val shotRegex = Regex("""(<shot\b[^>]*>)([\s\S]*?)(</shot>)""", RegexOption.IGNORE_CASE)
+        val firstMatch = shotRegex.find(vpml) ?: return "$newHookText\n\n$vpml"
+        val openTag = firstMatch.groupValues[1]
+        val innerBody = firstMatch.groupValues[2]
+        val closeTag = firstMatch.groupValues[3]
+        val keptTags = innerBody.lines().filter { line ->
+            val t = line.trim()
+            t.startsWith("<") && t.endsWith(">")
+        }
+        val startTags = keptTags.filter { !it.trim().startsWith("<hold", ignoreCase = true) && !it.contains("role=\"exit\"", ignoreCase = true) }
+        val endTags = keptTags.filterNot { it in startTags }
+        val rebuiltInner = buildString {
+            appendLine()
+            startTags.forEach { appendLine("  ${it.trim()}") }
+            appendLine("  $newHookText")
+            endTags.forEach { appendLine("  ${it.trim()}") }
+        }
+        return vpml.replaceRange(firstMatch.range, "$openTag$rebuiltInner$closeTag")
     }
 
     private fun inspectVpmlStats(

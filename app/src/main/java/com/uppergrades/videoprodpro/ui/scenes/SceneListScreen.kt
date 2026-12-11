@@ -141,9 +141,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material.icons.filled.Schedule
 import com.uppergrades.videoprodpro.R
+import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
+import com.uppergrades.videoprodpro.billing.ProTrialPolicy
+import com.uppergrades.videoprodpro.billing.TrialTimeSavedEstimator
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
 import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
 import com.uppergrades.videoprodpro.data.IntroClip
@@ -196,7 +200,7 @@ fun SceneListScreen(
     val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
     val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
-    val hasProAccess = billingState.entitlement.hasProFeatures
+    val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
     val topLevelEntries = remember(scenes) {
         ScriptReaderFormatter.buildTopLevelEntries(scenes)
     }
@@ -673,10 +677,13 @@ fun SceneListScreen(
             onGenerateHooks = { topic, notes, voiceId ->
                 viewModel.generateHooksInStudio(topic, notes, voiceId)
             },
+            onGenerateHooksForActiveScript = viewModel::generateHooksForActiveScript,
+            onApplyHookToShotOne = viewModel::applyHookToActiveScriptShotOne,
+            onDismissRun3SoftBanner = viewModel::dismissRun3SoftBanner,
             onSwitchToAutoCloud = { onDone ->
                 viewModel.switchToAutoCloudEngine(onDone)
             },
-            onOpenUpgradePaywall = viewModel::openUpgradePaywall,
+            onOpenUpgradePaywall = { source -> viewModel.openUpgradePaywall(source) },
             onDismissUpgradePaywall = viewModel::dismissUpgradePaywall,
             onPurchaseOffer = { activity, offer ->
                 viewModel.launchStudioPurchase(activity, offer)
@@ -3584,8 +3591,11 @@ fun AiScriptStudioDialog(
     onRewriteInVoice: (String) -> Unit = {},
     onGenerateScript: (topic: String, bullets: String, durationSec: Int, voiceId: String) -> Unit,
     onGenerateHooks: (topic: String, notes: String, voiceId: String) -> Unit,
+    onGenerateHooksForActiveScript: () -> Unit = {},
+    onApplyHookToShotOne: (String) -> Unit = {},
+    onDismissRun3SoftBanner: () -> Unit = {},
     onSwitchToAutoCloud: (onSwitched: () -> Unit) -> Unit,
-    onOpenUpgradePaywall: () -> Unit,
+    onOpenUpgradePaywall: (PaywallSource) -> Unit,
     onDismissUpgradePaywall: () -> Unit,
     onPurchaseOffer: (android.app.Activity, PlanOffer) -> Unit,
     onRestorePurchases: () -> Unit,
@@ -3725,8 +3735,9 @@ fun AiScriptStudioDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     val hasCloudKey = settings.geminiApiKey.trim().isNotBlank()
+                    val isFreeTrialUser = !hasCloudKey && !billingState.entitlement.hasPaidPro
 
-                    // Compact entitlement / quota status bar
+                    // Compact entitlement / remaining-runs chip bar
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         shape = RoundedCornerShape(10.dp),
@@ -3739,21 +3750,46 @@ fun AiScriptStudioDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = if (hasCloudKey) {
-                                    "Using your Gemini API key (BYOK)"
-                                } else {
-                                    billingState.entitlement.quota.badgeSummary()
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
+                            if (isFreeTrialUser) {
+                                val remaining = billingState.entitlement.quota.remaining
+                                val limit = billingState.entitlement.quota.limit
+                                Surface(
+                                    color = if (remaining > 0) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                    } else {
+                                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text(
+                                        text = ProTrialPolicy.formatRemainingRunsChip(remaining, limit),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (remaining > 0) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onErrorContainer
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = if (hasCloudKey) {
+                                        "Using your Gemini API key (BYOK)"
+                                    } else {
+                                        billingState.entitlement.quota.badgeSummary()
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                             if (!hasCloudKey && !billingState.entitlement.hasStudioSubscription) {
                                 TextButton(
-                                    onClick = onOpenUpgradePaywall,
+                                    onClick = { onOpenUpgradePaywall(PaywallSource.STUDIO_BAR) },
                                 ) {
-                                    Text("Upgrade", fontWeight = FontWeight.SemiBold)
+                                    Text("See Pro", fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -4192,8 +4228,192 @@ fun AiScriptStudioDialog(
                         }
                     }
 
-                    // Generated Multi-Shot Script Result (Scene Voice + Ask AI to Edit + Visual Pills + Raw VPML)
+                    // Generated Multi-Shot Script Result (Time Saved + Run-3 Banner + 3 Opening Hooks + Scene Voice + Ask AI to Edit + Visual Pills)
                     if (!studioModeHooks && studioState.generatedVpml.isNotBlank()) {
+                        // Calm time-saved card after each Pro trial script run (no hype, no exclamation marks)
+                        val trialElapsedSec = studioState.lastGenerationElapsedSec
+                        if (studioState.isTrialScriptSession &&
+                            trialElapsedSec != null &&
+                            studioState.parsedShotCount > 0 &&
+                            !billingState.entitlement.hasPaidPro
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .padding(top = 2.dp)
+                                            .size(18.dp),
+                                    )
+                                    Text(
+                                        text = TrialTimeSavedEstimator.formatCalmMessage(
+                                            elapsedSeconds = trialElapsedSec,
+                                            shotCount = studioState.parsedShotCount,
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Soft upgrade banner after Run 3 with "See Pro"
+                        if (studioState.showRun3SoftBanner && !billingState.entitlement.hasPaidPro) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "You've used 3 of 5 Pro trial scripts.",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "Pro includes 200 scripts a month, Auto-Direct, Script Voices and a 7-day free trial.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { onOpenUpgradePaywall(PaywallSource.RUN_3) },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text("See Pro")
+                                    }
+                                    IconButton(
+                                        onClick = onDismissRun3SoftBanner,
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Dismiss",
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Inline 3 Opening Hooks for the active script (included in trial without burning another run)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "3 Opening Hooks",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = if (studioState.isTrialScriptSession) {
+                                                "Test stronger Shot 1 hooks — doesn't use another run"
+                                            } else {
+                                                "Try 3 alternative hooks for Shot 1"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onGenerateHooksForActiveScript,
+                                        enabled = !studioState.isGenerating && !studioState.isGeneratingInlineHooks,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        if (studioState.isGeneratingInlineHooks) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Writing…", style = MaterialTheme.typography.labelSmall)
+                                        } else {
+                                            Text(
+                                                if (studioState.activeScriptHooks.isEmpty()) "Generate 3 Hooks" else "Refresh Hooks",
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (studioState.activeScriptHooks.isNotEmpty()) {
+                                    studioState.activeScriptHooks.forEach { hook ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                                            ),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Text(
+                                                    text = hook.style,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Text(
+                                                    text = hook.text,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                                TextButton(
+                                                    onClick = { onApplyHookToShotOne(hook.text) },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                ) {
+                                                    Text("Apply to Shot 1", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Scene Voice selector (1 consistent voice per scene + 1-tap whole-scene rewrite on switch)
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -4267,10 +4487,20 @@ fun AiScriptStudioDialog(
                                             modifier = Modifier.size(16.dp),
                                         )
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Rewrite whole scene in ${activeVoice.name} (1 credit)")
+                                        Text(
+                                            if (studioState.isTrialScriptSession) {
+                                                "Rewrite whole scene in ${activeVoice.name} (included)"
+                                            } else {
+                                                "Rewrite whole scene in ${activeVoice.name} (1 credit)"
+                                            },
+                                        )
                                     }
                                     Text(
-                                        text = "Applies to every shot in this scene for consistent delivery.",
+                                        text = if (studioState.isTrialScriptSession) {
+                                            "Included with this trial script — doesn't use another run."
+                                        } else {
+                                            "Applies to every shot in this scene for consistent delivery."
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -4370,7 +4600,9 @@ fun AiScriptStudioDialog(
                                 }
 
                                 // Pricing / scope helper line
-                                val scopeHelper = if (studioState.targetShotId != null) {
+                                val scopeHelper = if (studioState.isTrialScriptSession) {
+                                    "Rewrites, scene edits and hooks on this trial script don't use another run"
+                                } else if (studioState.targetShotId != null) {
                                     studioState.shotEditAllowance?.formatHelperText()
                                         ?: "Shot edits: 10 free per scene, then 1 credit per 5 edits"
                                 } else {
@@ -4641,8 +4873,21 @@ fun AiScriptStudioDialog(
     }
 
     if (studioState.showUpgradePaywall) {
+        val paywallHeadline = when (studioState.paywallSource) {
+            PaywallSource.RUN_5 -> "You've used all 5 Pro trial scripts"
+            PaywallSource.RUN_3 -> "Continue with VideoCrew Pro"
+            else -> "Get VideoCrew Pro"
+        }
+        val paywallSubtitle = when (studioState.paywallSource) {
+            PaywallSource.RUN_5 ->
+                "Start your 7-day free trial of VideoCrew Pro to keep generating scripts, Auto-Directing shots and rewriting in your voices."
+            else ->
+                "Keep turning rough notes into directed multi-shot scripts — with a 7-day free trial."
+        }
         StudioPaywallSheet(
             billingState = billingState,
+            headline = paywallHeadline,
+            subtitle = paywallSubtitle,
             onPurchaseOffer = onPurchaseOffer,
             onRestorePurchases = onRestorePurchases,
             onUseOwnApiKey = onOpenSettingsForApiKey,
