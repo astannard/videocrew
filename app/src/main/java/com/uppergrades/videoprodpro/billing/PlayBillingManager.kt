@@ -159,7 +159,7 @@ class PlayBillingManager(
         if (details == null || !offer.isLiveStoreOffer) {
             _uiState.update {
                 it.copy(
-                    errorMessage = "Studio subscriptions will be purchasable once products are published in Google Play Console. You can still use your own Gemini API key in Settings → Advanced.",
+                    errorMessage = "VideoCrew Pro subscriptions will be purchasable once products are published in Google Play Console. You can still use your own Gemini API key in Settings → Advanced.",
                 )
             }
             return
@@ -300,7 +300,7 @@ class PlayBillingManager(
 
         return PlanOffer(
             productId = details.productId,
-            title = if (isAnnual) "Studio Annual" else "Studio Monthly",
+            title = if (isAnnual) "Pro Annual" else "Pro Monthly",
             billingPeriodLabel = if (isAnnual) "per year" else "per month",
             formattedPrice = recurringPhase.formattedPrice,
             badge = if (isAnnual) "Best Value" else null,
@@ -406,9 +406,9 @@ class PlayBillingManager(
 
         val message = when {
             showActivatedBanner && studioPurchase != null ->
-                "Welcome to Prod Pro Studio. 200 Cloud AI scripts/month unlocked."
+                "Welcome to VideoCrew Pro. 200 Cloud AI scripts/month unlocked."
             showActivatedBanner && activePurchased.isNotEmpty() ->
-                "Purchase activated. Thank you for supporting Prod Pro."
+                "Purchase activated. Thank you for supporting VideoCrew."
             hasPending ->
                 "Your purchase is pending confirmation from Google Play."
             else -> null

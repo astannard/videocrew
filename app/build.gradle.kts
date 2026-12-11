@@ -25,13 +25,13 @@ val managedAiEndpointUrl = (
 val privacyPolicyUrl = (
     providers.gradleProperty("PRIVACY_POLICY_URL").orNull
         ?: localProps.getProperty("privacyPolicyUrl")
-        ?: "https://prodpro.app/privacy"
+        ?: "https://videocrew.app/privacy"
     ).trim().replace("\"", "\\\"")
 
 val termsOfServiceUrl = (
     providers.gradleProperty("TERMS_OF_SERVICE_URL").orNull
         ?: localProps.getProperty("termsOfServiceUrl")
-        ?: "https://prodpro.app/terms"
+        ?: "https://videocrew.app/terms"
     ).trim().replace("\"", "\\\"")
 
 val releaseStoreFilePath = (
@@ -71,7 +71,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.uppergrades.videoprodpro"
+        applicationId = "com.uppergrades.videocrew"
         minSdk = 33
         targetSdk = 37
         // Phone uses 100xxx; Wear OS uses 200xxx so Play Console accepts both under the same applicationId

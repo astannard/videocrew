@@ -1,8 +1,8 @@
-# VideoProdPro — Managed Cloud AI & Google Play Billing Setup Guide
+# VideoCrew — Managed Cloud AI & Google Play Billing Setup Guide
 
 This guide takes the already-wired Android app (`PlayBillingManager`, `EntitlementRepository`, `ManagedAiClient`, `StudioPaywallSheet`) and Firebase backend (`backend/firebase/`) live in ~10 minutes.
 
-> **Cross-platform / iOS note:** The `generateScript` HTTPS JSON contract, Firebase Auth, Firebase App Check (Play Integrity on Android / App Attest on iOS), Firestore entitlement schema, and canonical SKU IDs (`videoprodpro_studio_monthly`, `videoprodpro_studio_annual`, `videoprodpro_pro_unlock`) are intentionally platform-agnostic so a future iOS + Apple Watch app can share the same backend cleanly. See **Section 2.6** in `docs/PRODUCT_AND_MONETIZATION_ROADMAP.md`.
+> **Cross-platform / iOS note:** The `generateScript` HTTPS JSON contract, Firebase Auth, Firebase App Check (Play Integrity on Android / App Attest on iOS), Firestore entitlement schema, and canonical SKU IDs (`videocrew_pro_monthly`, `videocrew_pro_annual`, `videocrew_pro_unlock`) are intentionally platform-agnostic so a future iOS + Apple Watch app can share the same backend cleanly. See **Section 2.6** in `docs/PRODUCT_AND_MONETIZATION_ROADMAP.md`.
 
 > **Good news for local development:** Until you complete these steps, the app continues to build cleanly and use your personal BYOK Gemini API key (in *Settings → Advanced*) with zero interruption.
 
@@ -19,8 +19,8 @@ cd backend/firebase
 npx -y firebase-tools@latest login
 
 # 2. Create a new Firebase project (or run `use <existing-project-id>`)
-npx -y firebase-tools@latest projects:create videoprodpro-studio --display-name "VideoProdPro Studio"
-npx -y firebase-tools@latest use videoprodpro-studio
+npx -y firebase-tools@latest projects:create videocrew-pro --display-name "VideoCrew"
+npx -y firebase-tools@latest use videocrew-pro
 ```
 
 > Enable the **Blaze (pay-as-you-go)** billing plan in the Firebase Console for Cloud Functions v2 & Secret Manager (still within free tier for early usage).
@@ -28,7 +28,7 @@ npx -y firebase-tools@latest use videoprodpro-studio
 ### Enable Firebase Services
 1. **Authentication** → Sign-in method → enable **Anonymous** sign-in.
 2. **Firestore Database** → create a database (e.g., `europe-west2` / London to match the function region).
-3. **App Check** → register Android app `com.uppergrades.videoprodpro` with **Play Integrity** provider (and add your debug SHA-256 / debug token for local testing).
+3. **App Check** → register Android app `com.uppergrades.videocrew` with **Play Integrity** provider (and add your debug SHA-256 / debug token for local testing).
 
 ### Store Your Gemini API Key in Secret Manager & Deploy
 ```bash
@@ -54,13 +54,13 @@ Copy the deployed `generateScript` HTTPS URL from the deploy output (e.g. `https
 ### A. Download `app/google-services.json` via Firebase CLI
 ```bash
 # Register Android app if not already registered
-npx -y firebase-tools@latest apps:create ANDROID com.uppergrades.videoprodpro \
-  --display-name "VideoProdPro" \
-  --project videoprodpro-studio
+npx -y firebase-tools@latest apps:create ANDROID com.uppergrades.videocrew \
+  --display-name "VideoCrew" \
+  --project videocrew-pro
 
 # Fetch google-services.json directly into app/
 npx -y firebase-tools@latest apps:sdkconfig ANDROID <YOUR_ANDROID_APP_ID> \
-  --project videoprodpro-studio > app/google-services.json
+  --project videocrew-pro > app/google-services.json
 ```
 
 `app/build.gradle.kts` automatically detects `app/google-services.json` and applies the `com.google.gms.google-services` plugin!
@@ -81,14 +81,14 @@ managedAiEndpointUrl=https://generatescript-xxxxxxxxxx-nw.a.run.app
 In Google Play Console → **Monetize with Play → Products**:
 
 1. **Subscriptions** (matching `BillingCatalog` in `BillingModels.kt`):
-   - Product ID: `videoprodpro_studio_monthly`
+   - Product ID: `videocrew_pro_monthly`
      - Base plan: Monthly auto-renewing (e.g., **£4.99 / $5.99 per month**)
      - Optional Offer: **7-day free trial** (`P7D`)
-   - Product ID: `videoprodpro_studio_annual`
+   - Product ID: `videocrew_pro_annual`
      - Base plan: Yearly auto-renewing (e.g., **£39.99 / $49.99 per year**)
      - Optional Offer: **7-day free trial** (`P7D`)
 2. **One-time products** (optional):
-   - Product ID: `videoprodpro_pro_unlock` (e.g., **£19.99 / $24.99** one-time on-device Pro unlock)
+   - Product ID: `videocrew_pro_unlock` (e.g., **£19.99 / $24.99** one-time on-device Pro unlock)
 3. **Server-Side Receipt Verification & RTDN**:
    - In Google Cloud Console, enable the **Google Play Android Developer API**.
    - In Google Play Console → **Users and permissions**, invite your Firebase Cloud Functions service account (`<project-id>@appspot.gserviceaccount.com` or default Compute service account) with **View financial data** + **Manage orders and subscriptions**.
@@ -99,5 +99,5 @@ In Google Play Console → **Monetize with Play → Products**:
 ## 4. Quick Verification Checklist
 - [ ] New user (no BYOK key): opens **AI Script Studio**, sees `Free Trial · 5/5 AI scripts left`, generates 5 scripts with zero API key setup.
 - [ ] 6th script triggers `HTTP 402 QUOTA_EXCEEDED` → opens `StudioPaywallSheet` automatically.
-- [ ] License tester purchases `videoprodpro_studio_monthly` via Play Billing → entitlement upgrades to `Studio · 200/200 AI scripts left`.
-- [ ] Power user adds personal Gemini key in **Settings → Advanced** → BYOK works independently without consuming Studio credits.
+- [ ] License tester purchases `videocrew_pro_monthly` via Play Billing → entitlement upgrades to `Pro · 200/200 AI scripts left`.
+- [ ] Power user adds personal Gemini key in **Settings → Advanced** → BYOK works independently without consuming VideoCrew Pro credits.

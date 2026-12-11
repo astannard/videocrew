@@ -371,7 +371,7 @@ fun WatchScenesScreen(
                             )
                             Text(
                                 text = uiState.connectionWarning
-                                    ?: "Open Prod Pro on your phone to sync scripts",
+                                    ?: "Open VideoCrew on your phone to sync scripts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

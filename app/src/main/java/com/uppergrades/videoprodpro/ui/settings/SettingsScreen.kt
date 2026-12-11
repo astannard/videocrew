@@ -282,7 +282,7 @@ fun SettingsScreenContent(
                             )
                             Column {
                                 Text(
-                                    text = "Prod Pro Studio",
+                                    text = "VideoCrew Pro",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -352,7 +352,7 @@ fun SettingsScreenContent(
                                 },
                                 modifier = Modifier.weight(1.2f),
                             ) {
-                                Text("Upgrade to Studio")
+                                Text("Upgrade to Pro")
                             }
                         } else {
                             OutlinedButton(
@@ -1034,7 +1034,7 @@ fun SettingsScreenContent(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(if (hasProAccess) "New Custom Voice" else "Unlock Script Voices with Studio")
+                        Text(if (hasProAccess) "New Custom Voice" else "Unlock Script Voices with VideoCrew Pro")
                     }
                 }
             }
@@ -1110,7 +1110,7 @@ fun SettingsScreenContent(
                         ) {
                             listOf(
                                 TeleprompterSettings.AI_ENGINE_AUTO to "Auto (Best)",
-                                TeleprompterSettings.AI_ENGINE_MANAGED_CLOUD to "Studio Cloud AI",
+                                TeleprompterSettings.AI_ENGINE_MANAGED_CLOUD to "VideoCrew Cloud AI",
                                 TeleprompterSettings.AI_ENGINE_ON_DEVICE to "On-Device Nano",
                                 TeleprompterSettings.AI_ENGINE_CLOUD to "BYOK Gemini",
                                 TeleprompterSettings.AI_ENGINE_OFFLINE to "Offline Director",
@@ -1296,7 +1296,7 @@ fun SettingsScreenContent(
 
                         if (showAdvancedByok) {
                             Text(
-                                text = "Most creators use Prod Pro Studio with zero setup. Power users can optionally supply their own Google AI Studio Gemini key below.",
+                                text = "Most creators use VideoCrew Pro with zero setup. Power users can optionally supply their own Google AI Studio Gemini key below.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1381,7 +1381,7 @@ fun SettingsScreenContent(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Prod Pro v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        text = "VideoCrew v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1466,7 +1466,7 @@ fun SettingsScreenContent(
         StudioPaywallSheet(
             billingState = billingState,
             headline = "Unlock AI Scripting & Voices",
-            subtitle = "Create multi-shot scripts, edit scenes, and customize Script Voices with Prod Pro Studio.",
+            subtitle = "Create multi-shot scripts, edit scenes, and customize Script Voices with VideoCrew Pro.",
             onPurchaseOffer = onPurchaseOffer,
             onRestorePurchases = onRestorePurchases,
             onUseOwnApiKey = { showPaywallSheet = false },

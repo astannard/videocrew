@@ -1,12 +1,12 @@
 import { google } from "googleapis";
 import { SubscriptionTier } from "./quota";
 
-export const ANDROID_PACKAGE_NAME = "com.uppergrades.videoprodpro";
+export const ANDROID_PACKAGE_NAME = "com.uppergrades.videocrew";
 export const STUDIO_SUBSCRIPTION_IDS = new Set([
-  "videoprodpro_studio_monthly",
-  "videoprodpro_studio_annual",
+  "videocrew_pro_monthly",
+  "videocrew_pro_annual",
 ]);
-export const PRO_UNLOCK_PRODUCT_ID = "videoprodpro_pro_unlock";
+export const PRO_UNLOCK_PRODUCT_ID = "videocrew_pro_unlock";
 
 export interface PlayVerificationResult {
   isValid: boolean;

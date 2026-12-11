@@ -1,6 +1,6 @@
 {
-  "name": "videoprodpro-functions",
-  "description": "VideoProdPro Managed Cloud AI Proxy & Play Billing Verification",
+  "name": "videocrew-functions",
+  "description": "VideoCrew Managed Cloud AI Proxy & Play Billing Verification",
   "scripts": {
     "build": "tsc",
     "build:watch": "tsc --watch",

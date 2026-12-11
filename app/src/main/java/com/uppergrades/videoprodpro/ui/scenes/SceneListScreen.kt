@@ -249,12 +249,12 @@ fun SceneListScreen(
                     ) {
                         Image(
                             painter = painterResource(R.drawable.ic_prodpro_mark),
-                            contentDescription = "Prod Pro",
+                            contentDescription = "VideoCrew",
                             modifier = Modifier.size(28.dp),
                         )
                         Column {
                             Text(
-                                text = "Prod Pro",
+                                text = "VideoCrew",
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 softWrap = false,
@@ -722,7 +722,7 @@ fun SceneListScreen(
         StudioPaywallSheet(
             billingState = billingState,
             headline = "Unlock AI Scripting & Voices",
-            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices with Prod Pro Studio.",
+            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices with VideoCrew Pro.",
             onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
             onRestorePurchases = viewModel::restoreStudioPurchases,
             onUseOwnApiKey = {
@@ -2872,7 +2872,7 @@ private fun CreateSceneBottomSheet(
                 subtitle = if (hasProAccess) {
                     "Turn a topic or bullets into shot cards or 3 hooks"
                 } else {
-                    "Unlock AI Script Studio and custom Script Voices with Studio"
+                    "Unlock AI Script Studio and custom Script Voices with VideoCrew Pro"
                 },
                 highlighted = true,
                 onClick = onCreateWithAi,
@@ -3122,7 +3122,7 @@ fun SceneEditorDialog(
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                     Text(
-                                        text = "Split shots manually below for free, or upgrade to Studio to auto-split into directed shots, polish, and edit with AI.",
+                                        text = "Split shots manually below for free, or upgrade to VideoCrew Pro to auto-split into directed shots, polish, and edit with AI.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -5101,11 +5101,11 @@ private fun ScenesHubPreview() {
                         ) {
                             Image(
                                 painter = painterResource(R.drawable.ic_prodpro_mark),
-                                contentDescription = "Prod Pro",
+                                contentDescription = "VideoCrew",
                                 modifier = Modifier.size(28.dp),
                             )
                             Column {
-                                Text("Prod Pro", fontWeight = FontWeight.Bold)
+                                Text("VideoCrew", fontWeight = FontWeight.Bold)
                                 Text(
                                     text = "2 scenes",
                                     style = MaterialTheme.typography.labelSmall,

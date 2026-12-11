@@ -420,7 +420,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             val res = takeStorageManager.exportTakeToPhotos(take)
             res.onSuccess { uri ->
                 sceneRepository.markTakeExported(sceneId, take.id, uri.toString())
-                _messages.tryEmit("Exported \"${take.displayName}\" to Photos (Movies/ProdPro)")
+                _messages.tryEmit("Exported \"${take.displayName}\" to Photos (Movies/VideoCrew)")
             }.onFailure { err ->
                 _messages.tryEmit("Export failed: ${err.localizedMessage ?: "Unknown error"}")
             }
@@ -1061,7 +1061,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                         exportedMediaStoreUri = exportedUri.toString(),
                     )
                 }
-                _messages.tryEmit("Saved \"${result.displayName}\" to Photos (Movies/ProdPro)")
+                _messages.tryEmit("Saved \"${result.displayName}\" to Photos (Movies/VideoCrew)")
             }.onFailure { err ->
                 _messages.tryEmit("Export failed: ${err.localizedMessage ?: "Unknown error"}")
             }

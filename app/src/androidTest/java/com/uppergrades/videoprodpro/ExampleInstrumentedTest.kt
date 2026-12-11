@@ -19,6 +19,6 @@ class ExampleInstrumentedTest {
     fun useAppContext() {
         // Context of the app under test.
         val appContext = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals("com.uppergrades.videoprodpro", appContext.packageName)
+        assertEquals("com.uppergrades.videocrew", appContext.packageName)
     }
 }

@@ -7,13 +7,13 @@ import kotlinx.serialization.Serializable
 enum class SubscriptionTier(val displayName: String) {
     FREE("Free"),
     PRO("Pro"),
-    STUDIO("Studio"),
+    STUDIO("Pro"),
 }
 
 object BillingCatalog {
-    const val PRODUCT_STUDIO_MONTHLY = "videoprodpro_studio_monthly"
-    const val PRODUCT_STUDIO_ANNUAL = "videoprodpro_studio_annual"
-    const val PRODUCT_PRO_UNLOCK = "videoprodpro_pro_unlock"
+    const val PRODUCT_STUDIO_MONTHLY = "videocrew_pro_monthly"
+    const val PRODUCT_STUDIO_ANNUAL = "videocrew_pro_annual"
+    const val PRODUCT_PRO_UNLOCK = "videocrew_pro_unlock"
 
     val SUBSCRIPTION_PRODUCT_IDS = listOf(
         PRODUCT_STUDIO_MONTHLY,
@@ -43,7 +43,7 @@ object BillingCatalog {
     fun previewOffers(): List<PlanOffer> = listOf(
         PlanOffer(
             productId = PRODUCT_STUDIO_ANNUAL,
-            title = "Studio Annual",
+            title = "Pro Annual",
             billingPeriodLabel = "per year",
             formattedPrice = "$49.99/yr",
             badge = "Best Value · Save 30%",
@@ -54,7 +54,7 @@ object BillingCatalog {
         ),
         PlanOffer(
             productId = PRODUCT_STUDIO_MONTHLY,
-            title = "Studio Monthly",
+            title = "Pro Monthly",
             billingPeriodLabel = "per month",
             formattedPrice = "$5.99/mo",
             badge = null,
@@ -95,16 +95,16 @@ data class AiQuotaSnapshot(
         get() = limit > 0 && remaining <= 0
 
     fun badgeSummary(): String = when (tier) {
-        SubscriptionTier.STUDIO -> "Studio · $remaining/$limit AI scripts left"
+        SubscriptionTier.STUDIO -> "Pro · $remaining/$limit AI scripts left"
         SubscriptionTier.PRO -> if (remaining > 0) {
             "Pro · $remaining/$limit trial AI scripts"
         } else {
-            "Pro · Upgrade to Studio for Cloud AI"
+            "Pro · Upgrade to VideoCrew Pro for Cloud AI"
         }
         SubscriptionTier.FREE -> if (remaining > 0) {
             "Free Trial · $remaining/$limit AI scripts left"
         } else {
-            "Free Trial Used · Upgrade to Studio"
+            "Free Trial Used · Upgrade to VideoCrew Pro"
         }
     }
 }

@@ -511,7 +511,7 @@ fun SceneShotsScreen(
         StudioPaywallSheet(
             billingState = billingState,
             headline = "Unlock AI Scripting & Voices",
-            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices with Prod Pro Studio.",
+            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices with VideoCrew Pro.",
             onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
             onRestorePurchases = viewModel::restoreStudioPurchases,
             onUseOwnApiKey = {

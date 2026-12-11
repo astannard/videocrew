@@ -50,7 +50,7 @@ android {
 
     defaultConfig {
         // Must match the phone app's applicationId for Wearable Data Layer pairing
-        applicationId = "com.uppergrades.videoprodpro"
+        applicationId = "com.uppergrades.videocrew"
         minSdk = 30
         targetSdk = 37
         // Wear OS uses 200xxx so Play Console accepts both Phone (100xxx) and Wear bundles

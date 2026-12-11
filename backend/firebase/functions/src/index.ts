@@ -296,8 +296,8 @@ export const generateScript = onRequest(
           code: "QUOTA_EXCEEDED",
           message:
             reservation.quota.tier === "STUDIO"
-              ? "You've reached your monthly Studio AI script limit (200/month). It resets automatically next cycle."
-              : "You've used all 5 free Cloud AI scripts. Upgrade to Prod Pro Studio for 200 scripts/month.",
+              ? "You've reached your monthly Pro AI script limit (200/month). It resets automatically next cycle."
+              : "You've used all 5 free Cloud AI scripts. Upgrade to VideoCrew Pro for 200 scripts/month.",
           quota: reservation.quota,
           ...(shotEditAllowance ? { shotEditAllowance } : {}),
         });

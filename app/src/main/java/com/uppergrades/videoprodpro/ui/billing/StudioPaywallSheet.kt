@@ -56,7 +56,7 @@ import com.uppergrades.videoprodpro.billing.PlanOffer
 @Composable
 fun StudioPaywallSheet(
     billingState: BillingUiState,
-    headline: String = "Get Prod Pro Studio",
+    headline: String = "Get VideoCrew Pro",
     subtitle: String = "Managed Cloud AI scripts with zero API key setup — plus full studio assembly.",
     onPurchaseOffer: (Activity, PlanOffer) -> Unit,
     onRestorePurchases: () -> Unit,
@@ -102,7 +102,7 @@ fun StudioPaywallSheet(
 @Composable
 internal fun StudioPaywallContent(
     billingState: BillingUiState,
-    headline: String = "Get Prod Pro Studio",
+    headline: String = "Get VideoCrew Pro",
     subtitle: String = "Managed Cloud AI scripts with zero API key setup — plus full studio assembly.",
     subscriptionOffers: List<PlanOffer> = BillingCatalog.previewOffers(),
     selectedOffer: PlanOffer = subscriptionOffers.first(),

@@ -1,4 +1,4 @@
-# VideoProdPro — Product, Monetization & Release Roadmap
+# VideoCrew — Product, Monetization & Release Roadmap
 
 > **Positioning:** All-in-one, 100% on-device Android + Wear OS solo video production studio — taking creators from **script → location & light planning → multi-shot automated filming → polished, subtitled final video** without desktop editing software.
 
@@ -63,7 +63,7 @@
 
 ### Secure Backend Proxy Architecture (Never Embed API Keys in the APK)
 ```text
-Android App (VideoProdPro)
+Android App (VideoCrew)
   ├─ Google Play Billing (Pro / Studio subscription purchase & restore)
   ├─ Firebase Auth (silent anonymous sign-in; optional Google Sign-In for cross-device sync)
   └─ Firebase App Check (Play Integrity API — proves request comes from genuine signed APK)
@@ -108,7 +108,7 @@ Thin Managed AI Proxy (Firebase Cloud Functions v2 or Cloud Run)
    - Verify `X-Firebase-AppCheck` uniformly — Firebase App Check validates **Play Integrity** on Android and **App Attest / DeviceCheck** on iOS transparently on the same server code.
 3. **Store-Agnostic Entitlements & Billing**:
    - Store normalized, store-agnostic entitlement fields in Firestore (`/users/{uid}/entitlement/current`): `tier` (`FREE` | `PRO` | `STUDIO`), `billingStore` (`google_play` | `app_store` | `none`), `activeProductId`, `freeTrialUsed`, `studioMonthlyUsed`, `studioResetAtEpochMs`, and `subscriptionExpiryEpochMs`.
-   - Use identical canonical SKU IDs across Google Play Console and App Store Connect (`videoprodpro_studio_monthly`, `videoprodpro_studio_annual`, `videoprodpro_pro_unlock`).
+   - Use identical canonical SKU IDs across Google Play Console and App Store Connect (`videocrew_pro_monthly`, `videocrew_pro_annual`, `videocrew_pro_unlock`).
    - Keep store-specific receipt verification isolated behind separate store modules/endpoints (`verifyPlaySubscription` + `playRtdnWebhook` for Android; future `verifyAppStoreTransaction` + `appStoreServerWebhook` for iOS — or unified via RevenueCat when launching both platforms).
    - Include an optional `platform` (`"android"` | `"ios"`) field in client API requests for analytics and store-specific receipt routing without changing response schemas.
 4. **Shared Future APIs (Location Scouting / Weather / Sync)**:

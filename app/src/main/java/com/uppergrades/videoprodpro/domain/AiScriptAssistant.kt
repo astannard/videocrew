@@ -77,7 +77,7 @@ enum class AiScriptAction(val label: String) {
 }
 
 enum class AiEngineUsed(val displayLabel: String) {
-    MANAGED_CLOUD("Prod Pro Cloud AI"),
+    MANAGED_CLOUD("VideoCrew Cloud AI"),
     CLOUD_GEMINI("Cloud Gemini (BYOK)"),
     ON_DEVICE_NANO("Gemini Nano (On-Device)"),
     OFFLINE_DIRECTOR("Offline Template (No AI)"),
@@ -1629,7 +1629,7 @@ class AiScriptService(
                 if (!hasManagedBackend) {
                     Result.failure(
                         IllegalStateException(
-                            "Prod Pro Managed Cloud AI endpoint is not configured yet. Deploy the Firebase proxy or add your own Gemini API key in Settings → Advanced.",
+                            "VideoCrew Managed Cloud AI endpoint is not configured yet. Deploy the Firebase proxy or add your own Gemini API key in Settings → Advanced.",
                         ),
                     )
                 } else {
@@ -1714,9 +1714,9 @@ class AiScriptService(
                             ManagedAiQuotaExceededException(
                                 quota = effectiveEntitlement.quota,
                                 message = if (effectiveEntitlement.hasStudioSubscription) {
-                                    "You've reached your monthly Studio AI script limit. Quota resets automatically next billing cycle."
+                                    "You've reached your monthly Pro AI script limit. Quota resets automatically next billing cycle."
                                 } else {
-                                    "You've used all ${effectiveEntitlement.quota.limit} free Cloud AI scripts. Upgrade to Studio for 200 scripts/month."
+                                    "You've used all ${effectiveEntitlement.quota.limit} free Cloud AI scripts. Upgrade to VideoCrew Pro for 200 scripts/month."
                                 },
                             ),
                         )
