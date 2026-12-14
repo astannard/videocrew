@@ -12,6 +12,8 @@ enum class PaywallSource(val analyticsValue: String) {
     LOCKED_BUTTON("locked_button"),
     SETTINGS("settings"),
     STUDIO_BAR("studio_bar"),
+    ASSEMBLY_EXPORT("assembly_export"),
+    EXPORT_MILESTONE("export_milestone"),
 }
 
 interface ProTrialAnalytics {

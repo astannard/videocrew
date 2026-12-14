@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlin.math.roundToInt
@@ -44,6 +45,14 @@ class PreferencesRepository(private val context: Context) {
         val GEMINI_MODEL_NAME = stringPreferencesKey("gemini_model_name")
         val MANAGED_AI_ENDPOINT_URL = stringPreferencesKey("managed_ai_endpoint_url")
         val DEFAULT_SCRIPT_VOICE_ID = stringPreferencesKey("default_script_voice_id")
+        val DRIVE_CONNECTED = booleanPreferencesKey("drive_connected")
+        val DRIVE_FOLDER_NAME = stringPreferencesKey("drive_folder_name")
+        val DRIVE_FOLDER_ID = stringPreferencesKey("drive_folder_id")
+        val DRIVE_LAST_SYNC_EPOCH_MS = longPreferencesKey("drive_last_sync_epoch_ms")
+        val DEBUG_PRO_PREVIEW_ENABLED = booleanPreferencesKey("debug_pro_preview_enabled")
+        val ACTIVE_PROJECT_ID = stringPreferencesKey("active_project_id")
+        val COMPLETED_ASSEMBLED_EXPORTS_COUNT = intPreferencesKey("completed_assembled_exports_count")
+        val EXPORT_MILESTONE_NUDGE_DISMISSED = booleanPreferencesKey("export_milestone_nudge_dismissed")
     }
 
     val settings: Flow<TeleprompterSettings> = context.teleprompterDataStore.data.map { prefs ->
@@ -89,6 +98,21 @@ class PreferencesRepository(private val context: Context) {
             defaultScriptVoiceId = prefs[Keys.DEFAULT_SCRIPT_VOICE_ID]
                 ?.takeIf { it.isNotBlank() }
                 ?: BuiltInScriptVoices.DEFAULT_ID,
+            driveConnected = prefs[Keys.DRIVE_CONNECTED] ?: false,
+            driveFolderName = prefs[Keys.DRIVE_FOLDER_NAME]
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME,
+            driveFolderId = prefs[Keys.DRIVE_FOLDER_ID] ?: "",
+            driveLastSyncEpochMs = prefs[Keys.DRIVE_LAST_SYNC_EPOCH_MS] ?: 0L,
+            debugProPreviewEnabled = prefs[Keys.DEBUG_PRO_PREVIEW_ENABLED] ?: false,
+            activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID]
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: VideoProject.DEFAULT_PROJECT_ID,
+            completedAssembledExportsCount = (prefs[Keys.COMPLETED_ASSEMBLED_EXPORTS_COUNT] ?: 0)
+                .coerceAtLeast(0),
+            exportMilestoneNudgeDismissed = prefs[Keys.EXPORT_MILESTONE_NUDGE_DISMISSED] ?: false,
         )
     }
 
@@ -194,6 +218,68 @@ class PreferencesRepository(private val context: Context) {
     suspend fun updateDefaultScriptVoiceId(voiceId: String) {
         val cleaned = voiceId.trim().ifBlank { BuiltInScriptVoices.DEFAULT_ID }
         context.teleprompterDataStore.edit { it[Keys.DEFAULT_SCRIPT_VOICE_ID] = cleaned }
+    }
+
+    suspend fun updateDriveConnection(
+        connected: Boolean,
+        folderId: String? = null,
+        folderName: String? = null,
+    ) {
+        context.teleprompterDataStore.edit { prefs ->
+            prefs[Keys.DRIVE_CONNECTED] = connected
+            if (folderId != null) {
+                prefs[Keys.DRIVE_FOLDER_ID] = folderId.trim()
+            }
+            if (folderName != null) {
+                prefs[Keys.DRIVE_FOLDER_NAME] = folderName.trim()
+                    .ifBlank { TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME }
+            }
+        }
+    }
+
+    suspend fun updateDriveFolderName(folderName: String) {
+        val cleaned = folderName.trim().ifBlank { TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME }
+        context.teleprompterDataStore.edit { prefs ->
+            val previous = prefs[Keys.DRIVE_FOLDER_NAME]?.trim().orEmpty()
+            prefs[Keys.DRIVE_FOLDER_NAME] = cleaned
+            if (!previous.equals(cleaned, ignoreCase = true)) {
+                prefs[Keys.DRIVE_FOLDER_ID] = ""
+            }
+        }
+    }
+
+    suspend fun updateDriveLastSync(epochMs: Long) {
+        context.teleprompterDataStore.edit { it[Keys.DRIVE_LAST_SYNC_EPOCH_MS] = epochMs.coerceAtLeast(0L) }
+    }
+
+    suspend fun clearDriveConnection() {
+        context.teleprompterDataStore.edit { prefs ->
+            prefs[Keys.DRIVE_CONNECTED] = false
+            prefs[Keys.DRIVE_FOLDER_ID] = ""
+        }
+    }
+
+    suspend fun updateDebugProPreviewEnabled(enabled: Boolean) {
+        context.teleprompterDataStore.edit { it[Keys.DEBUG_PRO_PREVIEW_ENABLED] = enabled }
+    }
+
+    suspend fun updateActiveProjectId(projectId: String) {
+        val cleaned = projectId.trim().ifBlank { VideoProject.DEFAULT_PROJECT_ID }
+        context.teleprompterDataStore.edit { it[Keys.ACTIVE_PROJECT_ID] = cleaned }
+    }
+
+    suspend fun incrementCompletedAssembledExportsCount(): Int {
+        var newCount = 0
+        context.teleprompterDataStore.edit { prefs ->
+            val current = (prefs[Keys.COMPLETED_ASSEMBLED_EXPORTS_COUNT] ?: 0).coerceAtLeast(0)
+            newCount = current + 1
+            prefs[Keys.COMPLETED_ASSEMBLED_EXPORTS_COUNT] = newCount
+        }
+        return newCount
+    }
+
+    suspend fun dismissExportMilestoneNudge() {
+        context.teleprompterDataStore.edit { it[Keys.EXPORT_MILESTONE_NUDGE_DISMISSED] = true }
     }
 
     suspend fun resetToDefaults() {

@@ -376,4 +376,108 @@ class ProTrialPolicyTest {
             events,
         )
     }
+
+    @Test
+    fun canAccessStudioPolish_requiresPaidProOrDebugPreview() {
+        val freeEntitlement = UserEntitlement(tier = SubscriptionTier.FREE)
+        val paidProEntitlement = UserEntitlement(tier = SubscriptionTier.STUDIO)
+        val legacyProEntitlement = UserEntitlement(tier = SubscriptionTier.PRO)
+        val defaultSettings = TeleprompterSettings()
+        val debugPreviewSettings = TeleprompterSettings(debugProPreviewEnabled = true)
+
+        assertFalse(ProTrialPolicy.canAccessStudioPolish(freeEntitlement, defaultSettings, isDebugBuild = false))
+        assertFalse(ProTrialPolicy.canAccessStudioPolish(freeEntitlement, debugPreviewSettings, isDebugBuild = false))
+        assertTrue(ProTrialPolicy.canAccessStudioPolish(freeEntitlement, debugPreviewSettings, isDebugBuild = true))
+        assertTrue(ProTrialPolicy.canAccessStudioPolish(paidProEntitlement, defaultSettings, isDebugBuild = false))
+        assertTrue(ProTrialPolicy.canAccessStudioPolish(legacyProEntitlement, defaultSettings, isDebugBuild = false))
+    }
+
+    @Test
+    fun evaluateAssemblyProPolish_standardCutHasNoProFeatures() {
+        val summary = ProTrialPolicy.evaluateAssemblyProPolish(
+            matchColorAcrossShots = false,
+            includedShotCount = 3,
+            skinRednessReduction = 0f,
+            warmth = 0f,
+            matchAudioLoudness = false,
+            windFilterEnabled = false,
+            hasMusic = false,
+            burnCaptions = false,
+            hasIntro = false,
+            hasOutro = false,
+        )
+
+        assertFalse(summary.hasProPolish)
+        assertTrue(summary.enabledFeatures.isEmpty())
+    }
+
+    @Test
+    fun evaluateAssemblyProPolish_ignoresSingleShotColorMatchAndDetectsAllProOptions() {
+        val singleShotSummary = ProTrialPolicy.evaluateAssemblyProPolish(
+            matchColorAcrossShots = true,
+            includedShotCount = 1,
+            skinRednessReduction = 0f,
+            warmth = 0f,
+            matchAudioLoudness = false,
+            windFilterEnabled = false,
+            hasMusic = false,
+            burnCaptions = false,
+            hasIntro = false,
+            hasOutro = false,
+        )
+        assertFalse(singleShotSummary.hasProPolish)
+
+        val fullPolish = ProTrialPolicy.evaluateAssemblyProPolish(
+            matchColorAcrossShots = true,
+            includedShotCount = 3,
+            skinRednessReduction = 0.25f,
+            warmth = 0.1f,
+            matchAudioLoudness = true,
+            windFilterEnabled = true,
+            hasMusic = true,
+            burnCaptions = true,
+            hasIntro = true,
+            hasOutro = true,
+        )
+        assertTrue(fullPolish.hasProPolish)
+        assertEquals(6, fullPolish.enabledFeatures.size)
+        assertTrue(fullPolish.enabledFeatures.any { it.contains("Color Match") })
+        assertTrue(fullPolish.enabledFeatures.any { it.contains("Skin Tone") })
+        assertTrue(fullPolish.enabledFeatures.any { it.contains("Audio Polish") })
+        assertTrue(fullPolish.enabledFeatures.any { it.contains("Background Music") })
+        assertTrue(fullPolish.enabledFeatures.any { it.contains("Burned-in Captions") })
+        assertTrue(fullPolish.enabledFeatures.any { it.contains("Intro & Outro") })
+    }
+
+    @Test
+    fun exportMilestoneNudge_triggersAtSecondExportForFreeUsersUntilDismissed() {
+        assertFalse(
+            ProTrialPolicy.shouldShowExportMilestoneNudge(
+                completedExportsCount = 1,
+                nudgeDismissed = false,
+                hasStudioPolishPro = false,
+            ),
+        )
+        assertTrue(
+            ProTrialPolicy.shouldShowExportMilestoneNudge(
+                completedExportsCount = 2,
+                nudgeDismissed = false,
+                hasStudioPolishPro = false,
+            ),
+        )
+        assertFalse(
+            ProTrialPolicy.shouldShowExportMilestoneNudge(
+                completedExportsCount = 2,
+                nudgeDismissed = true,
+                hasStudioPolishPro = false,
+            ),
+        )
+        assertFalse(
+            ProTrialPolicy.shouldShowExportMilestoneNudge(
+                completedExportsCount = 3,
+                nudgeDismissed = false,
+                hasStudioPolishPro = true,
+            ),
+        )
+    }
 }

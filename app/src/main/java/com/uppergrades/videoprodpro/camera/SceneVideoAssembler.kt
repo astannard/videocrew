@@ -121,6 +121,7 @@ class SceneVideoAssembler(private val context: Context) {
         matchAudioLoudness: Boolean = true,
         windFilterEnabled: Boolean = false,
         burnCaptions: Boolean = false,
+        exportSrt: Boolean = true,
         onProgress: (AssemblyProgress) -> Unit = {},
     ): AssembledVideoResult {
         val validClips = clips.filter { it.file.exists() && it.file.length() > 0L }
@@ -384,9 +385,13 @@ class SceneVideoAssembler(private val context: Context) {
             items
         }
 
-        // Step 3: Generate companion .srt subtitles (always saved when spoken cues exist)
-        val captionCues = SubtitleGenerator.generateCues(captionSegments)
-        val srtFile: File? = if (captionCues.isNotEmpty()) {
+        // Step 3: Generate companion .srt subtitles (Pro Studio Polish export)
+        val captionCues = if (exportSrt || burnCaptions) {
+            SubtitleGenerator.generateCues(captionSegments)
+        } else {
+            emptyList()
+        }
+        val srtFile: File? = if (exportSrt && captionCues.isNotEmpty()) {
             withContext(Dispatchers.IO) {
                 outputFile.parentFile?.mkdirs()
                 val companion = File(outputFile.parentFile, "${outputFile.nameWithoutExtension}.srt")

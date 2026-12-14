@@ -22,3 +22,4 @@ backend/firebase/functions/node_modules/
 backend/firebase/functions/lib/
 backend/firebase/*.log
 backend/firebase/functions/*.log
+store-assets/_downloads/

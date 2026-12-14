@@ -122,6 +122,7 @@ android {
 dependencies {
     implementation(project(":shared"))
     implementation(libs.play.services.wearable)
+    implementation(libs.play.services.auth)
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.play.billing.ktx)
     implementation(platform(libs.firebase.bom))

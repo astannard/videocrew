@@ -2,6 +2,7 @@ package com.uppergrades.videoprodpro.ui.scenes
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -24,6 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCut
@@ -54,6 +58,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.automirrored.filled.MergeType
@@ -74,6 +79,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -142,6 +148,7 @@ import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.filled.Schedule
+import com.uppergrades.videoprodpro.BuildConfig
 import com.uppergrades.videoprodpro.R
 import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.billing.BillingUiState
@@ -156,6 +163,7 @@ import com.uppergrades.videoprodpro.data.OutroClip
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.ScriptVoice
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.data.VideoProject
 import com.uppergrades.videoprodpro.domain.AiEngineUsed
 import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.AiTone
@@ -193,6 +201,12 @@ fun SceneListScreen(
     onOpenSettings: () -> Unit,
 ) {
     val scenes by viewModel.scenes.collectAsStateWithLifecycle()
+    val projects by viewModel.projects.collectAsStateWithLifecycle()
+    val activeProject by viewModel.activeProject.collectAsStateWithLifecycle()
+    val activeProjectScenes by viewModel.activeProjectScenes.collectAsStateWithLifecycle()
+    val intros by viewModel.intros.collectAsStateWithLifecycle()
+    val outros by viewModel.outros.collectAsStateWithLifecycle()
+    val musicTracks by viewModel.musicTracks.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val scriptVoices by viewModel.scriptVoices.collectAsStateWithLifecycle()
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
@@ -200,9 +214,20 @@ fun SceneListScreen(
     val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
     val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
+    val driveUiState by viewModel.googleDriveUiState.collectAsStateWithLifecycle()
     val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
-    val topLevelEntries = remember(scenes) {
-        ScriptReaderFormatter.buildTopLevelEntries(scenes)
+    val hasDriveProAccess = ProTrialPolicy.canAccessGoogleDriveSync(
+        entitlement = billingState.entitlement,
+        settings = settings,
+        isDebugBuild = BuildConfig.DEBUG,
+    )
+    val hasProjectsProAccess = ProTrialPolicy.canAccessProjects(
+        entitlement = billingState.entitlement,
+        settings = settings,
+        isDebugBuild = BuildConfig.DEBUG,
+    )
+    val topLevelEntries = remember(activeProjectScenes) {
+        ScriptReaderFormatter.buildTopLevelEntries(activeProjectScenes)
     }
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -215,6 +240,8 @@ fun SceneListScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showAiStudio by remember { mutableStateOf(false) }
     var showMarkupHelp by remember { mutableStateOf(false) }
+    var showProjectsSheet by remember { mutableStateOf(false) }
+    var moveTarget by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
     var scenePendingDelete by remember { mutableStateOf<Scene?>(null) }
     var groupPendingDelete by remember { mutableStateOf<SceneListEntry.MultiShotScene?>(null) }
     var showClearAllDialog by remember { mutableStateOf(false) }
@@ -236,6 +263,18 @@ fun SceneListScreen(
         }
     }
 
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        viewModel.onGoogleDriveConsentResult(result.resultCode, result.data)
+    }
+
+    LaunchedEffect(driveUiState.pendingConsentIntentSender) {
+        val intentSender = driveUiState.pendingConsentIntentSender ?: return@LaunchedEffect
+        viewModel.consumePendingDriveConsent()
+        driveConsentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+    }
+
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -247,7 +286,15 @@ fun SceneListScreen(
         topBar = {
             TopAppBar(
                 title = {
+                    val accentColor = parseProjectAccentColor(
+                        activeProject.accentColorHex,
+                        MaterialTheme.colorScheme.primary,
+                    )
                     Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showProjectsSheet = true }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -257,15 +304,36 @@ fun SceneListScreen(
                             modifier = Modifier.size(28.dp),
                         )
                         Column {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(accentColor),
+                                )
+                                Text(
+                                    text = activeProject.name,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ExpandMore,
+                                    contentDescription = "Switch project",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            val categorySuffix = activeProject.category.takeIf { it.isNotBlank() }
+                                ?.let { " · $it" }
+                                .orEmpty()
                             Text(
-                                text = "VideoCrew",
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${topLevelEntries.size} ${if (topLevelEntries.size == 1) "scene" else "scenes"}",
+                                text = "${topLevelEntries.size} ${if (topLevelEntries.size == 1) "scene" else "scenes"}$categorySuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -291,7 +359,7 @@ fun SceneListScreen(
                             contentDescription = "New scene",
                         )
                     }
-                    if (scenes.isNotEmpty()) {
+                    if (activeProjectScenes.isNotEmpty()) {
                         IconButton(onClick = onOpenAllScripts) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.MenuBook,
@@ -312,11 +380,37 @@ fun SceneListScreen(
                                 contentDescription = "More actions",
                             )
                         }
-                        val filmedCountTotal = scenes.count { it.takes.isNotEmpty() }
+                        val filmedCountTotal = activeProjectScenes.count { it.takes.isNotEmpty() }
                         DropdownMenu(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false },
                         ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (hasProjectsProAccess) {
+                                            "Projects (${projects.size})"
+                                        } else {
+                                            "Projects · Pro"
+                                        },
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (hasProjectsProAccess) {
+                                            Icons.Default.Folder
+                                        } else {
+                                            Icons.Default.Lock
+                                        },
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showProjectsSheet = true
+                                },
+                            )
+                            HorizontalDivider()
                             DropdownMenuItem(
                                 text = { Text("Import Script (.md / .txt)") },
                                 leadingIcon = {
@@ -346,6 +440,31 @@ fun SceneListScreen(
                                     )
                                 },
                             )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (hasDriveProAccess) {
+                                            "Import from Google Drive"
+                                        } else {
+                                            "Import from Google Drive · Pro"
+                                        },
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (hasDriveProAccess) {
+                                            Icons.Default.CloudDownload
+                                        } else {
+                                            Icons.Default.Lock
+                                        },
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.openGoogleDriveSheet()
+                                },
+                            )
                             if (filmedCountTotal > 0) {
                                 DropdownMenuItem(
                                     text = { Text("Assemble All Filmed Shots") },
@@ -359,11 +478,11 @@ fun SceneListScreen(
                                     enabled = assemblyUiState !is SceneAssemblyUiState.InProgress,
                                     onClick = {
                                         showOverflowMenu = false
-                                        val title = scenes.firstNotNullOfOrNull { it.parentSceneTitle }
-                                            ?: scenes.first().title
+                                        val title = activeProjectScenes.firstNotNullOfOrNull { it.parentSceneTitle }
+                                            ?: activeProjectScenes.first().title
                                         viewModel.openAssemblyOptions(
                                             sceneGroupTitle = title,
-                                            scenesToAssemble = scenes,
+                                            scenesToAssemble = activeProjectScenes,
                                         )
                                     },
                                 )
@@ -381,12 +500,12 @@ fun SceneListScreen(
                                     showMarkupHelp = true
                                 },
                             )
-                            if (scenes.isNotEmpty()) {
+                            if (activeProjectScenes.isNotEmpty()) {
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = {
                                         Text(
-                                            text = "Clear All Scenes",
+                                            text = "Clear Scenes in ${activeProject.name}",
                                             color = MaterialTheme.colorScheme.error,
                                         )
                                     },
@@ -409,81 +528,150 @@ fun SceneListScreen(
             )
         },
     ) { innerPadding ->
-        if (scenes.isEmpty()) {
-            EmptyScenesState(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(24.dp),
-                hasProAccess = hasProAccess,
-                onImportZip = {
-                    zipPicker.launch(
-                        arrayOf(
-                            "application/zip",
-                            "application/x-zip-compressed",
-                            "application/octet-stream",
-                            "*/*",
-                        ),
-                    )
-                },
-                onNewScene = { showCreateDialog = true },
-                onOpenAiStudio = {
-                    if (hasProAccess) {
-                        viewModel.prepareNewAiStudioSession()
-                        showAiStudio = true
-                    } else {
-                        viewModel.openScriptingPaywall()
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+        ) {
+            if (hasProjectsProAccess && projects.size > 1) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(projects, key = { it.id }) { project ->
+                        val isSelected = project.id == activeProject.id
+                        val dotColor = parseProjectAccentColor(
+                            project.accentColorHex,
+                            MaterialTheme.colorScheme.primary,
+                        )
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { viewModel.selectProject(project.id) },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = project.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
                     }
-                },
-                onLoadSamples = { viewModel.loadSampleScenes() },
-                onShowGuide = { showMarkupHelp = true },
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                itemsIndexed(topLevelEntries, key = { _, entry -> entry.stableKey }) { entryIndex, entry ->
-                    when (entry) {
-                        is SceneListEntry.MultiShotScene -> {
-                            MultiShotSceneCard(
-                                entry = entry,
-                                settings = settings,
-                                isAssembling = assemblyUiState is SceneAssemblyUiState.InProgress,
-                                onOpenShots = { onOpenMultiShotScene(entry.firstShotId) },
-                                onReadScript = { onOpenSceneScript(entry.firstShotId) },
-                                onAssemble = {
-                                    viewModel.openAssemblyOptions(
-                                        sceneGroupTitle = entry.title,
-                                        scenesToAssemble = entry.shots,
-                                    )
-                                },
-                                onDelete = { groupPendingDelete = entry },
-                            )
+                    item(key = "manage_projects_chip") {
+                        AssistChip(
+                            onClick = { showProjectsSheet = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Manage") },
+                        )
+                    }
+                }
+            }
+
+            if (activeProjectScenes.isEmpty()) {
+                EmptyScenesState(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    projectName = activeProject.name,
+                    hasProAccess = hasProAccess,
+                    hasDriveProAccess = hasDriveProAccess,
+                    onImportZip = {
+                        zipPicker.launch(
+                            arrayOf(
+                                "application/zip",
+                                "application/x-zip-compressed",
+                                "application/octet-stream",
+                                "*/*",
+                            ),
+                        )
+                    },
+                    onImportFromDrive = { viewModel.openProjectDriveSync(activeProject) },
+                    onNewScene = { showCreateDialog = true },
+                    onOpenAiStudio = {
+                        if (hasProAccess) {
+                            viewModel.prepareNewAiStudioSession()
+                            showAiStudio = true
+                        } else {
+                            viewModel.openScriptingPaywall()
                         }
-                        is SceneListEntry.SingleScene -> {
-                            val scene = entry.scene
-                            SceneCard(
-                                scene = scene,
-                                settings = settings,
-                                index = entryIndex,
-                                totalCount = topLevelEntries.size,
-                                canMoveUp = entry.flatIndex > 0,
-                                canMoveDown = entry.flatIndex < scenes.lastIndex,
-                                onFilm = { onFilmScene(scene.id) },
-                                onOpenTakes = { onOpenSceneTakes(scene.id) },
-                                onReadScript = { onOpenSceneScript(scene.id) },
-                                onEdit = {
-                                    editorStatusBanner = null
-                                    editingSceneId = scene.id
-                                },
-                                onDelete = { scenePendingDelete = scene },
-                                onMoveUp = { viewModel.moveScene(scene.id, moveUp = true) },
-                                onMoveDown = { viewModel.moveScene(scene.id, moveUp = false) },
-                            )
+                    },
+                    onLoadSamples = { viewModel.loadSampleScenes() },
+                    onShowGuide = { showMarkupHelp = true },
+                )
+            } else {
+                val canMoveBetweenProjects = hasProjectsProAccess && projects.size > 1
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    itemsIndexed(topLevelEntries, key = { _, entry -> entry.stableKey }) { entryIndex, entry ->
+                        when (entry) {
+                            is SceneListEntry.MultiShotScene -> {
+                                MultiShotSceneCard(
+                                    entry = entry,
+                                    settings = settings,
+                                    isAssembling = assemblyUiState is SceneAssemblyUiState.InProgress,
+                                    onOpenShots = { onOpenMultiShotScene(entry.firstShotId) },
+                                    onReadScript = { onOpenSceneScript(entry.firstShotId) },
+                                    onAssemble = {
+                                        viewModel.openAssemblyOptions(
+                                            sceneGroupTitle = entry.title,
+                                            scenesToAssemble = entry.shots,
+                                        )
+                                    },
+                                    onMoveToProject = if (canMoveBetweenProjects) {
+                                        { moveTarget = entry.title to entry.shots.map { it.id } }
+                                    } else {
+                                        null
+                                    },
+                                    onDelete = { groupPendingDelete = entry },
+                                )
+                            }
+                            is SceneListEntry.SingleScene -> {
+                                val scene = entry.scene
+                                SceneCard(
+                                    scene = scene,
+                                    settings = settings,
+                                    index = entryIndex,
+                                    totalCount = topLevelEntries.size,
+                                    canMoveUp = entry.flatIndex > 0,
+                                    canMoveDown = entry.flatIndex < activeProjectScenes.lastIndex,
+                                    onFilm = { onFilmScene(scene.id) },
+                                    onOpenTakes = { onOpenSceneTakes(scene.id) },
+                                    onReadScript = { onOpenSceneScript(scene.id) },
+                                    onEdit = {
+                                        editorStatusBanner = null
+                                        editingSceneId = scene.id
+                                    },
+                                    onMoveToProject = if (canMoveBetweenProjects) {
+                                        { moveTarget = scene.title to listOf(scene.id) }
+                                    } else {
+                                        null
+                                    },
+                                    onDelete = { scenePendingDelete = scene },
+                                    onMoveUp = { viewModel.moveScene(scene.id, moveUp = true) },
+                                    onMoveDown = { viewModel.moveScene(scene.id, moveUp = false) },
+                                )
+                            }
                         }
                     }
                 }
@@ -494,6 +682,8 @@ fun SceneListScreen(
     if (showCreateSheet) {
         CreateSceneBottomSheet(
             hasProAccess = hasProAccess,
+            hasDriveProAccess = hasDriveProAccess,
+            driveFolderName = settings.driveFolderName,
             onDismiss = { showCreateSheet = false },
             onCreateWithAi = {
                 showCreateSheet = false
@@ -525,11 +715,16 @@ fun SceneListScreen(
                     ),
                 )
             },
+            onImportFromDrive = {
+                showCreateSheet = false
+                viewModel.openGoogleDriveSheet()
+            },
         )
     }
 
     if (showCreateDialog) {
-        val defaultVoice = scriptVoices.firstOrNull { it.id == settings.defaultScriptVoiceId }
+        val preferredVoiceId = activeProject.defaultVoiceId ?: settings.defaultScriptVoiceId
+        val defaultVoice = scriptVoices.firstOrNull { it.id == preferredVoiceId }
         SceneEditorDialog(
             initialTitle = "",
             initialScript = "",
@@ -725,11 +920,87 @@ fun SceneListScreen(
         )
     }
 
+    if (driveUiState.isSheetOpen) {
+        GoogleDriveImportSheet(
+            uiState = driveUiState,
+            isDriveConnected = settings.driveConnected,
+            onDismiss = viewModel::dismissGoogleDriveSheet,
+            onConnectOrScan = { folderName ->
+                viewModel.startGoogleDriveScan(folderNameOverride = folderName)
+            },
+            onSelectFolder = viewModel::selectDriveFolder,
+            onSelectProjectFilter = viewModel::setDriveProjectFilter,
+            onToggleFile = viewModel::toggleDriveFileSelection,
+            onSelectNewAndUpdated = viewModel::selectNewAndUpdatedDriveFiles,
+            onSelectAll = viewModel::selectAllDriveFiles,
+            onClearSelection = viewModel::clearDriveFileSelection,
+            onImportSelected = viewModel::importSelectedDriveFiles,
+            onDisconnect = viewModel::disconnectGoogleDrive,
+        )
+    }
+
+    if (showProjectsSheet) {
+        ProjectsBottomSheet(
+            projects = projects,
+            activeProject = activeProject,
+            allScenes = scenes,
+            intros = intros,
+            outros = outros,
+            musicTracks = musicTracks,
+            scriptVoices = scriptVoices,
+            hasProjectsProAccess = hasProjectsProAccess,
+            onDismiss = { showProjectsSheet = false },
+            onSelectProject = { projectId ->
+                viewModel.selectProject(projectId)
+                showProjectsSheet = false
+            },
+            onCreateProject = { name, category, accentHex, driveFolder, voiceId, introId, outroId, musicId ->
+                viewModel.createProject(
+                    name = name,
+                    category = category,
+                    accentColorHex = accentHex,
+                    driveFolderName = driveFolder,
+                    defaultVoiceId = voiceId,
+                    defaultIntroId = introId,
+                    defaultOutroId = outroId,
+                    defaultMusicId = musicId,
+                )
+            },
+            onUpdateProject = { updated ->
+                viewModel.updateProject(updated)
+            },
+            onDeleteProject = { projectId, deleteScenes ->
+                viewModel.deleteProject(projectId, deleteScenes)
+            },
+            onSyncProjectDrive = { project ->
+                showProjectsSheet = false
+                viewModel.openProjectDriveSync(project)
+            },
+            onRequestProUpgrade = {
+                showProjectsSheet = false
+                viewModel.openScriptingPaywall()
+            },
+        )
+    }
+
+    moveTarget?.let { (itemTitle, sceneIds) ->
+        MoveToProjectDialog(
+            itemTitle = itemTitle,
+            projects = projects,
+            currentProjectId = activeProject.id,
+            onSelectTarget = { targetProjectId ->
+                viewModel.moveScenesToProject(sceneIds, targetProjectId)
+                moveTarget = null
+            },
+            onDismiss = { moveTarget = null },
+        )
+    }
+
     if (showScriptingPaywall) {
         StudioPaywallSheet(
             billingState = billingState,
-            headline = "Unlock AI Scripting & Voices",
-            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices with VideoCrew Pro.",
+            headline = "Unlock VideoCrew Pro",
+            subtitle = "Generate multi-shot scripts, edit scenes with AI, customize Script Voices, and sync scripts from Google Drive.",
             onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
             onRestorePurchases = viewModel::restoreStudioPurchases,
             onUseOwnApiKey = {
@@ -799,10 +1070,10 @@ fun SceneListScreen(
     if (showClearAllDialog) {
         AlertDialog(
             onDismissRequest = { showClearAllDialog = false },
-            title = { Text("Clear all scenes?") },
+            title = { Text("Clear scenes in \"${activeProject.name}\"?") },
             text = {
                 Text(
-                    "Remove all ${topLevelEntries.size} scene(s) (${scenes.size} total items) and any takes that haven't been exported to Photos?",
+                    "Remove all ${topLevelEntries.size} scene(s) (${activeProjectScenes.size} total items) in ${activeProject.name} and any takes that haven't been exported to Photos?",
                 )
             },
             confirmButton = {
@@ -839,13 +1110,25 @@ internal fun SceneAssemblyDialogs(
     viewModel: ScenesViewModel,
 ) {
     val context = LocalContext.current
+    val billingState by viewModel.billingState.collectAsStateWithLifecycle()
+    val hasStudioPolishPro by viewModel.hasStudioPolishPro.collectAsStateWithLifecycle()
     val intros by viewModel.intros.collectAsStateWithLifecycle()
     val outros by viewModel.outros.collectAsStateWithLifecycle()
     val musicTracks by viewModel.musicTracks.collectAsStateWithLifecycle()
+    var assemblyPaywallSource by remember { mutableStateOf<PaywallSource?>(null) }
+
+    LaunchedEffect(hasStudioPolishPro) {
+        if (hasStudioPolishPro && assemblyPaywallSource != null) {
+            assemblyPaywallSource = null
+            viewModel.dismissProPolishExportPrompt()
+        }
+    }
+
     when (val state = assemblyUiState) {
         is SceneAssemblyUiState.Configuring -> {
             AssembleOptionsDialog(
                 state = state,
+                hasStudioPolishPro = hasStudioPolishPro,
                 intros = intros,
                 outros = outros,
                 musicTracks = musicTracks,
@@ -877,6 +1160,15 @@ internal fun SceneAssemblyDialogs(
                 onToggleShotPreserveSilence = { viewModel.toggleShotPreserveSilence(it) },
                 onDismiss = { viewModel.dismissAssemblyOptions() },
                 onConfirm = { viewModel.confirmAssemblyFromOptions() },
+                onConfirmFreeStandardCut = {
+                    viewModel.confirmAssemblyFromOptions(stripProPolishForFreeExport = true)
+                },
+                onDismissProExportPrompt = { viewModel.dismissProPolishExportPrompt() },
+                onStartProTrialFromExport = {
+                    viewModel.dismissProPolishExportPrompt()
+                    viewModel.logAssemblyPaywallShown(PaywallSource.ASSEMBLY_EXPORT)
+                    assemblyPaywallSource = PaywallSource.ASSEMBLY_EXPORT
+                },
             )
         }
         is SceneAssemblyUiState.InProgress -> {
@@ -913,6 +1205,7 @@ internal fun SceneAssemblyDialogs(
             AssembledVideoDialog(
                 result = state.result,
                 isExportedToPhotos = state.isExportedToPhotos,
+                showMilestoneProNudge = state.showMilestoneProNudge && !hasStudioPolishPro,
                 onDismiss = { viewModel.dismissAssembledVideo() },
                 onExportToPhotos = { viewModel.exportAssembledVideoToPhotos(state.result) },
                 onShare = {
@@ -935,9 +1228,59 @@ internal fun SceneAssemblyDialogs(
                         }
                     }
                 },
+                onOpenProPaywall = {
+                    viewModel.logAssemblyPaywallShown(PaywallSource.EXPORT_MILESTONE)
+                    assemblyPaywallSource = PaywallSource.EXPORT_MILESTONE
+                },
+                onDismissMilestoneNudge = { viewModel.dismissExportMilestoneNudge() },
             )
         }
         SceneAssemblyUiState.Idle -> Unit
+    }
+
+    assemblyPaywallSource?.let { activeSource ->
+        val (headline, subtitle) = when (activeSource) {
+            PaywallSource.ASSEMBLY_EXPORT -> {
+                "Export with Studio Polish" to
+                    "Start your 7-day free trial of VideoCrew Pro to export with burned-in captions, color match, skin tone, audio polish, music, and branded intros & outros."
+            }
+            PaywallSource.EXPORT_MILESTONE -> {
+                "Upgrade Your Studio Workflow" to
+                    "Save even more time on every video with burned-in captions, Studio color & audio polish, Projects, and Google Drive sync."
+            }
+            else -> {
+                "Get VideoCrew Pro" to
+                    "Unlock Studio Polish exports, AI directed scripts, Projects, and Google Drive sync — with a 7-day free trial."
+            }
+        }
+        StudioPaywallSheet(
+            billingState = billingState,
+            headline = headline,
+            subtitle = subtitle,
+            onPurchaseOffer = { activity, offer ->
+                viewModel.launchStudioPurchase(activity, offer, source = activeSource)
+            },
+            onRestorePurchases = viewModel::restoreStudioPurchases,
+            onUseOwnApiKey = null,
+            onDismiss = { assemblyPaywallSource = null },
+        )
+    }
+}
+
+@Composable
+private fun ProPolishPill(label: String = "PRO") {
+    Surface(
+        color = DirectionStartAmber.copy(alpha = 0.2f),
+        border = BorderStroke(1.dp, DirectionStartAmber.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(999.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = DirectionStartAmber,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+        )
     }
 }
 
@@ -945,6 +1288,7 @@ internal fun SceneAssemblyDialogs(
 @Composable
 private fun AssembleOptionsDialog(
     state: SceneAssemblyUiState.Configuring,
+    hasStudioPolishPro: Boolean,
     intros: List<IntroClip>,
     outros: List<OutroClip>,
     musicTracks: List<MusicTrack>,
@@ -974,6 +1318,9 @@ private fun AssembleOptionsDialog(
     onToggleShotPreserveSilence: (String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    onConfirmFreeStandardCut: () -> Unit,
+    onDismissProExportPrompt: () -> Unit,
+    onStartProTrialFromExport: () -> Unit,
 ) {
     val context = LocalContext.current
     val includedCount = state.shots.count { it.included }
@@ -1215,6 +1562,37 @@ private fun AssembleOptionsDialog(
                             }
                         }
 
+                        // Live lower-third caption preview when Burned-in Captions is enabled
+                        if (!isPreviewingBrandedClip && state.burnCaptions && !previewShot?.spokenScript.isNullOrBlank()) {
+                            val sampleCaption = remember(previewShot?.spokenScript) {
+                                previewShot?.spokenScript
+                                    ?.trim()
+                                    ?.split(Regex("\\s+"))
+                                    ?.take(8)
+                                    ?.joinToString(" ")
+                                    .orEmpty()
+                            }
+                            if (sampleCaption.isNotBlank()) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(start = 12.dp, end = 92.dp, bottom = 10.dp),
+                                ) {
+                                    Text(
+                                        text = sampleCaption,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+
                         // Play/Pause + Mute controls (freeze a frame to tune skin tone)
                         Row(
                             modifier = Modifier
@@ -1384,6 +1762,9 @@ private fun AssembleOptionsDialog(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                     )
+                                    if (!hasStudioPolishPro) {
+                                        ProPolishPill()
+                                    }
                                 }
                                 if (!colorGrade.isIdentity) {
                                     TextButton(
@@ -1652,6 +2033,9 @@ private fun AssembleOptionsDialog(
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                 )
+                                if (!hasStudioPolishPro) {
+                                    ProPolishPill()
+                                }
                             }
 
                             Row(
@@ -1833,13 +2217,25 @@ private fun AssembleOptionsDialog(
                                 modifier = Modifier.size(18.dp),
                             )
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Burn captions into video",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (!hasStudioPolishPro) {
+                                        ProPolishPill()
+                                    }
+                                }
                                 Text(
-                                    text = "Burn captions into video",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "Renders crisp lower-third subtitles directly onto the video. A companion .srt file is always generated too.",
+                                    text = if (hasStudioPolishPro) {
+                                        "Renders crisp lower-third subtitles directly onto the video. A companion .srt file is always generated too."
+                                    } else {
+                                        "Try lower-third captions live in preview. Export burned-in captions & .srt with VideoCrew Pro."
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1887,6 +2283,9 @@ private fun AssembleOptionsDialog(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                     )
+                                    if (!hasStudioPolishPro) {
+                                        ProPolishPill()
+                                    }
                                 }
                                 TextButton(
                                     onClick = { introPicker.launch(arrayOf("video/*")) },
@@ -1995,6 +2394,9 @@ private fun AssembleOptionsDialog(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                     )
+                                    if (!hasStudioPolishPro) {
+                                        ProPolishPill()
+                                    }
                                 }
                                 TextButton(
                                     onClick = { outroPicker.launch(arrayOf("video/*")) },
@@ -2190,6 +2592,33 @@ private fun AssembleOptionsDialog(
 
                 // Bottom sticky action bar
                 HorizontalDivider()
+                val proPolishSummary = state.proPolishSummary
+                if (!hasStudioPolishPro && proPolishSummary.hasProPolish) {
+                    Surface(
+                        color = DirectionStartAmber.copy(alpha = 0.14f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.WorkspacePremium,
+                                contentDescription = null,
+                                tint = DirectionStartAmber,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Previewing Studio Polish · Export with Pro or choose a free standard cut",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2233,6 +2662,83 @@ private fun AssembleOptionsDialog(
                 }
             }
         }
+    }
+
+    if (state.showProPolishExportPrompt && !hasStudioPolishPro) {
+        val enabledFeatures = state.proPolishSummary.enabledFeatures
+        AlertDialog(
+            onDismissRequest = onDismissProExportPrompt,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.WorkspacePremium,
+                    contentDescription = null,
+                    tint = DirectionStartAmber,
+                )
+            },
+            title = {
+                Text(
+                    text = "Export with Studio Polish?",
+                    fontWeight = FontWeight.Bold,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Your preview includes VideoCrew Pro enhancements:",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        enabledFeatures.forEach { feature ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = feature,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Start your 7-day free Pro trial to export with Studio Polish, or export a clean standard cut for free.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Button(
+                        onClick = onStartProTrialFromExport,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(
+                            text = "Start 7-Day Pro Trial & Export",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onConfirmFreeStandardCut,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Export Standard Cut (Free)")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = onDismissProExportPrompt) {
+                    Text("Back to preview")
+                }
+            },
+        )
     }
 
     introPendingDelete?.let { intro ->
@@ -2315,6 +2821,7 @@ private fun MultiShotSceneCard(
     onOpenShots: () -> Unit,
     onReadScript: () -> Unit,
     onAssemble: () -> Unit,
+    onMoveToProject: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
     val totalEstimatedSec = remember(entry.shots, settings.targetWordsPerMinute) {
@@ -2386,6 +2893,15 @@ private fun MultiShotSceneCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (onMoveToProject != null) {
+                    IconButton(onClick = onMoveToProject, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Folder,
+                            contentDescription = "Move to project",
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
@@ -2479,6 +2995,7 @@ internal fun SceneCard(
     onOpenTakes: () -> Unit,
     onReadScript: () -> Unit,
     onEdit: () -> Unit,
+    onMoveToProject: (() -> Unit)? = null,
     onDelete: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -2572,6 +3089,15 @@ internal fun SceneCard(
                         Icon(
                             Icons.AutoMirrored.Filled.MergeType,
                             contentDescription = "Merge shot with previous",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (onMoveToProject != null) {
+                    IconButton(onClick = onMoveToProject, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            Icons.Default.Folder,
+                            contentDescription = "Move to project",
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -2767,8 +3293,11 @@ fun DirectionBadge(
 @Composable
 private fun EmptyScenesState(
     modifier: Modifier = Modifier,
+    projectName: String = VideoProject.DEFAULT_PROJECT_NAME,
     hasProAccess: Boolean = false,
+    hasDriveProAccess: Boolean = false,
     onImportZip: () -> Unit,
+    onImportFromDrive: () -> Unit = {},
     onNewScene: () -> Unit,
     onOpenAiStudio: () -> Unit = {},
     onLoadSamples: () -> Unit,
@@ -2786,12 +3315,16 @@ private fun EmptyScenesState(
                 modifier = Modifier.size(56.dp),
             )
             Text(
-                text = "Ready to roll",
+                text = if (projectName == VideoProject.DEFAULT_PROJECT_NAME) {
+                    "Ready to roll"
+                } else {
+                    "No scenes in $projectName yet"
+                },
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Generate multi-shot script cards with AI, import a .zip of scripts, write one manually, or load samples.",
+                text = "Generate multi-shot script cards with AI, sync from Google Drive, import a .zip of scripts, write one manually, or load samples.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -2806,6 +3339,23 @@ private fun EmptyScenesState(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(if (hasProAccess) "Generate Script with AI" else "Generate Script with AI · Pro")
+            }
+            FilledTonalButton(
+                onClick = onImportFromDrive,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    imageVector = if (hasDriveProAccess) Icons.Default.CloudDownload else Icons.Default.Lock,
+                    contentDescription = null,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (hasDriveProAccess) {
+                        "Import from Google Drive"
+                    } else {
+                        "Import from Google Drive · Pro"
+                    },
+                )
             }
             FilledTonalButton(
                 onClick = onImportZip,
@@ -2842,11 +3392,14 @@ private fun EmptyScenesState(
 @Composable
 private fun CreateSceneBottomSheet(
     hasProAccess: Boolean = false,
+    hasDriveProAccess: Boolean = false,
+    driveFolderName: String = TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME,
     onDismiss: () -> Unit,
     onCreateWithAi: () -> Unit,
     onWriteManually: () -> Unit,
     onImportSingleFile: () -> Unit,
     onImportZip: () -> Unit,
+    onImportFromDrive: () -> Unit = {},
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2883,6 +3436,21 @@ private fun CreateSceneBottomSheet(
                 },
                 highlighted = true,
                 onClick = onCreateWithAi,
+            )
+            CreateSceneOptionRow(
+                icon = if (hasDriveProAccess) Icons.Default.CloudDownload else Icons.Default.Lock,
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = if (hasDriveProAccess) {
+                    "Import from Google Drive"
+                } else {
+                    "Import from Google Drive · Pro"
+                },
+                subtitle = if (hasDriveProAccess) {
+                    "Scan \"$driveFolderName\" folder & subfolders (.md, .txt, Docs, .zip)"
+                } else {
+                    "Sync scripts directly from your Google Drive \"$driveFolderName\" folder with Pro"
+                },
+                onClick = onImportFromDrive,
             )
             CreateSceneOptionRow(
                 icon = Icons.Default.Edit,
@@ -4963,10 +5531,13 @@ fun MarkupGuideDialog(onDismiss: () -> Unit) {
 private fun AssembledVideoDialog(
     result: AssembledVideoResult,
     isExportedToPhotos: Boolean,
+    showMilestoneProNudge: Boolean = false,
     onDismiss: () -> Unit,
     onExportToPhotos: () -> Unit,
     onShare: () -> Unit,
     onShareSrt: (() -> Unit)? = null,
+    onOpenProPaywall: () -> Unit = {},
+    onDismissMilestoneNudge: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val player = remember(result.filePath) {
@@ -5127,6 +5698,81 @@ private fun AssembledVideoDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                }
+                            }
+                        }
+                        if (showMilestoneProNudge) {
+                            Surface(
+                                color = Color(0xFF1D2432),
+                                border = BorderStroke(1.dp, DirectionStartAmber.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.WorkspacePremium,
+                                            contentDescription = null,
+                                            tint = DirectionStartAmber,
+                                            modifier = Modifier
+                                                .padding(top = 2.dp)
+                                                .size(18.dp),
+                                        )
+                                        Text(
+                                            text = "Nice wrap — save even more time on your next video with Burned-in Captions, Studio Color & Audio Polish, Projects, and Google Drive sync.",
+                                            color = Color(0xFFE5EAF2),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        IconButton(
+                                            onClick = onDismissMilestoneNudge,
+                                            modifier = Modifier.size(24.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Close,
+                                                contentDescription = "Dismiss Pro suggestion",
+                                                tint = Color(0xFF9EA6B4),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TextButton(
+                                            onClick = onDismissMilestoneNudge,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "Maybe later",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color(0xFF9EA6B4),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(4.dp))
+                                        FilledTonalButton(
+                                            onClick = onOpenProPaywall,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                        ) {
+                                            Text(
+                                                text = "See VideoCrew Pro",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

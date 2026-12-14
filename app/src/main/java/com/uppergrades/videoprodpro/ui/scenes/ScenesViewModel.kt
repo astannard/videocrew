@@ -2,10 +2,13 @@ package com.uppergrades.videoprodpro.ui.scenes
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
+import android.content.IntentSender
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.uppergrades.videoprodpro.BuildConfig
 import com.uppergrades.videoprodpro.VideoProdProApp
 import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.billing.BillingUiState
@@ -25,6 +28,7 @@ import com.uppergrades.videoprodpro.data.ScriptVoice
 import com.uppergrades.videoprodpro.data.SplitShotOutcome
 import com.uppergrades.videoprodpro.data.Take
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
+import com.uppergrades.videoprodpro.data.VideoProject
 import com.uppergrades.videoprodpro.domain.AiEngineUsed
 import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.AiScriptRequest
@@ -33,6 +37,11 @@ import com.uppergrades.videoprodpro.domain.AiTone
 import com.uppergrades.videoprodpro.domain.ClipAudioEnvelope
 import com.uppergrades.videoprodpro.domain.ClipSilenceTrimmer
 import com.uppergrades.videoprodpro.domain.CutTightness
+import com.uppergrades.videoprodpro.domain.DriveApiException
+import com.uppergrades.videoprodpro.domain.DriveAuthResult
+import com.uppergrades.videoprodpro.domain.DriveFolder
+import com.uppergrades.videoprodpro.domain.DriveScriptCandidate
+import com.uppergrades.videoprodpro.domain.DriveSyncItemStatus
 import com.uppergrades.videoprodpro.domain.HookVariation
 import com.uppergrades.videoprodpro.domain.ManagedAiQuotaExceededException
 import com.uppergrades.videoprodpro.domain.ScriptMarkupParser
@@ -59,6 +68,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,7 +125,22 @@ sealed interface SceneAssemblyUiState {
         val matchAudioLoudness: Boolean = true,
         val windFilterEnabled: Boolean = false,
         val burnCaptions: Boolean = false,
-    ) : SceneAssemblyUiState
+        val showProPolishExportPrompt: Boolean = false,
+    ) : SceneAssemblyUiState {
+        val proPolishSummary: com.uppergrades.videoprodpro.billing.AssemblyProPolishSummary
+            get() = ProTrialPolicy.evaluateAssemblyProPolish(
+                matchColorAcrossShots = matchColorAcrossShots,
+                includedShotCount = shots.count { it.included },
+                skinRednessReduction = skinRednessReduction,
+                warmth = warmth,
+                matchAudioLoudness = matchAudioLoudness,
+                windFilterEnabled = windFilterEnabled,
+                hasMusic = selectedMusicId != null,
+                burnCaptions = burnCaptions,
+                hasIntro = selectedIntroId != null,
+                hasOutro = selectedOutroId != null,
+            )
+    }
     data class InProgress(
         val sceneTitle: String,
         val stage: String,
@@ -125,6 +150,8 @@ sealed interface SceneAssemblyUiState {
         val result: AssembledVideoResult,
         val isExportedToPhotos: Boolean = false,
         val exportedMediaStoreUri: String? = null,
+        val showMilestoneProNudge: Boolean = false,
+        val completedExportNumber: Int = 0,
     ) : SceneAssemblyUiState
 }
 
@@ -174,9 +201,46 @@ data class AiStudioUiState(
             selectedVoiceId != originalSceneVoiceId
 }
 
+enum class GoogleDriveSyncPhase {
+    IDLE,
+    AUTHORIZING,
+    SCANNING,
+    FOLDER_NOT_FOUND,
+    READY,
+    IMPORTING,
+    ERROR,
+}
+
+data class GoogleDriveUiState(
+    val isSheetOpen: Boolean = false,
+    val phase: GoogleDriveSyncPhase = GoogleDriveSyncPhase.IDLE,
+    val folderName: String = TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME,
+    val activeFolder: DriveFolder? = null,
+    val matchingFolders: List<DriveFolder> = emptyList(),
+    val detectedProjectFolders: List<DriveFolder> = emptyList(),
+    val projectFilterName: String? = null,
+    val candidates: List<DriveScriptCandidate> = emptyList(),
+    val selectedFileIds: Set<String> = emptySet(),
+    val scannedSubfolderCount: Int = 0,
+    val pendingConsentIntentSender: IntentSender? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null,
+    val isConfigurationError: Boolean = false,
+) {
+    val visibleCandidates: List<DriveScriptCandidate>
+        get() = if (projectFilterName.isNullOrBlank()) {
+            candidates
+        } else {
+            candidates.filter {
+                it.file.projectFolderName.equals(projectFilterName, ignoreCase = true)
+            }
+        }
+}
+
 class ScenesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val container = (application as VideoProdProApp).container
+    private val projectRepository = container.projectRepository
     private val sceneRepository = container.sceneRepository
     private val introRepository = container.introRepository
     private val outroRepository = container.outroRepository
@@ -189,9 +253,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val transitionCatalog = container.transitionCatalog
     private val sceneVideoAssembler = container.sceneVideoAssembler
     private val aiScriptService = AiScriptService(container.managedAiTransport)
+    private val googleDriveAuthProvider = container.googleDriveAuthProvider
+    private val googleDriveScriptImporter = container.googleDriveScriptImporter
     val takeStorageManager = container.takeStorageManager
 
     val billingState: StateFlow<BillingUiState> = playBillingManager.uiState
+    val projects: StateFlow<List<VideoProject>> = projectRepository.projects
     val scenes: StateFlow<List<Scene>> = sceneRepository.scenes
     val intros: StateFlow<List<IntroClip>> = introRepository.intros
     val outros: StateFlow<List<OutroClip>> = outroRepository.outros
@@ -201,6 +268,62 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = TeleprompterSettings(),
+    )
+
+    val hasStudioPolishPro: StateFlow<Boolean> = combine(
+        billingState,
+        settings,
+    ) { billing, currentSettings ->
+        ProTrialPolicy.canAccessStudioPolish(
+            entitlement = billing.entitlement,
+            settings = currentSettings,
+            isDebugBuild = BuildConfig.DEBUG,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = false,
+    )
+
+    private fun hasStudioPolishProNow(): Boolean = ProTrialPolicy.canAccessStudioPolish(
+        entitlement = billingState.value.entitlement,
+        settings = settings.value,
+        isDebugBuild = BuildConfig.DEBUG,
+    )
+
+    val activeProject: StateFlow<VideoProject> = combine(
+        projects,
+        settings,
+        billingState,
+    ) { allProjects, currentSettings, billing ->
+        val canUseProjects = ProTrialPolicy.canAccessProjects(
+            entitlement = billing.entitlement,
+            settings = currentSettings,
+            isDebugBuild = BuildConfig.DEBUG,
+        )
+        val requestedId = if (canUseProjects) {
+            currentSettings.activeProjectId
+        } else {
+            VideoProject.DEFAULT_PROJECT_ID
+        }
+        allProjects.firstOrNull { it.id == requestedId }
+            ?: allProjects.firstOrNull { it.isDefaultProject }
+            ?: VideoProject.defaultProject()
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = VideoProject.defaultProject(),
+    )
+
+    val activeProjectScenes: StateFlow<List<Scene>> = combine(
+        scenes,
+        activeProject,
+    ) { allScenes, project ->
+        allScenes.filter { it.resolvedProjectId == project.id }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList(),
     )
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -221,6 +344,11 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val _isEditorAiBusy = MutableStateFlow(false)
     val isEditorAiBusy: StateFlow<Boolean> = _isEditorAiBusy.asStateFlow()
 
+    private val _googleDriveUiState = MutableStateFlow(GoogleDriveUiState())
+    val googleDriveUiState: StateFlow<GoogleDriveUiState> = _googleDriveUiState.asStateFlow()
+
+    private var cachedDriveAccessToken: String? = null
+    private var driveSyncJob: Job? = null
     private var assemblyJob: Job? = null
     private var aiStudioJob: Job? = null
     private var shotColorAnalysisJob: Job? = null
@@ -241,14 +369,17 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 if (drafts.isEmpty()) {
                     _messages.tryEmit("No .txt or .md script files found in that ZIP")
                 } else {
-                    sceneRepository.addImportedScenes(drafts)
+                    sceneRepository.addImportedScenes(
+                        drafts = drafts,
+                        projectId = activeProject.value.id,
+                    )
                     val shotCount = drafts.count { it.shotNumber != null }
                     val label = when {
                         shotCount > 0 -> "${drafts.size} ${if (drafts.size == 1) "shot" else "shots"}"
                         drafts.size == 1 -> "1 scene"
                         else -> "${drafts.size} scenes"
                     }
-                    _messages.tryEmit("Imported $label from ZIP")
+                    _messages.tryEmit("Imported $label into ${activeProject.value.name}")
                 }
             }.onFailure { err ->
                 _messages.tryEmit("ZIP import failed: ${err.localizedMessage ?: "Unknown error"}")
@@ -269,7 +400,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             result.onSuccess { drafts ->
-                sceneRepository.addImportedScenes(drafts)
+                sceneRepository.addImportedScenes(
+                    drafts = drafts,
+                    projectId = activeProject.value.id,
+                )
                 if (drafts.size > 1) {
                     val parentName = drafts.first().parentSceneTitle ?: drafts.first().sourceFileName
                     _messages.tryEmit("Imported \"$parentName\" (${drafts.size} shots)")
@@ -295,6 +429,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 rawScript = rawScript,
                 voiceId = voiceId ?: resolvedVoice?.id,
                 voiceName = voiceName ?: resolvedVoice?.name,
+                projectId = activeProject.value.id,
             )
             if (created.size > 1) {
                 val parentName = created.first().parentSceneTitle ?: title.ifBlank { "Scene" }
@@ -341,6 +476,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     caretIndex = caretIndex,
                     voiceId = voiceId ?: resolvedVoice?.id,
                     voiceName = voiceName ?: resolvedVoice?.name,
+                    projectId = activeProject.value.id,
                 )
             }
             if (outcome != null) {
@@ -394,8 +530,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteAllScenes() {
         viewModelScope.launch {
-            sceneRepository.deleteAllScenes()
-            _messages.tryEmit("All scenes cleared")
+            val targetProject = activeProject.value
+            sceneRepository.deleteScenesForProject(targetProject.id)
+            _messages.tryEmit("Cleared scenes in ${targetProject.name}")
         }
     }
 
@@ -407,8 +544,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
     fun loadSampleScenes() {
         viewModelScope.launch {
-            sceneRepository.loadSampleScenes()
-            _messages.tryEmit("Added 2 sample scenes")
+            val targetProject = activeProject.value
+            sceneRepository.loadSampleScenes(projectId = targetProject.id)
+            _messages.tryEmit("Added 2 sample scenes to ${targetProject.name}")
         }
     }
 
@@ -503,8 +641,25 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val currentSettings = settings.value
+        val currentProject = activeProject.value
+        val hasProPolish = hasStudioPolishProNow()
         val initialCutTightness = CutTightness.fromKey(currentSettings.defaultCutTightness)
         val shouldAnalyzeColors = options.size >= 2
+        val defaultIntroId = if (hasProPolish) {
+            currentProject.defaultIntroId?.takeIf { id -> intros.value.any { it.id == id } }
+        } else {
+            null
+        }
+        val defaultOutroId = if (hasProPolish) {
+            currentProject.defaultOutroId?.takeIf { id -> outros.value.any { it.id == id } }
+        } else {
+            null
+        }
+        val defaultMusicId = if (hasProPolish) {
+            currentProject.defaultMusicId?.takeIf { id -> musicTracks.value.any { it.id == id } }
+        } else {
+            null
+        }
         cachedShotColorProfiles = emptyMap()
         cachedShotAudioEnvelopes = emptyMap()
         _assemblyUiState.value = SceneAssemblyUiState.Configuring(
@@ -512,17 +667,21 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             shots = options,
             autoCropSilence = true,
             cutTightness = initialCutTightness,
-            skinRednessReduction = currentSettings.defaultSkinRednessReduction,
-            warmth = currentSettings.defaultColorWarmth,
-            matchColorAcrossShots = shouldAnalyzeColors,
+            skinRednessReduction = if (hasProPolish) currentSettings.defaultSkinRednessReduction else 0f,
+            warmth = if (hasProPolish) currentSettings.defaultColorWarmth else 0f,
+            matchColorAcrossShots = hasProPolish && shouldAnalyzeColors,
             shotColorCorrections = emptyMap(),
             isAnalyzingShotColors = shouldAnalyzeColors,
             isAnalyzingTrims = true,
             previewSceneId = options.firstOrNull()?.sceneId,
+            selectedIntroId = defaultIntroId,
+            selectedOutroId = defaultOutroId,
+            selectedMusicId = defaultMusicId,
             musicVolume = currentSettings.defaultMusicVolume,
-            matchAudioLoudness = currentSettings.defaultMatchAudioLoudness,
-            windFilterEnabled = currentSettings.defaultWindFilterEnabled,
-            burnCaptions = currentSettings.defaultBurnCaptions,
+            matchAudioLoudness = if (hasProPolish) currentSettings.defaultMatchAudioLoudness else false,
+            windFilterEnabled = if (hasProPolish) currentSettings.defaultWindFilterEnabled else false,
+            burnCaptions = if (hasProPolish) currentSettings.defaultBurnCaptions else false,
+            showProPolishExportPrompt = false,
         )
 
         shotColorAnalysisJob?.cancel()
@@ -873,7 +1032,30 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun confirmAssemblyFromOptions() {
+    fun dismissProPolishExportPrompt() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        if (current.showProPolishExportPrompt) {
+            _assemblyUiState.value = current.copy(showProPolishExportPrompt = false)
+        }
+    }
+
+    fun logAssemblyPaywallShown(source: PaywallSource) {
+        playBillingManager.clearTransientMessages()
+        playBillingManager.setLastPaywallSource(source)
+        analytics.logPaywallShown(source)
+    }
+
+    fun dismissExportMilestoneNudge() {
+        viewModelScope.launch {
+            preferencesRepository.dismissExportMilestoneNudge()
+        }
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Completed ?: return
+        if (current.showMilestoneProNudge) {
+            _assemblyUiState.value = current.copy(showMilestoneProNudge = false)
+        }
+    }
+
+    fun confirmAssemblyFromOptions(stripProPolishForFreeExport: Boolean = false) {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
         val selectedShots = current.shots.filter { it.included }
         if (selectedShots.isEmpty()) {
@@ -881,32 +1063,56 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        val hasProPolish = hasStudioPolishProNow()
+        val polishSummary = current.proPolishSummary
+        if (!hasProPolish && polishSummary.hasProPolish && !stripProPolishForFreeExport) {
+            _assemblyUiState.value = current.copy(showProPolishExportPrompt = true)
+            return
+        }
+
+        val applyProPolish = hasProPolish && !stripProPolishForFreeExport
+
         shotColorAnalysisJob?.cancel()
         shotColorAnalysisJob = null
         shotTrimAnalysisJob?.cancel()
         shotTrimAnalysisJob = null
 
         val flagsBySceneId = current.shots.associate { it.sceneId to it.preserveSilence }
-        val colorGrade = VideoColorGrade(
-            skinRednessReduction = current.skinRednessReduction,
-            warmth = current.warmth,
-        )
+        val colorGrade = if (applyProPolish) {
+            VideoColorGrade(
+                skinRednessReduction = current.skinRednessReduction,
+                warmth = current.warmth,
+            )
+        } else {
+            VideoColorGrade()
+        }
         viewModelScope.launch {
             sceneRepository.updatePreserveSilenceFlags(flagsBySceneId)
-            preferencesRepository.updateAssemblyColorGrade(
-                skinRednessReduction = colorGrade.clampedSkinRedness,
-                warmth = colorGrade.clampedWarmth,
-            )
-            preferencesRepository.updateAssemblyAudioAndCaptionPrefs(
-                matchAudioLoudness = current.matchAudioLoudness,
-                windFilterEnabled = current.windFilterEnabled,
-                musicVolume = current.musicVolume,
-                burnCaptions = current.burnCaptions,
-                cutTightnessKey = current.cutTightness.key,
-            )
+            if (applyProPolish) {
+                preferencesRepository.updateAssemblyColorGrade(
+                    skinRednessReduction = colorGrade.clampedSkinRedness,
+                    warmth = colorGrade.clampedWarmth,
+                )
+                preferencesRepository.updateAssemblyAudioAndCaptionPrefs(
+                    matchAudioLoudness = current.matchAudioLoudness,
+                    windFilterEnabled = current.windFilterEnabled,
+                    musicVolume = current.musicVolume,
+                    burnCaptions = current.burnCaptions,
+                    cutTightnessKey = current.cutTightness.key,
+                )
+            } else {
+                val existing = settings.value
+                preferencesRepository.updateAssemblyAudioAndCaptionPrefs(
+                    matchAudioLoudness = existing.defaultMatchAudioLoudness,
+                    windFilterEnabled = existing.defaultWindFilterEnabled,
+                    musicVolume = existing.defaultMusicVolume,
+                    burnCaptions = existing.defaultBurnCaptions,
+                    cutTightnessKey = current.cutTightness.key,
+                )
+            }
         }
 
-        val shouldMatchColors = current.matchColorAcrossShots && selectedShots.size >= 2
+        val shouldMatchColors = applyProPolish && current.matchColorAcrossShots && selectedShots.size >= 2
         val clips = selectedShots.map { shot ->
             AssemblyInputClip(
                 file = File(shot.filePath),
@@ -924,14 +1130,20 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 },
             )
         }
-        val selectedIntro = current.selectedIntroId?.let { id ->
-            intros.value.firstOrNull { it.id == id }
+        val selectedIntro = if (applyProPolish) {
+            current.selectedIntroId?.let { id -> intros.value.firstOrNull { it.id == id } }
+        } else {
+            null
         }
-        val selectedOutro = current.selectedOutroId?.let { id ->
-            outros.value.firstOrNull { it.id == id }
+        val selectedOutro = if (applyProPolish) {
+            current.selectedOutroId?.let { id -> outros.value.firstOrNull { it.id == id } }
+        } else {
+            null
         }
-        val selectedMusic = current.selectedMusicId?.let { id ->
-            musicTracks.value.firstOrNull { it.id == id }
+        val selectedMusic = if (applyProPolish) {
+            current.selectedMusicId?.let { id -> musicTracks.value.firstOrNull { it.id == id } }
+        } else {
+            null
         }
 
         startAssembly(
@@ -945,9 +1157,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             outroClip = selectedOutro,
             musicTrack = selectedMusic,
             musicVolume = current.musicVolume,
-            matchAudioLoudness = current.matchAudioLoudness,
-            windFilterEnabled = current.windFilterEnabled,
-            burnCaptions = current.burnCaptions,
+            matchAudioLoudness = applyProPolish && current.matchAudioLoudness,
+            windFilterEnabled = applyProPolish && current.windFilterEnabled,
+            burnCaptions = applyProPolish && current.burnCaptions,
+            exportSrt = applyProPolish,
         )
     }
 
@@ -981,16 +1194,18 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val currentSettings = settings.value
+        val hasProPolish = hasStudioPolishProNow()
         startAssembly(
             sceneGroupTitle = sceneGroupTitle,
             clips = clips,
             autoCropSilence = autoCropSilence,
             cutTightness = CutTightness.fromKey(currentSettings.defaultCutTightness),
-            colorGrade = colorGrade,
-            matchColorAcrossShots = matchColorAcrossShots,
-            matchAudioLoudness = currentSettings.defaultMatchAudioLoudness,
-            windFilterEnabled = currentSettings.defaultWindFilterEnabled,
-            burnCaptions = currentSettings.defaultBurnCaptions,
+            colorGrade = if (hasProPolish) colorGrade else VideoColorGrade(),
+            matchColorAcrossShots = hasProPolish && matchColorAcrossShots,
+            matchAudioLoudness = hasProPolish && currentSettings.defaultMatchAudioLoudness,
+            windFilterEnabled = hasProPolish && currentSettings.defaultWindFilterEnabled,
+            burnCaptions = hasProPolish && currentSettings.defaultBurnCaptions,
+            exportSrt = hasProPolish,
         )
     }
 
@@ -1008,6 +1223,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         matchAudioLoudness: Boolean = true,
         windFilterEnabled: Boolean = false,
         burnCaptions: Boolean = false,
+        exportSrt: Boolean = true,
     ) {
         val outputFile = takeStorageManager.createAssembledOutputFile(sceneGroupTitle)
         val totalClips = clips.size +
@@ -1037,6 +1253,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     matchAudioLoudness = matchAudioLoudness,
                     windFilterEnabled = windFilterEnabled,
                     burnCaptions = burnCaptions,
+                    exportSrt = exportSrt,
                     onProgress = { p ->
                         _assemblyUiState.value = SceneAssemblyUiState.InProgress(
                             sceneTitle = sceneGroupTitle,
@@ -1045,7 +1262,18 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     },
                 )
-                _assemblyUiState.value = SceneAssemblyUiState.Completed(result = result)
+                val exportCount = preferencesRepository.incrementCompletedAssembledExportsCount()
+                val currentSettings = preferencesRepository.getSettings()
+                val showMilestoneNudge = ProTrialPolicy.shouldShowExportMilestoneNudge(
+                    completedExportsCount = exportCount,
+                    nudgeDismissed = currentSettings.exportMilestoneNudgeDismissed,
+                    hasStudioPolishPro = hasStudioPolishProNow(),
+                )
+                _assemblyUiState.value = SceneAssemblyUiState.Completed(
+                    result = result,
+                    showMilestoneProNudge = showMilestoneNudge,
+                    completedExportNumber = exportCount,
+                )
             } catch (_: CancellationException) {
                 _assemblyUiState.value = SceneAssemblyUiState.Idle
                 _messages.tryEmit("Video assembly cancelled")
@@ -1088,7 +1316,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun prepareNewAiStudioSession() {
-        val defaultVoice = voiceRepository.resolveVoice(settings.value.defaultScriptVoiceId)
+        val preferredVoiceId = activeProject.value.defaultVoiceId
+            ?.takeIf { it.isNotBlank() }
+            ?: settings.value.defaultScriptVoiceId
+        val defaultVoice = voiceRepository.resolveVoice(preferredVoiceId)
         _aiStudioState.value = AiStudioUiState(
             selectedVoiceId = defaultVoice.id,
             selectedVoiceName = defaultVoice.name,
@@ -2023,7 +2254,628 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         return shotCount to estSec
     }
 
+    fun openGoogleDriveSheet() {
+        val currentSettings = settings.value
+        val hasDrivePro = ProTrialPolicy.canAccessGoogleDriveSync(
+            entitlement = billingState.value.entitlement,
+            settings = currentSettings,
+            isDebugBuild = BuildConfig.DEBUG,
+        )
+        if (!hasDrivePro) {
+            openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
+            return
+        }
+        val configuredFolder = currentSettings.driveFolderName
+            .ifBlank { TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME }
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+            isSheetOpen = true,
+            folderName = configuredFolder,
+            errorMessage = null,
+            statusMessage = null,
+            isConfigurationError = false,
+        )
+        if (currentSettings.driveConnected || !cachedDriveAccessToken.isNullOrBlank()) {
+            startGoogleDriveScan(folderNameOverride = configuredFolder)
+        }
+    }
+
+    fun dismissGoogleDriveSheet() {
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+            isSheetOpen = false,
+            pendingConsentIntentSender = null,
+        )
+    }
+
+    fun consumePendingDriveConsent() {
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+            pendingConsentIntentSender = null,
+        )
+    }
+
+    fun startGoogleDriveScan(
+        folderNameOverride: String? = null,
+        preferredFolderIdOverride: String? = null,
+    ) {
+        driveSyncJob?.cancel()
+        driveSyncJob = viewModelScope.launch {
+            val currentSettings = preferencesRepository.getSettings()
+            val targetFolderName = (folderNameOverride ?: currentSettings.driveFolderName)
+                .trim()
+                .ifBlank { TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME }
+            if (!targetFolderName.equals(currentSettings.driveFolderName, ignoreCase = true)) {
+                preferencesRepository.updateDriveFolderName(targetFolderName)
+            }
+
+            _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                isSheetOpen = true,
+                phase = GoogleDriveSyncPhase.AUTHORIZING,
+                folderName = targetFolderName,
+                errorMessage = null,
+                statusMessage = "Connecting to Google Drive…",
+                isConfigurationError = false,
+            )
+
+            val token = cachedDriveAccessToken?.takeIf { it.isNotBlank() } ?: run {
+                when (val auth = googleDriveAuthProvider.requestAuthorization()) {
+                    is DriveAuthResult.Authorized -> auth.accessToken
+                    is DriveAuthResult.NeedsUserConsent -> {
+                        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                            phase = GoogleDriveSyncPhase.AUTHORIZING,
+                            pendingConsentIntentSender = auth.intentSender,
+                            statusMessage = "Approve read-only Google Drive access…",
+                        )
+                        return@launch
+                    }
+                    is DriveAuthResult.Error -> {
+                        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                            phase = GoogleDriveSyncPhase.ERROR,
+                            errorMessage = auth.message,
+                            isConfigurationError = auth.isConfigurationIssue,
+                            statusMessage = null,
+                        )
+                        return@launch
+                    }
+                }
+            }
+
+            cachedDriveAccessToken = token
+            scanDriveWithToken(
+                accessToken = token,
+                folderName = targetFolderName,
+                preferredFolderId = preferredFolderIdOverride
+                    ?: currentSettings.driveFolderId.takeIf { it.isNotBlank() },
+                allowTokenRetry = true,
+            )
+        }
+    }
+
+    fun onGoogleDriveConsentResult(resultCode: Int, data: Intent?) {
+        when (val result = googleDriveAuthProvider.parseConsentResult(resultCode, data)) {
+            is DriveAuthResult.Authorized -> {
+                cachedDriveAccessToken = result.accessToken
+                val targetFolderName = _googleDriveUiState.value.folderName
+                    .ifBlank { TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME }
+                driveSyncJob?.cancel()
+                driveSyncJob = viewModelScope.launch {
+                    val prefId = preferencesRepository.getSettings().driveFolderId
+                        .takeIf { it.isNotBlank() }
+                    scanDriveWithToken(
+                        accessToken = result.accessToken,
+                        folderName = targetFolderName,
+                        preferredFolderId = prefId,
+                        allowTokenRetry = false,
+                    )
+                }
+            }
+            is DriveAuthResult.NeedsUserConsent -> {
+                _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                    phase = GoogleDriveSyncPhase.AUTHORIZING,
+                    pendingConsentIntentSender = result.intentSender,
+                )
+            }
+            is DriveAuthResult.Error -> {
+                _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                    phase = GoogleDriveSyncPhase.ERROR,
+                    errorMessage = result.message,
+                    isConfigurationError = result.isConfigurationIssue,
+                    statusMessage = null,
+                )
+            }
+        }
+    }
+
+    fun selectDriveFolder(folder: DriveFolder) {
+        val token = cachedDriveAccessToken
+        if (token.isNullOrBlank()) {
+            startGoogleDriveScan(
+                folderNameOverride = folder.name,
+                preferredFolderIdOverride = folder.id,
+            )
+            return
+        }
+        driveSyncJob?.cancel()
+        driveSyncJob = viewModelScope.launch {
+            preferencesRepository.updateDriveConnection(
+                connected = true,
+                folderId = folder.id,
+                folderName = folder.name,
+            )
+            scanDriveWithToken(
+                accessToken = token,
+                folderName = folder.name,
+                preferredFolderId = folder.id,
+                allowTokenRetry = true,
+            )
+        }
+    }
+
+    fun toggleDriveFileSelection(fileId: String) {
+        val current = _googleDriveUiState.value.selectedFileIds
+        val updated = if (fileId in current) current - fileId else current + fileId
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(selectedFileIds = updated)
+    }
+
+    fun selectProject(projectId: String) {
+        val canUseProjects = ProTrialPolicy.canAccessProjects(
+            entitlement = billingState.value.entitlement,
+            settings = settings.value,
+            isDebugBuild = BuildConfig.DEBUG,
+        )
+        if (!canUseProjects && projectId != VideoProject.DEFAULT_PROJECT_ID) {
+            openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
+            return
+        }
+        val resolved = projectRepository.resolveProject(projectId)
+        viewModelScope.launch {
+            preferencesRepository.updateActiveProjectId(resolved.id)
+        }
+    }
+
+    fun createProject(
+        name: String,
+        category: String = "",
+        accentColorHex: String? = null,
+        driveFolderName: String? = null,
+        defaultVoiceId: String? = null,
+        defaultIntroId: String? = null,
+        defaultOutroId: String? = null,
+        defaultMusicId: String? = null,
+    ) {
+        val canUseProjects = ProTrialPolicy.canAccessProjects(
+            entitlement = billingState.value.entitlement,
+            settings = settings.value,
+            isDebugBuild = BuildConfig.DEBUG,
+        )
+        if (!canUseProjects) {
+            openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
+            return
+        }
+        viewModelScope.launch {
+            val created = projectRepository.createProject(
+                name = name,
+                category = category,
+                accentColorHex = accentColorHex,
+                driveFolderName = driveFolderName,
+                defaultVoiceId = defaultVoiceId,
+                defaultIntroId = defaultIntroId,
+                defaultOutroId = defaultOutroId,
+                defaultMusicId = defaultMusicId,
+            )
+            preferencesRepository.updateActiveProjectId(created.id)
+            _messages.tryEmit("Created project \"${created.name}\"")
+        }
+    }
+
+    fun updateProject(updated: VideoProject) {
+        val canUseProjects = ProTrialPolicy.canAccessProjects(
+            entitlement = billingState.value.entitlement,
+            settings = settings.value,
+            isDebugBuild = BuildConfig.DEBUG,
+        )
+        if (!canUseProjects) {
+            openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
+            return
+        }
+        viewModelScope.launch {
+            val saved = projectRepository.updateProject(updated)
+            _messages.tryEmit("Saved \"${saved.name}\"")
+        }
+    }
+
+    fun deleteProject(projectId: String, deleteScenes: Boolean = false) {
+        if (projectId == VideoProject.DEFAULT_PROJECT_ID) return
+        viewModelScope.launch {
+            val existing = projects.value.firstOrNull { it.id == projectId }
+            if (deleteScenes) {
+                sceneRepository.deleteScenesForProject(projectId)
+            } else {
+                sceneRepository.reassignProjectScenes(
+                    fromProjectId = projectId,
+                    toProjectId = VideoProject.DEFAULT_PROJECT_ID,
+                )
+            }
+            projectRepository.deleteProject(projectId)
+            if (settings.value.activeProjectId == projectId) {
+                preferencesRepository.updateActiveProjectId(VideoProject.DEFAULT_PROJECT_ID)
+            }
+            val label = existing?.name ?: "Project"
+            _messages.tryEmit(
+                if (deleteScenes) {
+                    "Deleted \"$label\" and its scenes"
+                } else {
+                    "Deleted \"$label\" (scenes moved to ${VideoProject.DEFAULT_PROJECT_NAME})"
+                },
+            )
+        }
+    }
+
+    fun moveScenesToProject(sceneIds: List<String>, targetProjectId: String) {
+        val canUseProjects = ProTrialPolicy.canAccessProjects(
+            entitlement = billingState.value.entitlement,
+            settings = settings.value,
+            isDebugBuild = BuildConfig.DEBUG,
+        )
+        if (!canUseProjects && targetProjectId != VideoProject.DEFAULT_PROJECT_ID) {
+            openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
+            return
+        }
+        val target = projectRepository.resolveProject(targetProjectId)
+        viewModelScope.launch {
+            sceneRepository.moveScenesToProject(sceneIds, target.id)
+            val countLabel = if (sceneIds.size == 1) "Scene" else "${sceneIds.size} shots"
+            _messages.tryEmit("Moved $countLabel to \"${target.name}\"")
+        }
+    }
+
+    fun setDriveProjectFilter(projectFolderName: String?) {
+        val cleaned = projectFolderName?.trim()?.takeIf { it.isNotBlank() }
+        val state = _googleDriveUiState.value
+        val filteredCandidates = if (cleaned == null) {
+            state.candidates
+        } else {
+            state.candidates.filter {
+                it.file.projectFolderName.equals(cleaned, ignoreCase = true)
+            }
+        }
+        val preselected = filteredCandidates
+            .filter { it.status != DriveSyncItemStatus.IMPORTED }
+            .map { it.file.id }
+            .toSet()
+        _googleDriveUiState.value = state.copy(
+            projectFilterName = cleaned,
+            selectedFileIds = preselected,
+        )
+    }
+
+    fun openProjectDriveSync(project: VideoProject) {
+        val filterName = if (project.isDefaultProject) {
+            null
+        } else {
+            project.driveFolderName?.takeIf { it.isNotBlank() } ?: project.name
+        }
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+            projectFilterName = filterName,
+        )
+        openGoogleDriveSheet()
+    }
+
+    fun selectNewAndUpdatedDriveFiles() {
+        val ids = _googleDriveUiState.value.visibleCandidates
+            .filter { it.status != DriveSyncItemStatus.IMPORTED }
+            .map { it.file.id }
+            .toSet()
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(selectedFileIds = ids)
+    }
+
+    fun selectAllDriveFiles() {
+        val ids = _googleDriveUiState.value.visibleCandidates.map { it.file.id }.toSet()
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(selectedFileIds = ids)
+    }
+
+    fun clearDriveFileSelection() {
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(selectedFileIds = emptySet())
+    }
+
+    fun importSelectedDriveFiles() {
+        val state = _googleDriveUiState.value
+        val selectedFiles = state.visibleCandidates
+            .filter { it.file.id in state.selectedFileIds }
+            .map { it.file }
+        if (selectedFiles.isEmpty()) {
+            _messages.tryEmit("Select at least one script to import")
+            return
+        }
+        val token = cachedDriveAccessToken
+        if (token.isNullOrBlank()) {
+            startGoogleDriveScan(folderNameOverride = state.folderName)
+            return
+        }
+
+        driveSyncJob?.cancel()
+        driveSyncJob = viewModelScope.launch {
+            _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                phase = GoogleDriveSyncPhase.IMPORTING,
+                statusMessage = "Downloading ${selectedFiles.size} " +
+                    if (selectedFiles.size == 1) "script…" else "scripts…",
+                errorMessage = null,
+            )
+
+            try {
+                val batch = googleDriveScriptImporter.downloadAndParseFiles(
+                    accessToken = token,
+                    files = selectedFiles,
+                )
+                if (batch.drafts.isEmpty()) {
+                    val failureDetail = batch.failedFiles.firstOrNull()?.second
+                    _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                        phase = GoogleDriveSyncPhase.READY,
+                        statusMessage = null,
+                        errorMessage = failureDetail
+                            ?: "No readable script content was found in the selected files.",
+                    )
+                    return@launch
+                }
+
+                // Resolve 1st-level Drive project subfolders into local VideoCrew Projects
+                val canUseProjects = ProTrialPolicy.canAccessProjects(
+                    entitlement = billingState.value.entitlement,
+                    settings = settings.value,
+                    isDebugBuild = BuildConfig.DEBUG,
+                )
+                val activeProjectId = activeProject.value.id
+                val fileById = selectedFiles.associateBy { it.id }
+                val resolvedProjectIdByFolderKey = mutableMapOf<String, VideoProject>()
+                val touchedProjects = linkedSetOf<VideoProject>()
+
+                val taggedDrafts = batch.drafts.map { draft ->
+                    val sourceFile = draft.driveFileId?.let { fileById[it] }
+                    val folderName = sourceFile?.projectFolderName?.takeIf { it.isNotBlank() }
+                    val targetProjectId = if (canUseProjects && folderName != null) {
+                        val cacheKey = sourceFile.projectFolderId?.takeIf { it.isNotBlank() }
+                            ?: folderName.lowercase()
+                        val project = resolvedProjectIdByFolderKey.getOrPut(cacheKey) {
+                            projectRepository.findOrCreateDriveProject(
+                                driveFolderId = sourceFile.projectFolderId,
+                                driveFolderName = folderName,
+                            )
+                        }
+                        touchedProjects.add(project)
+                        project.id
+                    } else {
+                        activeProjectId
+                    }
+                    draft.copy(projectId = targetProjectId)
+                }
+
+                val summary = sceneRepository.upsertDriveImportedScenes(
+                    drafts = taggedDrafts,
+                    fallbackProjectId = activeProjectId,
+                )
+                preferencesRepository.updateDriveLastSync(System.currentTimeMillis())
+
+                // If all imported scripts came from a single Drive project subfolder, switch to it
+                if (canUseProjects && touchedProjects.size == 1) {
+                    preferencesRepository.updateActiveProjectId(touchedProjects.first().id)
+                }
+
+                // Recompute sync statuses against the newly updated local scenes
+                val latestScenesByDriveId = sceneRepository.scenes.value
+                    .filter { !it.driveFileId.isNullOrBlank() }
+                    .groupBy { it.driveFileId!! }
+                val refreshedCandidates = _googleDriveUiState.value.candidates.map { candidate ->
+                    val matched = latestScenesByDriveId[candidate.file.id].orEmpty()
+                    candidate.copy(
+                        status = com.uppergrades.videoprodpro.domain.GoogleDriveScriptImporter
+                            .computeSyncStatus(candidate.file, matched),
+                        existingSceneCount = matched.size,
+                    )
+                }
+
+                val projectSuffix = when (touchedProjects.size) {
+                    0 -> ""
+                    1 -> " into ${touchedProjects.first().name}"
+                    else -> " across ${touchedProjects.size} projects"
+                }
+                val summaryMessage = buildString {
+                    when {
+                        summary.addedScenesCount > 0 && summary.updatedScenesCount > 0 ->
+                            append("Imported ${summary.addedScenesCount} new and updated ${summary.updatedScenesCount}$projectSuffix")
+                        summary.addedScenesCount > 0 ->
+                            append(
+                                "Imported ${summary.addedScenesCount} " +
+                                    if (summary.addedScenesCount == 1) "scene" else "scenes" +
+                                    projectSuffix,
+                            )
+                        summary.updatedScenesCount > 0 ->
+                            append(
+                                "Updated ${summary.updatedScenesCount} " +
+                                    if (summary.updatedScenesCount == 1) "scene" else "scenes" +
+                                    projectSuffix,
+                            )
+                    }
+                    if (batch.failedFiles.isNotEmpty()) {
+                        append(" (${batch.failedFiles.size} failed)")
+                    }
+                }
+
+                _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                    isSheetOpen = false,
+                    phase = GoogleDriveSyncPhase.READY,
+                    candidates = refreshedCandidates,
+                    selectedFileIds = refreshedCandidates
+                        .filter { it.status != DriveSyncItemStatus.IMPORTED }
+                        .map { it.file.id }
+                        .toSet(),
+                    statusMessage = null,
+                    errorMessage = null,
+                )
+                if (summaryMessage.isNotBlank()) {
+                    _messages.tryEmit(summaryMessage)
+                }
+            } catch (err: DriveApiException) {
+                if (err.statusCode == 401) {
+                    googleDriveAuthProvider.clearCachedToken(token)
+                    cachedDriveAccessToken = null
+                    startGoogleDriveScan(folderNameOverride = state.folderName)
+                } else {
+                    _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                        phase = GoogleDriveSyncPhase.ERROR,
+                        errorMessage = err.message,
+                        statusMessage = null,
+                    )
+                }
+            } catch (err: Exception) {
+                if (err is CancellationException) throw err
+                _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                    phase = GoogleDriveSyncPhase.ERROR,
+                    errorMessage = err.localizedMessage ?: "Failed to import scripts from Google Drive.",
+                    statusMessage = null,
+                )
+            }
+        }
+    }
+
+    fun disconnectGoogleDrive() {
+        driveSyncJob?.cancel()
+        val oldToken = cachedDriveAccessToken
+        cachedDriveAccessToken = null
+        viewModelScope.launch {
+            if (!oldToken.isNullOrBlank()) {
+                googleDriveAuthProvider.clearCachedToken(oldToken)
+            }
+            preferencesRepository.clearDriveConnection()
+            _googleDriveUiState.value = GoogleDriveUiState(
+                isSheetOpen = _googleDriveUiState.value.isSheetOpen,
+                folderName = preferencesRepository.getSettings().driveFolderName,
+            )
+            _messages.tryEmit("Disconnected Google Drive")
+        }
+    }
+
+    private suspend fun scanDriveWithToken(
+        accessToken: String,
+        folderName: String,
+        preferredFolderId: String?,
+        allowTokenRetry: Boolean,
+    ) {
+        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+            phase = GoogleDriveSyncPhase.SCANNING,
+            statusMessage = "Looking for \"$folderName\" folder and project subfolders…",
+            errorMessage = null,
+            isConfigurationError = false,
+        )
+
+        try {
+            val scanResult = googleDriveScriptImporter.discoverAndScan(
+                accessToken = accessToken,
+                folderName = folderName,
+                preferredFolderId = preferredFolderId,
+                existingScenes = sceneRepository.scenes.value,
+            )
+            if (scanResult == null) {
+                preferencesRepository.updateDriveConnection(
+                    connected = true,
+                    folderId = "",
+                    folderName = folderName,
+                )
+                _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                    phase = GoogleDriveSyncPhase.FOLDER_NOT_FOUND,
+                    activeFolder = null,
+                    matchingFolders = emptyList(),
+                    detectedProjectFolders = emptyList(),
+                    projectFilterName = null,
+                    candidates = emptyList(),
+                    selectedFileIds = emptySet(),
+                    scannedSubfolderCount = 0,
+                    statusMessage = null,
+                    errorMessage = null,
+                )
+                return
+            }
+
+            preferencesRepository.updateDriveConnection(
+                connected = true,
+                folderId = scanResult.folder.id,
+                folderName = scanResult.folder.name,
+            )
+            val existingFilter = _googleDriveUiState.value.projectFilterName
+            val validFilter = existingFilter?.takeIf { filter ->
+                scanResult.detectedProjectFolders.any { it.name.equals(filter, ignoreCase = true) }
+            }
+            val visible = if (validFilter == null) {
+                scanResult.candidates
+            } else {
+                scanResult.candidates.filter {
+                    it.file.projectFolderName.equals(validFilter, ignoreCase = true)
+                }
+            }
+            val preselected = visible
+                .filter { it.status != DriveSyncItemStatus.IMPORTED }
+                .map { it.file.id }
+                .toSet()
+
+            _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                phase = GoogleDriveSyncPhase.READY,
+                folderName = scanResult.folder.name,
+                activeFolder = scanResult.folder,
+                matchingFolders = scanResult.matchingFolders,
+                detectedProjectFolders = scanResult.detectedProjectFolders,
+                projectFilterName = validFilter,
+                candidates = scanResult.candidates,
+                selectedFileIds = preselected,
+                scannedSubfolderCount = scanResult.scannedSubfolderCount,
+                statusMessage = null,
+                errorMessage = null,
+            )
+        } catch (err: DriveApiException) {
+            if (err.statusCode == 401 && allowTokenRetry) {
+                googleDriveAuthProvider.clearCachedToken(accessToken)
+                cachedDriveAccessToken = null
+                when (val refreshed = googleDriveAuthProvider.requestAuthorization()) {
+                    is DriveAuthResult.Authorized -> {
+                        cachedDriveAccessToken = refreshed.accessToken
+                        scanDriveWithToken(
+                            accessToken = refreshed.accessToken,
+                            folderName = folderName,
+                            preferredFolderId = preferredFolderId,
+                            allowTokenRetry = false,
+                        )
+                    }
+                    is DriveAuthResult.NeedsUserConsent -> {
+                        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                            phase = GoogleDriveSyncPhase.AUTHORIZING,
+                            pendingConsentIntentSender = refreshed.intentSender,
+                            statusMessage = "Approve read-only Google Drive access…",
+                        )
+                    }
+                    is DriveAuthResult.Error -> {
+                        _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                            phase = GoogleDriveSyncPhase.ERROR,
+                            errorMessage = refreshed.message,
+                            isConfigurationError = refreshed.isConfigurationIssue,
+                            statusMessage = null,
+                        )
+                    }
+                }
+            } else {
+                _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                    phase = GoogleDriveSyncPhase.ERROR,
+                    errorMessage = err.message,
+                    statusMessage = null,
+                )
+            }
+        } catch (err: Exception) {
+            if (err is CancellationException) throw err
+            _googleDriveUiState.value = _googleDriveUiState.value.copy(
+                phase = GoogleDriveSyncPhase.ERROR,
+                errorMessage = err.localizedMessage ?: "Unable to scan Google Drive folder.",
+                statusMessage = null,
+            )
+        }
+    }
+
     override fun onCleared() {
+        driveSyncJob?.cancel()
         aiStudioJob?.cancel()
         aiScriptService.close()
     }

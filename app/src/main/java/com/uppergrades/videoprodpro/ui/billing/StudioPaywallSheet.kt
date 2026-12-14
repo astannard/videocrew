@@ -185,10 +185,11 @@ internal fun StudioPaywallContent(
         // Key Pro benefits
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
+                "Studio Polish exports: burned-in captions + .SRT, color match, skin tone, audio polish, music & intros/outros",
                 "Turn rough notes into multi-shot scripts timed to your speaking pace",
-                "Auto-Direct framing, zoom cues and natural shot variety",
-                "Script Voices and 1-tap whole-scene or single-shot rewrites",
-                "Scene edits, tighten-to-length and 3 opening hooks with opening moves",
+                "Auto-Direct framing, zoom cues, Script Voices & 1-tap scene rewrites",
+                "Organize unlimited Projects with per-brand intros, outros, music & voices",
+                "Sync scripts from your Google Drive VideoCrew folder & project subfolders",
                 "200 managed Cloud AI scripts per month — zero API key setup",
             ).forEach { benefit ->
                 Row(
@@ -208,7 +209,7 @@ internal fun StudioPaywallContent(
                 }
             }
             Text(
-                text = "Filming, assembly and captions always stay free and unlimited.",
+                text = "Filming, teleprompter, shot trimming, and clean unwatermarked exports always stay free.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

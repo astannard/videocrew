@@ -76,7 +76,15 @@ data class Scene(
     val totalShotsInScene: Int? = null,
     val voiceId: String? = null,
     val voiceName: String? = null,
+    val driveFileId: String? = null,
+    val driveModifiedTime: String? = null,
+    val driveFileName: String? = null,
+    val driveRelativePath: String? = null,
+    val projectId: String? = null,
 ) {
+    val resolvedProjectId: String
+        get() = projectId?.takeIf { it.isNotBlank() } ?: VideoProject.DEFAULT_PROJECT_ID
+
     val wordCount: Int
         get() = spokenScript
             .trim()
@@ -113,6 +121,14 @@ data class TeleprompterSettings(
     val geminiModelName: String = DEFAULT_GEMINI_MODEL,
     val managedAiEndpointUrl: String = "",
     val defaultScriptVoiceId: String = BuiltInScriptVoices.DEFAULT_ID,
+    val driveConnected: Boolean = false,
+    val driveFolderName: String = DEFAULT_DRIVE_FOLDER_NAME,
+    val driveFolderId: String = "",
+    val driveLastSyncEpochMs: Long = 0L,
+    val debugProPreviewEnabled: Boolean = false,
+    val activeProjectId: String = VideoProject.DEFAULT_PROJECT_ID,
+    val completedAssembledExportsCount: Int = 0,
+    val exportMilestoneNudgeDismissed: Boolean = false,
 ) {
     /** Average number of spoken words expected per camera cut based on target pacing. */
     val targetWordsPerCut: Float
@@ -155,6 +171,7 @@ data class TeleprompterSettings(
         const val DEFAULT_GEMINI_MODEL = "gemini-flash-lite-latest"
         const val FALLBACK_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_CUT_TIGHTNESS = "NATURAL"
+        const val DEFAULT_DRIVE_FOLDER_NAME = "VideoCrew"
 
         fun normalizeGeminiModelName(raw: String?): String {
             val cleaned = raw?.trim().orEmpty()
@@ -215,4 +232,65 @@ data class MusicTrack(
 @Serializable
 data class MusicLibraryDatabase(
     val tracks: List<MusicTrack> = emptyList(),
+)
+
+@Serializable
+data class VideoProject(
+    val id: String,
+    val name: String,
+    val category: String = "",
+    val accentColorHex: String = DEFAULT_ACCENT_HEX,
+    val driveFolderId: String? = null,
+    val driveFolderName: String? = null,
+    val defaultVoiceId: String? = null,
+    val defaultIntroId: String? = null,
+    val defaultOutroId: String? = null,
+    val defaultMusicId: String? = null,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+) {
+    val isDefaultProject: Boolean
+        get() = id == DEFAULT_PROJECT_ID
+
+    val hasBrandDefaults: Boolean
+        get() = !defaultVoiceId.isNullOrBlank() ||
+            !defaultIntroId.isNullOrBlank() ||
+            !defaultOutroId.isNullOrBlank() ||
+            !defaultMusicId.isNullOrBlank()
+
+    companion object {
+        const val DEFAULT_PROJECT_ID = "default_my_videos"
+        const val DEFAULT_PROJECT_NAME = "My Videos"
+        const val DEFAULT_ACCENT_HEX = "#FF6B35"
+
+        val PRESET_CATEGORIES = listOf(
+            "Promotional",
+            "Educational",
+            "YouTube",
+            "Client",
+            "Personal",
+        )
+
+        val PRESET_ACCENT_COLORS = listOf(
+            "#FF6B35",
+            "#3B82F6",
+            "#10B981",
+            "#A855F7",
+            "#EC4899",
+            "#EAB308",
+        )
+
+        fun defaultProject(): VideoProject = VideoProject(
+            id = DEFAULT_PROJECT_ID,
+            name = DEFAULT_PROJECT_NAME,
+            accentColorHex = DEFAULT_ACCENT_HEX,
+            createdAtEpochMs = 0L,
+            updatedAtEpochMs = 0L,
+        )
+    }
+}
+
+@Serializable
+data class ProjectsDatabase(
+    val projects: List<VideoProject> = emptyList(),
 )

@@ -34,6 +34,15 @@ data class TrialRunDecision(
 )
 
 /**
+ * Summary of which VideoCrew Pro Studio Polish options are currently active in Assembly Studio.
+ */
+data class AssemblyProPolishSummary(
+    val enabledFeatures: List<String> = emptyList(),
+) {
+    val hasProPolish: Boolean get() = enabledFeatures.isNotEmpty()
+}
+
+/**
  * Canonical client-side rules for VideoCrew's 5-run lifetime Pro trial.
  * Server-side Firestore + Cloud Function enforces the exact same rules authoritatively.
  */
@@ -175,6 +184,94 @@ object ProTrialPolicy {
         entitlement: UserEntitlement,
         settings: TeleprompterSettings,
     ): Boolean = entitlement.hasProFeatures || hasByokOrLocalOverride(settings)
+
+    /**
+     * Google Drive `VideoCrew` folder sync is a VideoCrew Pro feature.
+     * In release builds it strictly requires a paid Pro entitlement (`hasPaidPro`).
+     * In debug builds, developers can toggle [TeleprompterSettings.debugProPreviewEnabled] in
+     * Settings to verify both locked (Free) and unlocked (Pro) flows without Play Billing.
+     */
+    fun canAccessGoogleDriveSync(
+        entitlement: UserEntitlement,
+        settings: TeleprompterSettings,
+        isDebugBuild: Boolean = false,
+    ): Boolean = entitlement.hasPaidPro || (isDebugBuild && settings.debugProPreviewEnabled)
+
+    /**
+     * Multi-project workspaces (e.g. separate brands like uppergrades.com & videocrew.app with
+     * per-project intros, outros, music, and voices) are a VideoCrew Pro feature.
+     * Free users stay on the default "My Videos" project.
+     */
+    fun canAccessProjects(
+        entitlement: UserEntitlement,
+        settings: TeleprompterSettings,
+        isDebugBuild: Boolean = false,
+    ): Boolean = entitlement.hasPaidPro || (isDebugBuild && settings.debugProPreviewEnabled)
+
+    const val EXPORT_MILESTONE_NUDGE_THRESHOLD = 2
+
+    /**
+     * Assembly Studio Polish (burned-in captions + .srt, color matching, skin tone/warmth LUTs,
+     * audio loudness/wind polish, ducked music beds, and branded intro/outro clips) is previewable
+     * by everyone and exported with VideoCrew Pro. Basic stitching, trimming, auto-crop silence,
+     * and clean unwatermarked exports remain free forever.
+     */
+    fun canAccessStudioPolish(
+        entitlement: UserEntitlement,
+        settings: TeleprompterSettings,
+        isDebugBuild: Boolean = false,
+    ): Boolean = entitlement.hasPaidPro || (isDebugBuild && settings.debugProPreviewEnabled)
+
+    fun evaluateAssemblyProPolish(
+        matchColorAcrossShots: Boolean,
+        includedShotCount: Int,
+        skinRednessReduction: Float,
+        warmth: Float,
+        matchAudioLoudness: Boolean,
+        windFilterEnabled: Boolean,
+        hasMusic: Boolean,
+        burnCaptions: Boolean,
+        hasIntro: Boolean,
+        hasOutro: Boolean,
+    ): AssemblyProPolishSummary {
+        val features = buildList {
+            if (matchColorAcrossShots && includedShotCount >= 2) {
+                add("Color Match across shots")
+            }
+            if (kotlin.math.abs(skinRednessReduction) > 0.01f || kotlin.math.abs(warmth) > 0.01f) {
+                add("Skin Tone & Warmth color grade")
+            }
+            if (matchAudioLoudness || windFilterEnabled) {
+                val parts = buildList {
+                    if (matchAudioLoudness) add("loudness match")
+                    if (windFilterEnabled) add("wind filter")
+                }
+                add("Audio Polish (${parts.joinToString(" & ")})")
+            }
+            if (hasMusic) {
+                add("Background Music (auto-ducking)")
+            }
+            if (burnCaptions) {
+                add("Burned-in Captions + .SRT")
+            }
+            if (hasIntro && hasOutro) {
+                add("Branded Intro & Outro clips")
+            } else if (hasIntro) {
+                add("Branded Intro clip")
+            } else if (hasOutro) {
+                add("Branded Outro clip")
+            }
+        }
+        return AssemblyProPolishSummary(enabledFeatures = features)
+    }
+
+    fun shouldShowExportMilestoneNudge(
+        completedExportsCount: Int,
+        nudgeDismissed: Boolean,
+        hasStudioPolishPro: Boolean,
+    ): Boolean = !hasStudioPolishPro &&
+        !nudgeDismissed &&
+        completedExportsCount >= EXPORT_MILESTONE_NUDGE_THRESHOLD
 
     fun hashDeviceIdentifier(
         applicationId: String,

@@ -15,6 +15,11 @@ data class ImportedSceneDraft(
     val shotId: String? = null,
     val shotNumber: Int? = null,
     val totalShotsInScene: Int? = null,
+    val driveFileId: String? = null,
+    val driveModifiedTime: String? = null,
+    val driveFileName: String? = null,
+    val driveRelativePath: String? = null,
+    val projectId: String? = null,
 )
 
 object ZipScriptImporter {

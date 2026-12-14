@@ -223,6 +223,24 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun updateDriveFolderName(folderName: String) {
+        viewModelScope.launch {
+            preferencesRepository.updateDriveFolderName(folderName)
+        }
+    }
+
+    fun disconnectGoogleDrive() {
+        viewModelScope.launch {
+            preferencesRepository.clearDriveConnection()
+        }
+    }
+
+    fun updateDebugProPreviewEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateDebugProPreviewEnabled(enabled)
+        }
+    }
+
     fun resetToDefaults() {
         viewModelScope.launch {
             preferencesRepository.resetToDefaults()

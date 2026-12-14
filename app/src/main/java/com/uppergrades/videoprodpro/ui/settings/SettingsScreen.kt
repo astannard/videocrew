@@ -26,12 +26,15 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -95,6 +98,8 @@ import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
 import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -141,6 +146,9 @@ fun SettingsScreen(
         onLogPaywallShown = viewModel::logPaywallShown,
         onRefreshNanoStatus = viewModel::refreshNanoStatus,
         onDownloadNanoModel = viewModel::downloadNanoModel,
+        onDriveFolderNameChange = viewModel::updateDriveFolderName,
+        onDisconnectDrive = viewModel::disconnectGoogleDrive,
+        onDebugProPreviewChange = viewModel::updateDebugProPreviewEnabled,
         onResetDefaults = viewModel::resetToDefaults,
     )
 }
@@ -178,6 +186,9 @@ fun SettingsScreenContent(
     onLogPaywallShown: (PaywallSource) -> Unit = {},
     onRefreshNanoStatus: () -> Unit = {},
     onDownloadNanoModel: () -> Unit = {},
+    onDriveFolderNameChange: (String) -> Unit = {},
+    onDisconnectDrive: () -> Unit = {},
+    onDebugProPreviewChange: (Boolean) -> Unit = {},
     onResetDefaults: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -185,6 +196,17 @@ fun SettingsScreenContent(
     var editingVoice by remember { mutableStateOf<ScriptVoice?>(null) }
     var creatingNewVoice by remember { mutableStateOf(false) }
     val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
+    val hasDriveProAccess = ProTrialPolicy.canAccessGoogleDriveSync(
+        entitlement = billingState.entitlement,
+        settings = settings,
+        isDebugBuild = BuildConfig.DEBUG,
+    )
+    var driveFolderDraft by remember { mutableStateOf(settings.driveFolderName) }
+    LaunchedEffect(settings.driveFolderName) {
+        if (driveFolderDraft != settings.driveFolderName) {
+            driveFolderDraft = settings.driveFolderName
+        }
+    }
     var wpmText by remember { mutableStateOf(settings.targetWordsPerMinute.toString()) }
     var cutSecText by remember {
         mutableStateOf(String.format(Locale.US, "%.1f", settings.targetSecondsPerCut))
@@ -1364,6 +1386,164 @@ fun SettingsScreenContent(
                                 placeholder = { Text("https://…-generateScript.a.run.app") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section 3.5: Google Drive Script Sync (Pro)
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (settings.driveConnected) {
+                                    Icons.Default.CloudDone
+                                } else {
+                                    Icons.Default.CloudDownload
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Google Drive Scripts",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (hasDriveProAccess) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (!hasDriveProAccess) {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(12.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = "Pro",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hasDriveProAccess) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Scan a folder and its subfolders in Google Drive for .md, .txt, Google Docs, and .zip scripts, then import them from the Scenes screen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    if (!hasDriveProAccess) {
+                        FilledTonalButton(
+                            onClick = {
+                                onLogPaywallShown(PaywallSource.LOCKED_BUTTON)
+                                showPaywallSheet = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Unlock Google Drive Sync with Pro")
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = driveFolderDraft,
+                            onValueChange = { value ->
+                                driveFolderDraft = value
+                                onDriveFolderNameChange(value)
+                            },
+                            label = { Text("Google Drive folder name") },
+                            placeholder = { Text(TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Folder, contentDescription = null)
+                            },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        val syncStatusLine = when {
+                            settings.driveConnected && settings.driveLastSyncEpochMs > 0L -> {
+                                val formatted = DateFormat.getDateTimeInstance(
+                                    DateFormat.MEDIUM,
+                                    DateFormat.SHORT,
+                                ).format(Date(settings.driveLastSyncEpochMs))
+                                "Connected · Last synced $formatted"
+                            }
+                            settings.driveConnected -> "Connected · Open Import from Google Drive on Scenes to scan"
+                            else -> "Not connected yet · Use Import from Google Drive on the Scenes screen"
+                        }
+                        Text(
+                            text = syncStatusLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        if (settings.driveConnected) {
+                            OutlinedButton(onClick = onDisconnectDrive) {
+                                Text("Disconnect Google Drive")
+                            }
+                        }
+                    }
+
+                    if (BuildConfig.DEBUG) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Debug: Simulate Pro Unlock",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Debug builds only — toggle to test Pro features like Google Drive sync without Play Billing.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = settings.debugProPreviewEnabled,
+                                onCheckedChange = onDebugProPreviewChange,
                             )
                         }
                     }

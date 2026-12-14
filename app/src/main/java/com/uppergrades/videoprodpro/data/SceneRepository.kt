@@ -29,6 +29,15 @@ data class MergeShotOutcome(
     val remainingShotsInScene: Int,
 )
 
+data class DriveUpsertSummary(
+    val addedScenesCount: Int,
+    val updatedScenesCount: Int,
+    val firstAffectedSceneId: String?,
+) {
+    val totalAffected: Int
+        get() = addedScenesCount + updatedScenesCount
+}
+
 class SceneRepository(
     private val dbFile: File,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -97,10 +106,12 @@ class SceneRepository(
         rawScript: String,
         voiceId: String? = null,
         voiceName: String? = null,
+        projectId: String = VideoProject.DEFAULT_PROJECT_ID,
     ): Scene {
         val parsed = ScriptMarkupParser.parse(rawScript, transitionCatalog)
         val resolvedTitle = title.trim().ifBlank { parsed.title ?: "Untitled Scene" }
         val resolvedVoiceId = voiceId?.takeIf { it.isNotBlank() } ?: parsed.voiceId
+        val resolvedProjectId = projectId.trim().ifBlank { VideoProject.DEFAULT_PROJECT_ID }
         val newScene = Scene(
             id = UUID.randomUUID().toString(),
             title = resolvedTitle,
@@ -122,6 +133,7 @@ class SceneRepository(
             createdAtEpochMs = System.currentTimeMillis(),
             voiceId = resolvedVoiceId,
             voiceName = voiceName?.takeIf { it.isNotBlank() },
+            projectId = resolvedProjectId,
         )
         mutateAndPersist { current -> current + newScene }
         return newScene
@@ -132,7 +144,9 @@ class SceneRepository(
         rawScript: String,
         voiceId: String? = null,
         voiceName: String? = null,
+        projectId: String = VideoProject.DEFAULT_PROJECT_ID,
     ): List<Scene> {
+        val resolvedProjectId = projectId.trim().ifBlank { VideoProject.DEFAULT_PROJECT_ID }
         val multiShots = ScriptMarkupParser.parseMultiShot(
             rawInput = rawScript,
             fallbackSceneTitle = title.trim().ifBlank { null },
@@ -149,17 +163,32 @@ class SceneRepository(
                     shotId = shot.shotId,
                     shotNumber = shot.shotNumber,
                     totalShotsInScene = shot.totalShots,
+                    projectId = resolvedProjectId,
                 )
             }
-            return addImportedScenes(drafts, voiceId = voiceId, voiceName = voiceName)
+            return addImportedScenes(
+                drafts = drafts,
+                voiceId = voiceId,
+                voiceName = voiceName,
+                projectId = resolvedProjectId,
+            )
         }
-        return listOf(createScene(title, rawScript, voiceId = voiceId, voiceName = voiceName))
+        return listOf(
+            createScene(
+                title = title,
+                rawScript = rawScript,
+                voiceId = voiceId,
+                voiceName = voiceName,
+                projectId = resolvedProjectId,
+            ),
+        )
     }
 
     suspend fun addImportedScenes(
         drafts: List<ImportedSceneDraft>,
         voiceId: String? = null,
         voiceName: String? = null,
+        projectId: String? = null,
     ): List<Scene> {
         if (drafts.isEmpty()) return emptyList()
         var created = emptyList<Scene>()
@@ -167,38 +196,191 @@ class SceneRepository(
             var nextOrder = (current.maxOfOrNull { it.sortOrder } ?: -1) + 1
             val now = System.currentTimeMillis()
             created = drafts.mapIndexed { index, draft ->
-                val p = draft.parsedScript
-                val resolvedVoiceId = voiceId?.takeIf { it.isNotBlank() } ?: p.voiceId
-                Scene(
-                    id = UUID.randomUUID().toString(),
-                    title = draft.title,
-                    rawScript = draft.rawScript,
-                    spokenScript = p.spokenScript,
-                    topic = p.topic,
-                    targetFileName = p.targetFileName,
-                    initialCameraFront = p.initialCameraFront,
-                    initialZoomRatio = p.initialZoomRatio,
-                    targetWpmOverride = p.targetWpmOverride,
-                    startHoldSeconds = p.startHoldSeconds,
-                    endHoldSeconds = p.endHoldSeconds,
-                    preserveSilence = p.preserveSilence,
-                    startDirections = p.startDirections,
-                    endDirections = p.endDirections,
-                    cueMarkers = p.cueMarkers,
-                    timelineActions = p.timelineActions,
+                buildSceneFromDraft(
+                    draft = draft,
                     sortOrder = nextOrder++,
                     createdAtEpochMs = now + index,
-                    parentSceneTitle = draft.parentSceneTitle,
-                    shotId = draft.shotId,
-                    shotNumber = draft.shotNumber,
-                    totalShotsInScene = draft.totalShotsInScene,
-                    voiceId = resolvedVoiceId,
-                    voiceName = voiceName?.takeIf { it.isNotBlank() },
+                    voiceId = voiceId,
+                    voiceName = voiceName,
+                    fallbackProjectId = projectId,
                 )
             }
             current + created
         }
         return created
+    }
+
+    /**
+     * Upserts scenes imported from Google Drive:
+     * - New `driveFileId` entries are appended in order.
+     * - Existing `driveFileId` entries are updated in-place while preserving previously recorded
+     *   takes (matched by shotId, shotNumber, or single-scene fallback).
+     */
+    suspend fun upsertDriveImportedScenes(
+        drafts: List<ImportedSceneDraft>,
+        fallbackProjectId: String = VideoProject.DEFAULT_PROJECT_ID,
+    ): DriveUpsertSummary {
+        if (drafts.isEmpty()) {
+            return DriveUpsertSummary(
+                addedScenesCount = 0,
+                updatedScenesCount = 0,
+                firstAffectedSceneId = null,
+            )
+        }
+        var addedCount = 0
+        var updatedCount = 0
+        var firstAffectedId: String? = null
+
+        mutateAndPersist { current ->
+            val updatedList = current.toMutableList()
+            val draftsByFile = linkedMapOf<String, MutableList<ImportedSceneDraft>>()
+            val orphanDrafts = mutableListOf<ImportedSceneDraft>()
+
+            for (draft in drafts) {
+                val fileId = draft.driveFileId?.takeIf { it.isNotBlank() }
+                if (fileId != null) {
+                    draftsByFile.getOrPut(fileId) { mutableListOf() }.add(draft)
+                } else {
+                    orphanDrafts.add(draft)
+                }
+            }
+
+            val now = System.currentTimeMillis()
+            var nextOrder = (updatedList.maxOfOrNull { it.sortOrder } ?: -1) + 1
+            var timestampOffset = 0
+
+            for ((fileId, fileDrafts) in draftsByFile) {
+                val existingIndices = updatedList.indices.filter { updatedList[it].driveFileId == fileId }
+                if (existingIndices.isEmpty()) {
+                    val inserted = fileDrafts.map { draft ->
+                        buildSceneFromDraft(
+                            draft = draft,
+                            sortOrder = nextOrder++,
+                            createdAtEpochMs = now + (timestampOffset++),
+                            fallbackProjectId = fallbackProjectId,
+                        )
+                    }
+                    updatedList.addAll(inserted)
+                    addedCount += inserted.size
+                    if (firstAffectedId == null) firstAffectedId = inserted.firstOrNull()?.id
+                } else {
+                    val existingScenes = existingIndices.map { updatedList[it] }
+                    val insertPos = existingIndices.first()
+                    val replacementScenes = fileDrafts.mapIndexed { idx, draft ->
+                        val matchedExisting = matchExistingDriveShot(
+                            existingScenes = existingScenes,
+                            draft = draft,
+                            fallbackIndex = idx,
+                        )
+                        val rebuilt = buildSceneFromDraft(
+                            draft = draft,
+                            sortOrder = matchedExisting?.sortOrder ?: (nextOrder++),
+                            createdAtEpochMs = matchedExisting?.createdAtEpochMs
+                                ?: (now + (timestampOffset++)),
+                            existingId = matchedExisting?.id,
+                            existingTakes = matchedExisting?.takes.orEmpty(),
+                            voiceId = matchedExisting?.voiceId,
+                            voiceName = matchedExisting?.voiceName,
+                            fallbackProjectId = matchedExisting?.resolvedProjectId ?: fallbackProjectId,
+                        )
+                        rebuilt
+                    }
+                    // Remove old scenes for this driveFileId from back to front, then splice updated scenes in-place
+                    for (idx in existingIndices.asReversed()) {
+                        updatedList.removeAt(idx)
+                    }
+                    updatedList.addAll(insertPos.coerceIn(0, updatedList.size), replacementScenes)
+                    updatedCount += replacementScenes.size
+                    if (firstAffectedId == null) firstAffectedId = replacementScenes.firstOrNull()?.id
+                }
+            }
+
+            for (draft in orphanDrafts) {
+                val created = buildSceneFromDraft(
+                    draft = draft,
+                    sortOrder = nextOrder++,
+                    createdAtEpochMs = now + (timestampOffset++),
+                    fallbackProjectId = fallbackProjectId,
+                )
+                updatedList.add(created)
+                addedCount++
+                if (firstAffectedId == null) firstAffectedId = created.id
+            }
+
+            updatedList.mapIndexed { idx, scene -> scene.copy(sortOrder = idx) }
+        }
+
+        return DriveUpsertSummary(
+            addedScenesCount = addedCount,
+            updatedScenesCount = updatedCount,
+            firstAffectedSceneId = firstAffectedId,
+        )
+    }
+
+    private fun matchExistingDriveShot(
+        existingScenes: List<Scene>,
+        draft: ImportedSceneDraft,
+        fallbackIndex: Int,
+    ): Scene? {
+        if (!draft.shotId.isNullOrBlank()) {
+            existingScenes.firstOrNull { it.shotId == draft.shotId }?.let { return it }
+        }
+        if (draft.shotNumber != null) {
+            existingScenes.firstOrNull { it.shotNumber == draft.shotNumber }?.let { return it }
+        }
+        if (existingScenes.size == 1 && draft.shotNumber == null) {
+            return existingScenes.first()
+        }
+        return existingScenes.getOrNull(fallbackIndex)
+    }
+
+    private fun buildSceneFromDraft(
+        draft: ImportedSceneDraft,
+        sortOrder: Int,
+        createdAtEpochMs: Long,
+        existingId: String? = null,
+        existingTakes: List<Take> = emptyList(),
+        voiceId: String? = null,
+        voiceName: String? = null,
+        fallbackProjectId: String? = null,
+    ): Scene {
+        val p = draft.parsedScript
+        val resolvedVoiceId = voiceId?.takeIf { it.isNotBlank() } ?: p.voiceId
+        val resolvedProjectId = draft.projectId?.takeIf { it.isNotBlank() }
+            ?: fallbackProjectId?.takeIf { it.isNotBlank() }
+            ?: VideoProject.DEFAULT_PROJECT_ID
+        return Scene(
+            id = existingId ?: UUID.randomUUID().toString(),
+            title = draft.title,
+            rawScript = draft.rawScript,
+            spokenScript = p.spokenScript,
+            topic = p.topic,
+            targetFileName = p.targetFileName,
+            initialCameraFront = p.initialCameraFront,
+            initialZoomRatio = p.initialZoomRatio,
+            targetWpmOverride = p.targetWpmOverride,
+            startHoldSeconds = p.startHoldSeconds,
+            endHoldSeconds = p.endHoldSeconds,
+            preserveSilence = p.preserveSilence,
+            startDirections = p.startDirections,
+            endDirections = p.endDirections,
+            cueMarkers = p.cueMarkers,
+            timelineActions = p.timelineActions,
+            sortOrder = sortOrder,
+            createdAtEpochMs = createdAtEpochMs,
+            takes = existingTakes,
+            parentSceneTitle = draft.parentSceneTitle,
+            shotId = draft.shotId,
+            shotNumber = draft.shotNumber,
+            totalShotsInScene = draft.totalShotsInScene,
+            voiceId = resolvedVoiceId,
+            voiceName = voiceName?.takeIf { it.isNotBlank() },
+            driveFileId = draft.driveFileId,
+            driveModifiedTime = draft.driveModifiedTime,
+            driveFileName = draft.driveFileName,
+            driveRelativePath = draft.driveRelativePath,
+            projectId = resolvedProjectId,
+        )
     }
 
     suspend fun updateScene(sceneId: String, title: String, rawScript: String) {
@@ -535,6 +717,7 @@ class SceneRepository(
         caretIndex: Int,
         voiceId: String? = null,
         voiceName: String? = null,
+        projectId: String = VideoProject.DEFAULT_PROJECT_ID,
     ): SplitShotOutcome? {
         if (!ShotSplitMergeHelper.canSplitAtCaret(rawScript, caretIndex)) return null
         val created = createScene(
@@ -542,6 +725,7 @@ class SceneRepository(
             rawScript = rawScript,
             voiceId = voiceId,
             voiceName = voiceName,
+            projectId = projectId,
         )
         return splitShotAtCaret(
             sceneId = created.id,
@@ -748,13 +932,68 @@ class SceneRepository(
         }
     }
 
+    suspend fun deleteScenesForProject(projectId: String) {
+        val resolvedId = projectId.trim().ifBlank { VideoProject.DEFAULT_PROJECT_ID }
+        val filesToDelete = mutableListOf<File>()
+        mutateAndPersist { current ->
+            current.filter { it.resolvedProjectId == resolvedId }.forEach { scene ->
+                scene.takes.forEach { take -> filesToDelete.add(File(take.filePath)) }
+            }
+            current
+                .filterNot { it.resolvedProjectId == resolvedId }
+                .mapIndexed { idx, scene -> scene.copy(sortOrder = idx) }
+        }
+        withContext(ioDispatcher) {
+            filesToDelete.forEach { file -> runCatching { file.delete() } }
+        }
+    }
+
+    suspend fun moveScenesToProject(
+        sceneIds: List<String>,
+        targetProjectId: String,
+    ) {
+        if (sceneIds.isEmpty()) return
+        val idSet = sceneIds.toSet()
+        val resolvedTarget = targetProjectId.trim().ifBlank { VideoProject.DEFAULT_PROJECT_ID }
+        mutateAndPersist { current ->
+            current.map { scene ->
+                if (scene.id in idSet) {
+                    scene.copy(projectId = resolvedTarget)
+                } else {
+                    scene
+                }
+            }
+        }
+    }
+
+    suspend fun reassignProjectScenes(
+        fromProjectId: String,
+        toProjectId: String = VideoProject.DEFAULT_PROJECT_ID,
+    ) {
+        val resolvedFrom = fromProjectId.trim().ifBlank { return }
+        val resolvedTo = toProjectId.trim().ifBlank { VideoProject.DEFAULT_PROJECT_ID }
+        mutateAndPersist { current ->
+            current.map { scene ->
+                if (scene.resolvedProjectId == resolvedFrom) {
+                    scene.copy(projectId = resolvedTo)
+                } else {
+                    scene
+                }
+            }
+        }
+    }
+
     suspend fun moveScene(sceneId: String, moveUp: Boolean) {
         mutateAndPersist { current ->
             val list = current.toMutableList()
             val index = list.indexOfFirst { it.id == sceneId }
             if (index == -1) return@mutateAndPersist current
-            val targetIndex = if (moveUp) index - 1 else index + 1
-            if (targetIndex !in list.indices) return@mutateAndPersist current
+            val projectId = list[index].resolvedProjectId
+            val targetIndex = if (moveUp) {
+                (index - 1 downTo 0).firstOrNull { list[it].resolvedProjectId == projectId }
+            } else {
+                (index + 1 until list.size).firstOrNull { list[it].resolvedProjectId == projectId }
+            } ?: return@mutateAndPersist current
             val item = list.removeAt(index)
             list.add(targetIndex, item)
             list.mapIndexed { idx, scene -> scene.copy(sortOrder = idx) }
@@ -832,7 +1071,7 @@ class SceneRepository(
         }
     }
 
-    suspend fun loadSampleScenes() {
+    suspend fun loadSampleScenes(projectId: String = VideoProject.DEFAULT_PROJECT_ID) {
         val sample1 = """
             # Scene 1 - Channel Intro
             [START: Look left off-camera, then turn and smile into the lens]
@@ -857,8 +1096,8 @@ class SceneRepository(
             [END: Nod once and hold eye contact before cutting]
         """.trimIndent()
 
-        createScene("Scene 1 - Channel Intro", sample1)
-        createScene("Scene 2 - Call To Action", sample2)
+        createScene("Scene 1 - Channel Intro", sample1, projectId = projectId)
+        createScene("Scene 2 - Call To Action", sample2, projectId = projectId)
     }
 
     private suspend fun mutateAndPersist(transform: (List<Scene>) -> List<Scene>) {

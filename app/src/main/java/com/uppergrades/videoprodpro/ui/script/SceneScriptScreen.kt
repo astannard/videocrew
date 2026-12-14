@@ -98,6 +98,7 @@ fun SceneScriptScreen(
     onOpenSettings: () -> Unit = {},
 ) {
     val allScenes by viewModel.scenes.collectAsStateWithLifecycle()
+    val activeProjectScenes by viewModel.activeProjectScenes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val scriptVoices by viewModel.scriptVoices.collectAsStateWithLifecycle()
     val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
@@ -108,8 +109,9 @@ fun SceneScriptScreen(
     val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
 
     var activeFocusSceneId by remember(focusSceneId) { mutableStateOf(focusSceneId) }
-    val scriptGroup = remember(allScenes, activeFocusSceneId) {
-        ScriptReaderFormatter.resolveSceneGroup(allScenes, activeFocusSceneId)
+    val scopedScenes = if (activeFocusSceneId == null) activeProjectScenes else allScenes
+    val scriptGroup = remember(scopedScenes, activeFocusSceneId) {
+        ScriptReaderFormatter.resolveSceneGroup(scopedScenes, activeFocusSceneId)
     }
 
     var showDirections by remember { mutableStateOf(true) }
