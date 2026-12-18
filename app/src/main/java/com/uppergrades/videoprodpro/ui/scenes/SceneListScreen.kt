@@ -177,6 +177,7 @@ import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.AiTone
 import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
 import com.uppergrades.videoprodpro.domain.HookVariation
@@ -1196,6 +1197,7 @@ internal fun SceneAssemblyDialogs(
                 onUpdateHookTitleDuration = { viewModel.updateHookTitleDuration(it) },
                 onUpdateHookTitleFontSizeScale = { viewModel.updateHookTitleFontSizeScale(it) },
                 onToggleHookTitleBehindPerson = { viewModel.toggleHookTitleBehindPerson() },
+                onUpdateHookTitleExitTransition = { viewModel.updateHookTitleExitTransition(it) },
                 onToggleShotIncluded = { viewModel.toggleShotIncluded(it) },
                 onToggleShotPreserveSilence = { viewModel.toggleShotPreserveSilence(it) },
                 onDismiss = { viewModel.dismissAssemblyOptions() },
@@ -1375,6 +1377,7 @@ private fun AssembleOptionsDialog(
     onUpdateHookTitleDuration: (Long) -> Unit,
     onUpdateHookTitleFontSizeScale: (Float) -> Unit,
     onToggleHookTitleBehindPerson: () -> Unit,
+    onUpdateHookTitleExitTransition: (HookTitleExitTransition) -> Unit,
     onToggleShotIncluded: (String) -> Unit,
     onToggleShotPreserveSilence: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -1393,6 +1396,7 @@ private fun AssembleOptionsDialog(
     val selectedIntro = remember(intros, state.selectedIntroId) {
         intros.firstOrNull { it.id == state.selectedIntroId }
     }
+    var exitPreviewReplayToken by remember { mutableStateOf(0) }
     val previewIntro = remember(intros, state.previewIntroId) {
         intros.firstOrNull { it.id == state.previewIntroId }
     }
@@ -1564,6 +1568,7 @@ private fun AssembleOptionsDialog(
                         isMuted = isMuted,
                         onToggleMuted = { isMuted = !isMuted },
                         hookTitle = state.hookTitle,
+                        exitPreviewReplayToken = exitPreviewReplayToken,
                         burnCaptions = state.burnCaptions,
                         captionSpokenScript = previewShot?.spokenScript,
                     )
@@ -2245,6 +2250,8 @@ private fun AssembleOptionsDialog(
                         onUpdateDuration = onUpdateHookTitleDuration,
                         onUpdateFontSizeScale = onUpdateHookTitleFontSizeScale,
                         onToggleBehindPerson = onToggleHookTitleBehindPerson,
+                        onUpdateExitTransition = onUpdateHookTitleExitTransition,
+                        onPreviewExitTransition = { exitPreviewReplayToken += 1 },
                         proBadge = { ProPolishPill() },
                     )
 

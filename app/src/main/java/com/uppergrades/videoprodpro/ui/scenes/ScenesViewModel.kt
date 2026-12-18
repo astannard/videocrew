@@ -47,6 +47,7 @@ import com.uppergrades.videoprodpro.domain.DriveFolder
 import com.uppergrades.videoprodpro.domain.DriveScriptCandidate
 import com.uppergrades.videoprodpro.domain.DriveSyncItemStatus
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
 import com.uppergrades.videoprodpro.domain.HookVariation
@@ -721,6 +722,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     HookTitleConfig.MAX_FONT_SIZE_SCALE,
                 ),
                 placeBehindPerson = saved.hookTitleBehindPerson,
+                exitTransition = HookTitleExitTransition.fromKey(saved.hookTitleExitTransitionKey),
             )
         } else {
             HookTitleConfig(
@@ -1136,6 +1138,13 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun updateHookTitleExitTransition(exitTransition: HookTitleExitTransition) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(exitTransition = exitTransition),
+        )
+    }
+
     fun toggleShotPreserveSilence(sceneId: String) {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
         _assemblyUiState.value = current.copy(
@@ -1215,6 +1224,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             hookTitleDurationMs = state.hookTitle.durationMs,
             hookTitleFontSizeScale = state.hookTitle.fontSizeScale,
             hookTitleBehindPerson = state.hookTitle.placeBehindPerson,
+            hookTitleExitTransitionKey = state.hookTitle.exitTransition.key,
             excludedSceneIds = state.shots.filterNot { it.included }.map { it.sceneId },
             customTrimsByTakeId = trimsByTakeId,
         )

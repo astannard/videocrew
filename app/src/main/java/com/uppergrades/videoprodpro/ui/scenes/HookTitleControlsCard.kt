@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Title
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
 import java.util.Locale
@@ -66,6 +68,8 @@ internal fun HookTitleControlsCard(
     onUpdateDuration: (Long) -> Unit,
     onUpdateFontSizeScale: (Float) -> Unit = {},
     onToggleBehindPerson: () -> Unit = {},
+    onUpdateExitTransition: (HookTitleExitTransition) -> Unit = {},
+    onPreviewExitTransition: () -> Unit = {},
     proBadge: (@Composable () -> Unit)? = null,
 ) {
     var showCustomColorDialog by remember { mutableStateOf(false) }
@@ -343,6 +347,63 @@ internal fun HookTitleControlsCard(
                                 label = { Text(secLabel, style = MaterialTheme.typography.labelSmall) },
                             )
                         }
+                    }
+                }
+
+                // Exit animation selector (Soft Fade default, or solid 3D Peel & Drop)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Exit animation",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (config.exitTransition == HookTitleExitTransition.UNSTICK_DROP && config.isActive) {
+                            TextButton(
+                                onClick = onPreviewExitTransition,
+                                modifier = Modifier.height(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Replay,
+                                    contentDescription = "Replay Peel & Drop preview",
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = " Replay",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        HookTitleExitTransition.entries.forEach { transition ->
+                            FilterChip(
+                                selected = config.exitTransition == transition,
+                                onClick = {
+                                    onUpdateExitTransition(transition)
+                                    if (transition == HookTitleExitTransition.UNSTICK_DROP) {
+                                        onPreviewExitTransition()
+                                    }
+                                },
+                                label = { Text(transition.label, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                    if (config.exitTransition == HookTitleExitTransition.UNSTICK_DROP) {
+                        Text(
+                            text = "Solid 3D letters unglue one by one, tip forward, and tumble out of shot.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
 

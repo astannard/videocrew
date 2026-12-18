@@ -1,6 +1,8 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
 import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Color as AndroidColor
 import android.media.MediaMetadataRetriever
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Image
@@ -59,11 +61,14 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleDropPhysics
+import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleRenderer
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -89,6 +94,7 @@ internal fun AssemblyVideoPreviewStage(
     isMuted: Boolean,
     onToggleMuted: () -> Unit,
     hookTitle: HookTitleConfig,
+    exitPreviewReplayToken: Int = 0,
     burnCaptions: Boolean,
     captionSpokenScript: String?,
 ) {
@@ -141,17 +147,27 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.trimmedText,
         hookTitle.textColorArgb,
         hookTitle.style,
+        hookTitle.position,
         hookTitle.fontSizeScale,
+        hookTitle.exitTransition,
         refDims,
     ) {
         val prev = renderedHookBitmap
         if (!isPreviewingBrandedClip && hookTitle.isActive) {
             val fresh = withContext(Dispatchers.Default) {
-                HookTitleRenderer.renderBitmap(
-                    config = hookTitle,
-                    videoWidth = refDims.first,
-                    videoHeight = refDims.second,
-                )
+                if (hookTitle.exitTransition == HookTitleExitTransition.UNSTICK_DROP) {
+                    HookTitleRenderer.renderVolumetricRestingBitmap(
+                        config = hookTitle,
+                        videoWidth = refDims.first,
+                        videoHeight = refDims.second,
+                    )
+                } else {
+                    HookTitleRenderer.renderBitmap(
+                        config = hookTitle,
+                        videoWidth = refDims.first,
+                        videoHeight = refDims.second,
+                    )
+                }
             }
             renderedHookBitmap = fresh
         } else {
@@ -161,6 +177,68 @@ internal fun AssemblyVideoPreviewStage(
             prev.recycle()
         }
     }
+
+    // Live volumetric solid-letter "Peel & Drop" preview whenever selected or replayed
+    var activeDropFrameBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(
+        exitPreviewReplayToken,
+        isPreviewingBrandedClip,
+        hookTitle.enabled,
+        hookTitle.trimmedText,
+        hookTitle.textColorArgb,
+        hookTitle.style,
+        hookTitle.position,
+        hookTitle.fontSizeScale,
+        hookTitle.exitTransition,
+        hookTitle.durationMs,
+        refDims,
+    ) {
+        if (exitPreviewReplayToken <= 0 ||
+            isPreviewingBrandedClip ||
+            !hookTitle.isActive ||
+            hookTitle.exitTransition != HookTitleExitTransition.UNSTICK_DROP
+        ) {
+            activeDropFrameBitmap = null
+            return@LaunchedEffect
+        }
+        val longest = maxOf(refDims.first, refDims.second).coerceAtLeast(1)
+        val previewScale = (640f / longest.toFloat()).coerceAtMost(1f)
+        val dropW = (refDims.first * previewScale).roundToInt().coerceAtLeast(240)
+        val dropH = (refDims.second * previewScale).roundToInt().coerceAtLeast(240)
+        val scene = withContext(Dispatchers.Default) {
+            HookTitleRenderer.createVolumetricDropScene(
+                config = hookTitle,
+                canvasWidth = dropW,
+                canvasHeight = dropH,
+            )
+        }
+        val dropDurationMs = HookTitleDropPhysics.exitDurationMs(hookTitle.durationMs)
+        val bufA = Bitmap.createBitmap(dropW, dropH, Bitmap.Config.ARGB_8888)
+        val bufB = Bitmap.createBitmap(dropW, dropH, Bitmap.Config.ARGB_8888)
+        var useA = true
+        try {
+            val startNanos = System.nanoTime()
+            while (true) {
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+                val progress = (elapsedMs.toFloat() / dropDurationMs.toFloat()).coerceIn(0f, 1f)
+                val target = if (useA) bufA else bufB
+                useA = !useA
+                withContext(Dispatchers.Default) {
+                    target.eraseColor(AndroidColor.TRANSPARENT)
+                    scene.drawDropFrame(AndroidCanvas(target), progress)
+                }
+                activeDropFrameBitmap = target
+                if (progress >= 1f) break
+                delay(33L)
+            }
+            delay(240L)
+        } finally {
+            activeDropFrameBitmap = null
+            if (!bufA.isRecycled) bufA.recycle()
+            if (!bufB.isRecycled) bufB.recycle()
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             renderedHookBitmap?.let { if (!it.isRecycled) it.recycle() }
@@ -234,9 +312,17 @@ internal fun AssemblyVideoPreviewStage(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Pixel-exact WYSIWYG Opening Hook Title overlay using HookTitleRenderer
+                // Pixel-exact WYSIWYG Opening Hook Title overlay (or live Peel & Drop animation)
+                val dropBmp = activeDropFrameBitmap
                 val hookBmp = renderedHookBitmap
-                if (!isPreviewingBrandedClip && hookTitle.isActive && hookBmp != null && !hookBmp.isRecycled) {
+                if (!isPreviewingBrandedClip && hookTitle.isActive && dropBmp != null && !dropBmp.isRecycled) {
+                    Image(
+                        bitmap = dropBmp.asImageBitmap(),
+                        contentDescription = "Opening hook title Peel & Drop preview",
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (!isPreviewingBrandedClip && hookTitle.isActive && hookBmp != null && !hookBmp.isRecycled) {
                     val bmpImage = remember(hookBmp) { hookBmp.asImageBitmap() }
                     val displayW = frameW * (hookBmp.width.toFloat() / refDims.first.toFloat())
                     val displayH = frameH * (hookBmp.height.toFloat() / refDims.second.toFloat())

@@ -138,6 +138,7 @@ class HookTitleOverlayTest {
             hookTitleDurationMs = 8_000L,
             hookTitleFontSizeScale = 2.0f,
             hookTitleBehindPerson = true,
+            hookTitleExitTransitionKey = HookTitleExitTransition.UNSTICK_DROP.key,
             excludedSceneIds = listOf("s2"),
             customTrimsByTakeId = mapOf(
                 "take-1" to com.uppergrades.videoprodpro.data.SavedShotTrim(1_200L, 9_500L),
@@ -152,5 +153,81 @@ class HookTitleOverlayTest {
             encoded,
         )
         assertThat(decoded).isEqualTo(original)
+    }
+
+    @Test
+    fun `exit transition defaults to Soft Fade and round-trips Peel and Drop key`() {
+        assertThat(HookTitleConfig().exitTransition).isEqualTo(HookTitleExitTransition.FADE)
+        assertThat(HookTitleExitTransition.fromKey(null)).isEqualTo(HookTitleExitTransition.FADE)
+        assertThat(HookTitleExitTransition.fromKey("unknown")).isEqualTo(HookTitleExitTransition.FADE)
+        assertThat(HookTitleExitTransition.fromKey("UNSTICK_DROP"))
+            .isEqualTo(HookTitleExitTransition.UNSTICK_DROP)
+    }
+
+    @Test
+    fun `Peel and Drop physics staggers letters deterministically, tips forward, and clears bottom of frame`() {
+        val scheduleA = HookTitleDropPhysics.buildSchedule("THE HOOK", glyphCount = 7)
+        val scheduleB = HookTitleDropPhysics.buildSchedule("THE HOOK", glyphCount = 7)
+        assertThat(scheduleA).isEqualTo(scheduleB)
+        assertThat(scheduleA).hasSize(7)
+
+        // First letter detaches immediately at 0.0, others stagger across the exit window
+        assertThat(scheduleA.minOf { it.startFraction }).isEqualTo(0f)
+        assertThat(scheduleA.map { it.startFraction }.distinct().size).isGreaterThan(4)
+
+        // Every letter starts completely still at exitProgress = 0, tips forward during peel,
+        // accelerates off-screen past y = 1.20 by exitProgress = 1.0, and lights its exposed top slab
+        val startY = 0.18f // TOP position
+        for (timing in scheduleA) {
+            val rest = HookTitleDropPhysics.evaluateGlyph(timing, exitProgress = 0f, startYNorm = startY)
+            assertThat(rest.visible).isTrue()
+            assertThat(rest.detached).isFalse()
+            assertThat(rest.offsetYNorm).isEqualTo(0f)
+            assertThat(rest.pitchXDeg).isEqualTo(0f)
+
+            val peelMid = HookTitleDropPhysics.evaluateGlyph(
+                timing = timing,
+                exitProgress = timing.startFraction + timing.durationFraction * 0.20f,
+                startYNorm = startY,
+            )
+            assertThat(peelMid.detached).isTrue()
+            assertThat(peelMid.pitchXDeg).isLessThan(-5f) // tips forward toward camera
+            assertThat(peelMid.topLightBoost).isGreaterThan(0f)
+            assertThat(peelMid.frontDarken).isGreaterThan(0f)
+
+            val plungeEnd = HookTitleDropPhysics.evaluateGlyph(
+                timing = timing,
+                exitProgress = 1.0f,
+                startYNorm = startY,
+            )
+            assertThat(startY + plungeEnd.offsetYNorm).isGreaterThan(1.20f)
+            assertThat(plungeEnd.visible).isFalse()
+            assertThat(plungeEnd.pitchXDeg).isLessThan(-65f)
+        }
+    }
+
+    @Test
+    fun `animator keeps full opacity and steady wall-mounted hold scale during Peel and Drop`() {
+        val hold = HookTitleAnimator.evaluate(
+            presentationTimeMs = 4_000L,
+            startTimeMs = 0L,
+            durationMs = 8_000L,
+            exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+        )
+        assertThat(hold.visible).isTrue()
+        assertThat(hold.alpha).isEqualTo(1f)
+        assertThat(hold.scale).isEqualTo(1f)
+        assertThat(hold.exitProgress).isEqualTo(0f)
+
+        val dropMid = HookTitleAnimator.evaluate(
+            presentationTimeMs = 7_500L,
+            startTimeMs = 0L,
+            durationMs = 8_000L,
+            exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+        )
+        assertThat(dropMid.visible).isTrue()
+        assertThat(dropMid.alpha).isEqualTo(1f) // never fades out during Peel & Drop
+        assertThat(dropMid.exitProgress).isGreaterThan(0.5f)
+        assertThat(dropMid.exitProgress).isLessThan(1.0f)
     }
 }
