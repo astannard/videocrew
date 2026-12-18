@@ -8,6 +8,9 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -85,6 +88,7 @@ data class HookTitleConfig(
     val fontSizeScale: Float = DEFAULT_FONT_SIZE_SCALE,
     val placeBehindPerson: Boolean = false,
     val exitTransition: HookTitleExitTransition = HookTitleExitTransition.FADE,
+    val matchRoomLighting: Boolean = true,
 ) {
     val trimmedText: String
         get() = text.trim()
@@ -446,7 +450,11 @@ class HookTitleBitmapOverlay(
     videoWidth: Int,
     videoHeight: Int,
     private val subjectMasks: SubjectMaskSequence? = null,
+    private val roomLighting: RoomLightingProfile? = null,
 ) : BitmapOverlay() {
+
+    private val activeRoomLighting: RoomLightingProfile?
+        get() = if (config.matchRoomLighting) roomLighting else null
 
     private val frameWidth = videoWidth.coerceAtLeast(480)
     private val frameHeight = videoHeight.coerceAtLeast(480)
@@ -700,6 +708,7 @@ class HookTitleBitmapOverlay(
             config = config,
             canvasWidth = dropW,
             canvasHeight = dropH,
+            roomLighting = activeRoomLighting,
         ).also { volumetricScene = it }
     }
 
@@ -719,12 +728,14 @@ class HookTitleBitmapOverlay(
                 config = config,
                 videoWidth = frameWidth,
                 videoHeight = frameHeight,
+                roomLighting = activeRoomLighting,
             ).also { titleBitmap = it }
         } else {
             HookTitleRenderer.renderBitmap(
                 config = config,
                 videoWidth = frameWidth,
                 videoHeight = frameHeight,
+                roomLighting = activeRoomLighting,
             ).also { titleBitmap = it }
         }
     }
@@ -745,7 +756,9 @@ object HookTitleRenderer {
         config: HookTitleConfig,
         videoWidth: Int,
         videoHeight: Int,
+        roomLighting: RoomLightingProfile? = null,
     ): Bitmap {
+        val lighting = if (config.matchRoomLighting) roomLighting else null
         val frameWidth = videoWidth.coerceAtLeast(360)
         val frameHeight = videoHeight.coerceAtLeast(360)
         val rawText = config.trimmedText.take(HookTitleConfig.MAX_CHARS)
@@ -803,10 +816,37 @@ object HookTitleRenderer {
             Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         val isDarkText = HookTitleConfig.isDarkColor(config.textColorArgb)
-        val fillColorInt = config.textColorArgb.toInt()
-        val strokeColorInt = if (isDarkText) Color.argb(235, 245, 242, 235) else Color.argb(235, 14, 17, 24)
-        val extrusionColorInt = if (isDarkText) Color.argb(190, 210, 206, 198) else Color.argb(215, 18, 22, 32)
-        val shadowColorInt = if (isDarkText) Color.argb(165, 255, 255, 255) else Color.argb(210, 0, 0, 0)
+        val rawFillInt = config.textColorArgb.toInt()
+        val fillColorInt = harmonizeFrontColor(rawFillInt, isDarkText, lighting)
+        val strokeColorInt = if (isDarkText) {
+            if (lighting != null) {
+                val tinted = blendToward(Color.rgb(245, 242, 235), lighting.keyTintArgb, 0.22f)
+                Color.argb(235, Color.red(tinted), Color.green(tinted), Color.blue(tinted))
+            } else {
+                Color.argb(235, 245, 242, 235)
+            }
+        } else if (lighting != null) {
+            Color.argb(230, Color.red(lighting.shadowFloorArgb), Color.green(lighting.shadowFloorArgb), Color.blue(lighting.shadowFloorArgb))
+        } else {
+            Color.argb(235, 14, 17, 24)
+        }
+        val extrusionColorInt = if (isDarkText) {
+            val base = Color.rgb(210, 206, 198)
+            val tinted = if (lighting != null) blendToward(base, lighting.ambientBounceArgb, 0.28f) else base
+            Color.argb(190, Color.red(tinted), Color.green(tinted), Color.blue(tinted))
+        } else if (lighting != null) {
+            val side = blendToward(lighting.shadowFloorArgb, lighting.ambientBounceArgb, 0.26f)
+            Color.argb(215, Color.red(side), Color.green(side), Color.blue(side))
+        } else {
+            Color.argb(215, 18, 22, 32)
+        }
+        val shadowColorInt = if (isDarkText) {
+            Color.argb(165, 255, 255, 255)
+        } else if (lighting != null) {
+            Color.argb(195, Color.red(lighting.shadowFloorArgb), Color.green(lighting.shadowFloorArgb), Color.blue(lighting.shadowFloorArgb))
+        } else {
+            Color.argb(210, 0, 0, 0)
+        }
 
         val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = textSizePx
@@ -843,6 +883,12 @@ object HookTitleRenderer {
         val textOriginX = (bmpW - layout.width) / 2f
         val textOriginY = (bmpH - textBlockHeight) / 2f
 
+        // Compute resting bitmap placement in video frame for accurate backlight wrap projection
+        val halfNdcH = bmpH.toFloat() / frameHeight.toFloat()
+        val safeAnchorY = config.position.ndcAnchorY.coerceIn(-0.9f, (0.98f - halfNdcH).coerceAtLeast(0f))
+        val bmpOriginXInFrame = (frameWidth - bmpW) * 0.5f
+        val bmpOriginYInFrame = frameHeight * (1f - safeAnchorY) * 0.5f - bmpH * 0.5f
+
         if (isCinema3D) {
             renderCinema3DBlockTitle(
                 canvas = canvas,
@@ -859,7 +905,20 @@ object HookTitleRenderer {
                 totalExtrusionPx = cinemaExtrusionPx,
                 fillColorInt = fillColorInt,
                 isDarkText = isDarkText,
+                lighting = lighting,
             )
+            if (lighting != null) {
+                applyRoomOpticalIntegration(
+                    bitmap = bitmap,
+                    canvas = canvas,
+                    bitmapOriginXInFrame = bmpOriginXInFrame,
+                    bitmapOriginYInFrame = bmpOriginYInFrame,
+                    frameWidth = frameWidth,
+                    frameHeight = frameHeight,
+                    lighting = lighting,
+                    applyGrain = true,
+                )
+            }
             return bitmap
         }
 
@@ -977,6 +1036,19 @@ object HookTitleRenderer {
             canvas.restore()
         }
 
+        if (lighting != null) {
+            applyRoomOpticalIntegration(
+                bitmap = bitmap,
+                canvas = canvas,
+                bitmapOriginXInFrame = bmpOriginXInFrame,
+                bitmapOriginYInFrame = bmpOriginYInFrame,
+                frameWidth = frameWidth,
+                frameHeight = frameHeight,
+                lighting = lighting,
+                applyGrain = true,
+            )
+        }
+
         return bitmap
     }
 
@@ -1001,6 +1073,7 @@ object HookTitleRenderer {
         totalExtrusionPx: Float,
         fillColorInt: Int,
         isDarkText: Boolean,
+        lighting: RoomLightingProfile? = null,
     ) {
         val focalPx = maxOf(bmpW, bmpH) * 2.15f
         val camZUnits = -(focalPx / 72f)
@@ -1044,15 +1117,26 @@ object HookTitleRenderer {
             canvas.restore()
         }
 
-        // 1. Soft atmospheric ambient shadow behind the back face
+        // 1. Soft atmospheric ambient shadow cast opposite the detected room key light
+        val shadowBase = lighting?.shadowFloorArgb ?: Color.rgb(0, 0, 0)
+        val shadowDx = if (lighting != null) {
+            totalExtrusionPx * 0.14f - lighting.keyLightX * textSizePx * 0.11f * lighting.keyLightStrength
+        } else {
+            totalExtrusionPx * 0.18f
+        }
+        val shadowDy = if (lighting != null) {
+            textSizePx * (0.12f - lighting.keyLightY * 0.06f * lighting.keyLightStrength)
+        } else {
+            textSizePx * 0.14f
+        }
         val backShadowPaint = TextPaint(measurePaint).apply {
             style = Paint.Style.FILL
             color = Color.TRANSPARENT
             setShadowLayer(
                 textSizePx * 0.28f,
-                totalExtrusionPx * 0.18f,
-                textSizePx * 0.14f,
-                Color.argb(190, 0, 0, 0),
+                shadowDx,
+                shadowDy,
+                Color.argb(if (lighting != null) 180 else 190, Color.red(shadowBase), Color.green(shadowBase), Color.blue(shadowBase)),
             )
         }
         drawProjectedSlice(
@@ -1062,7 +1146,7 @@ object HookTitleRenderer {
             zDepthPx = totalExtrusionPx * 1.25f,
         )
 
-        // 2. Solid 32-slice architectural 3D extrusion walls with depth + vertical sky-to-ground lighting
+        // 2. Solid 32-slice architectural 3D extrusion walls reflecting the room's ambient bounce & black floor
         val slices = 32
         val sideStrokeW = (textSizePx * 0.022f).coerceAtLeast(1.25f)
         val slicePaint = TextPaint(measurePaint).apply {
@@ -1072,6 +1156,7 @@ object HookTitleRenderer {
             strokeMiter = 4f
         }
         val blockH = textBlockHeight.toFloat().coerceAtLeast(1f)
+        val blockW = layoutWidth.toFloat().coerceAtLeast(1f)
         for (step in slices downTo 1) {
             val t = step.toFloat() / slices.toFloat() // 1.0 = back wall, 0.0 = front face
             val depthShade = if (isDarkText) {
@@ -1079,17 +1164,29 @@ object HookTitleRenderer {
             } else {
                 0.44f - 0.34f * t
             }
-            val topWallColor = if (isDarkText) {
+            val rawTopWall = if (isDarkText) {
                 val v = ((depthShade * 1.30f) * 255f).roundToInt().coerceIn(22, 130)
                 Color.rgb(v, (v * 1.02f).roundToInt().coerceAtMost(255), (v * 1.08f).roundToInt().coerceAtMost(255))
             } else {
                 scaleRgbCool(fillColorInt, depthShade * 1.24f)
             }
-            val bottomWallColor = if (isDarkText) {
+            val rawBottomWall = if (isDarkText) {
                 val v = ((depthShade * 0.70f) * 255f).roundToInt().coerceIn(12, 90)
                 Color.rgb(v, v, (v * 1.06f).roundToInt().coerceAtMost(255))
             } else {
                 scaleRgbCool(fillColorInt, depthShade * 0.72f)
+            }
+            val topWallColor = if (lighting != null) {
+                val bounced = blendToward(rawTopWall, lighting.ambientBounceArgb, 0.26f)
+                blendToward(bounced, lighting.keyTintArgb, 0.12f * (1f - t))
+            } else {
+                rawTopWall
+            }
+            val bottomWallColor = if (lighting != null) {
+                val bounced = blendToward(rawBottomWall, lighting.ambientBounceArgb, 0.20f)
+                blendToward(bounced, lighting.shadowFloorArgb, 0.28f * t)
+            } else {
+                rawBottomWall
             }
             slicePaint.shader = LinearGradient(
                 0f,
@@ -1108,63 +1205,168 @@ object HookTitleRenderer {
             )
         }
 
-        // 3. Crisp physical crease stroke right where the front face meets the 3D side wall
+        // 3. Crisp physical crease stroke lifted to match the room's real camera shadow floor
+        val creaseBase = lighting?.shadowFloorArgb ?: Color.rgb(16, 20, 28)
         val edgeCreasePaint = TextPaint(measurePaint).apply {
             style = Paint.Style.STROKE
             strokeWidth = (textSizePx * 0.026f).coerceAtLeast(1.6f)
             strokeJoin = Paint.Join.MITER
             strokeMiter = 4f
-            color = if (isDarkText) Color.argb(180, 210, 216, 226) else Color.argb(215, 16, 20, 28)
+            color = if (isDarkText) {
+                Color.argb(180, 210, 216, 226)
+            } else {
+                Color.argb(210, Color.red(creaseBase), Color.green(creaseBase), Color.blue(creaseBase))
+            }
         }
         drawProjectedSlice(paint = edgeCreasePaint, dx = 0f, dy = 0f, zDepthPx = 0f)
 
-        // 4. Machined top-left specular bevel rim (peeks cleanly from behind the front face)
-        val bevelShift = (textSizePx * 0.011f).coerceAtLeast(1f)
+        // 4. Machined bevel rim angled toward the room's detected key light & tinted with its color temp
+        val bevelShift = (textSizePx * 0.012f).coerceAtLeast(1f)
+        val bevelDx = if (lighting != null) lighting.keyLightX * bevelShift * 1.15f else -bevelShift
+        val bevelDy = if (lighting != null) lighting.keyLightY * bevelShift * 1.15f else -bevelShift
+        val bevelTint = if (lighting != null) {
+            blendToward(Color.WHITE, lighting.keyTintArgb, 0.42f)
+        } else {
+            Color.WHITE
+        }
         val bevelRimPaint = TextPaint(measurePaint).apply {
             style = Paint.Style.FILL
             color = if (isDarkText) {
                 Color.argb(150, 175, 184, 198)
             } else {
-                Color.argb(175, 255, 255, 255)
+                Color.argb(178, Color.red(bevelTint), Color.green(bevelTint), Color.blue(bevelTint))
             }
         }
         drawProjectedSlice(
             paint = bevelRimPaint,
-            dx = -bevelShift,
-            dy = -bevelShift,
+            dx = bevelDx,
+            dy = bevelDy,
             zDepthPx = 0f,
         )
 
-        // 5. Sculpted metallic / stone front face gradient
+        // 5. Sculpted metallic front face gradient angled along the detected key light vector
+        val highlightTarget = if (lighting != null) {
+            blendToward(Color.WHITE, lighting.keyTintArgb, 0.35f)
+        } else {
+            Color.WHITE
+        }
         val topFace = if (isDarkText) {
             blendToward(fillColorInt, Color.rgb(92, 100, 114), 0.35f)
         } else {
-            blendToward(fillColorInt, Color.WHITE, 0.22f)
+            blendToward(fillColorInt, highlightTarget, 0.22f)
         }
         val midFace = fillColorInt
-        val lowerMidFace = if (isDarkText) {
-            scaleRgbCool(fillColorInt, 0.85f)
-        } else {
-            scaleRgbCool(fillColorInt, 0.86f)
+        val lowerMidFace = scaleRgbCool(fillColorInt, 0.86f).let {
+            if (lighting != null) blendToward(it, lighting.ambientBounceArgb, 0.14f) else it
         }
-        val bottomFace = if (isDarkText) {
-            scaleRgbCool(fillColorInt, 0.68f)
-        } else {
-            scaleRgbCool(fillColorInt, 0.72f)
+        val bottomFace = scaleRgbCool(fillColorInt, if (isDarkText) 0.68f else 0.72f).let {
+            if (lighting != null) blendToward(it, lighting.ambientBounceArgb, 0.20f) else it
         }
+        val gradStartX = if (lighting != null) blockW * (0.5f + lighting.keyLightX * 0.38f * lighting.keyLightStrength) else 0f
+        val gradStartY = if (lighting != null) blockH * (0.5f + lighting.keyLightY * 0.50f * lighting.keyLightStrength).coerceIn(0f, 0.45f) else 0f
+        val gradEndX = if (lighting != null) blockW * (0.5f - lighting.keyLightX * 0.38f * lighting.keyLightStrength) else 0f
+        val gradEndY = if (lighting != null) blockH * (0.5f - lighting.keyLightY * 0.50f * lighting.keyLightStrength).coerceIn(0.60f, 1f) else blockH
+
         val frontFacePaint = TextPaint(measurePaint).apply {
             style = Paint.Style.FILL
             shader = LinearGradient(
-                0f,
-                0f,
-                0f,
-                blockH,
+                gradStartX,
+                gradStartY,
+                gradEndX,
+                gradEndY,
                 intArrayOf(topFace, midFace, lowerMidFace, bottomFace),
                 floatArrayOf(0f, 0.40f, 0.74f, 1f),
                 Shader.TileMode.CLAMP,
             )
         }
         drawProjectedSlice(paint = frontFacePaint, dx = 0f, dy = 0f, zDepthPx = 0f)
+    }
+
+    /**
+     * Gently harmonizes a graphic swatch color with the room's key-light color temperature and
+     * ambient exposure so pure digital white/silver sits naturally inside dim/warm rooms.
+     */
+    internal fun harmonizeFrontColor(
+        rawColorInt: Int,
+        isDarkText: Boolean,
+        lighting: RoomLightingProfile?,
+    ): Int {
+        if (lighting == null) return rawColorInt
+        val tinted = if (isDarkText) {
+            blendToward(rawColorInt, lighting.shadowFloorArgb, 0.25f)
+        } else {
+            val keyWarm = blendToward(rawColorInt, lighting.keyTintArgb, 0.16f)
+            blendToward(keyWarm, lighting.ambientBounceArgb, 0.08f)
+        }
+        val exp = lighting.exposureScale.coerceIn(0.86f, 1.0f)
+        val r = (Color.red(tinted) * exp).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(tinted) * exp).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(tinted) * exp).roundToInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    /**
+     * Applies optical room integration strictly INSIDE existing letter alpha (`SRC_ATOP`):
+     * 1. Directional backlight "light wrap" from bright lamps/windows adjacent to the title
+     * 2. Ultra-subtle camera sensor grain matching indoor ISO texture (static/resting bitmaps)
+     */
+    internal fun applyRoomOpticalIntegration(
+        bitmap: Bitmap?,
+        canvas: Canvas,
+        bitmapOriginXInFrame: Float,
+        bitmapOriginYInFrame: Float,
+        frameWidth: Int,
+        frameHeight: Int,
+        lighting: RoomLightingProfile,
+        applyGrain: Boolean,
+    ) {
+        val w = canvas.width
+        val h = canvas.height
+        if (w <= 0 || h <= 0) return
+
+        // 1. Directional backlight light-wrap strictly masked to existing letter pixels (SRC_ATOP)
+        if (lighting.backlightWrapStrength > 0.08f) {
+            val lampX = lighting.backlightWrapXNorm * frameWidth.toFloat() - bitmapOriginXInFrame
+            val lampY = lighting.backlightWrapYNorm * frameHeight.toFloat() - bitmapOriginYInFrame
+            val radius = (maxOf(frameWidth, frameHeight) * 0.42f).coerceAtLeast(120f)
+            val wrapAlpha = (lighting.backlightWrapStrength * 52f).roundToInt().coerceIn(10, 56)
+            val wrapColor = blendToward(Color.WHITE, lighting.keyTintArgb, 0.35f)
+            val centerColor = Color.argb(wrapAlpha, Color.red(wrapColor), Color.green(wrapColor), Color.blue(wrapColor))
+            val midColor = Color.argb((wrapAlpha * 0.40f).roundToInt(), Color.red(wrapColor), Color.green(wrapColor), Color.blue(wrapColor))
+            val wrapPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                shader = RadialGradient(
+                    lampX,
+                    lampY,
+                    radius,
+                    intArrayOf(centerColor, midColor, Color.TRANSPARENT),
+                    floatArrayOf(0f, 0.52f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), wrapPaint)
+        }
+
+        // 2. Subtle camera sensor grain on resting/static title pixels so texture matches phone video
+        if (applyGrain && bitmap != null && lighting.sensorGrainAmount > 0.006f) {
+            val count = w * h
+            val pixels = IntArray(count)
+            bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+            val amp = (lighting.sensorGrainAmount * 210f).roundToInt().coerceIn(2, 10)
+            var state = 0x9E3779B9L
+            for (i in 0 until count) {
+                val px = pixels[i]
+                val a = (px ushr 24) and 0xFF
+                if (a < 24) continue
+                state = state * 1664525L + 1013904223L
+                val noise = ((((state ushr 16) and 0xFFL).toInt() - 128) * amp) shr 7
+                val r = (((px ushr 16) and 0xFF) + noise).coerceIn(0, 255)
+                val g = (((px ushr 8) and 0xFF) + noise).coerceIn(0, 255)
+                val b = ((px and 0xFF) + noise).coerceIn(0, 255)
+                pixels[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
+        }
     }
 
     internal fun scaleRgbCool(colorInt: Int, factor: Float): Int {
@@ -1190,10 +1392,12 @@ object HookTitleRenderer {
         config: HookTitleConfig,
         canvasWidth: Int,
         canvasHeight: Int,
+        roomLighting: RoomLightingProfile? = null,
     ): HookTitleVolumetricDropScene = HookTitleVolumetricDropScene.create(
         config = config,
         canvasWidth = canvasWidth,
         canvasHeight = canvasHeight,
+        roomLighting = if (config.matchRoomLighting) roomLighting else null,
     )
 
     /**
@@ -1204,11 +1408,13 @@ object HookTitleRenderer {
         config: HookTitleConfig,
         videoWidth: Int,
         videoHeight: Int,
+        roomLighting: RoomLightingProfile? = null,
     ): Bitmap {
         val scene = createVolumetricDropScene(
             config = config,
             canvasWidth = videoWidth.coerceAtLeast(360),
             canvasHeight = videoHeight.coerceAtLeast(360),
+            roomLighting = roomLighting,
         )
         return scene.renderRestingTightBitmap()
     }
@@ -1241,6 +1447,7 @@ class HookTitleVolumetricDropScene private constructor(
     private val cardRect: RectF?,
     private val cardCornerRadius: Float,
     private val glyphs: List<SolidGlyph>,
+    private val roomLighting: RoomLightingProfile?,
 ) {
     private data class SolidGlyph(
         val glyphIndex: Int,
@@ -1284,8 +1491,20 @@ class HookTitleVolumetricDropScene private constructor(
         val canvas = Canvas(bmp)
         canvas.save()
         canvas.translate(-tightOriginX, -tightOriginY)
-        drawDropFrame(canvas, exitProgress = 0f)
+        drawDropFrame(canvas, exitProgress = 0f, applyOpticalWrap = false)
         canvas.restore()
+        if (roomLighting != null) {
+            HookTitleRenderer.applyRoomOpticalIntegration(
+                bitmap = bmp,
+                canvas = canvas,
+                bitmapOriginXInFrame = tightOriginX,
+                bitmapOriginYInFrame = tightOriginY,
+                frameWidth = canvasWidth,
+                frameHeight = canvasHeight,
+                lighting = roomLighting,
+                applyGrain = true,
+            )
+        }
         return bmp
     }
 
@@ -1293,7 +1512,11 @@ class HookTitleVolumetricDropScene private constructor(
      * Renders all solid 3D letters at normalized [exitProgress] (`0f` = fully glued, `1f` = all
      * letters fallen out of frame) into full-frame [canvasWidth] × [canvasHeight] [canvas].
      */
-    fun drawDropFrame(canvas: Canvas, exitProgress: Float) {
+    fun drawDropFrame(
+        canvas: Canvas,
+        exitProgress: Float,
+        applyOpticalWrap: Boolean = true,
+    ) {
         val clampedExit = exitProgress.coerceIn(0f, 1f)
 
         // For Cinema Card style, gently fade the frosted backing card as letters begin peeling off
@@ -1301,17 +1524,33 @@ class HookTitleVolumetricDropScene private constructor(
             val cardAlphaFactor = (1f - (clampedExit / 0.36f)).coerceIn(0f, 1f)
             if (cardAlphaFactor > 0.01f) {
                 val baseBgAlpha = if (isDarkText) 215 else 188
+                val cardShadowBase = roomLighting?.shadowFloorArgb ?: Color.BLACK
                 val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = if (isDarkText) {
-                        Color.argb((baseBgAlpha * cardAlphaFactor).roundToInt(), 245, 242, 235)
+                        val c = if (roomLighting != null) {
+                            HookTitleRenderer.blendToward(Color.rgb(245, 242, 235), roomLighting.keyTintArgb, 0.14f)
+                        } else {
+                            Color.rgb(245, 242, 235)
+                        }
+                        Color.argb((baseBgAlpha * cardAlphaFactor).roundToInt(), Color.red(c), Color.green(c), Color.blue(c))
                     } else {
-                        Color.argb((baseBgAlpha * cardAlphaFactor).roundToInt(), 12, 16, 24)
+                        val c = if (roomLighting != null) {
+                            HookTitleRenderer.blendToward(Color.rgb(12, 16, 24), roomLighting.shadowFloorArgb, 0.45f)
+                        } else {
+                            Color.rgb(12, 16, 24)
+                        }
+                        Color.argb((baseBgAlpha * cardAlphaFactor).roundToInt(), Color.red(c), Color.green(c), Color.blue(c))
                     }
                     setShadowLayer(
                         textSizePx * 0.24f,
                         0f,
                         textSizePx * 0.10f,
-                        Color.argb((150 * cardAlphaFactor).roundToInt(), 0, 0, 0),
+                        Color.argb(
+                            (150 * cardAlphaFactor).roundToInt(),
+                            Color.red(cardShadowBase),
+                            Color.green(cardShadowBase),
+                            Color.blue(cardShadowBase),
+                        ),
                     )
                 }
                 val borderAlpha = ((if (isDarkText) 90 else 72) * cardAlphaFactor).roundToInt()
@@ -1351,6 +1590,20 @@ class HookTitleVolumetricDropScene private constructor(
                 drawSolidGlyph(canvas, glyph, pose)
             }
         }
+
+        // Apply directional backlight wrap strictly inside drawn letter pixels (skip grain per-frame for speed)
+        if (applyOpticalWrap && roomLighting != null) {
+            HookTitleRenderer.applyRoomOpticalIntegration(
+                bitmap = null,
+                canvas = canvas,
+                bitmapOriginXInFrame = 0f,
+                bitmapOriginYInFrame = 0f,
+                frameWidth = canvasWidth,
+                frameHeight = canvasHeight,
+                lighting = roomLighting,
+                applyGrain = false,
+            )
+        }
     }
 
     private fun drawSolidGlyph(
@@ -1358,6 +1611,7 @@ class HookTitleVolumetricDropScene private constructor(
         glyph: SolidGlyph,
         pose: GlyphDropPose,
     ) {
+        val lighting = roomLighting
         val pivotX = glyph.restingPivotX + pose.offsetXNorm * canvasWidth.toFloat()
         val pivotY = glyph.restingPivotY + pose.offsetYNorm * canvasHeight.toFloat()
         val totalYaw = baseYawDeg + pose.yawYDeg
@@ -1386,19 +1640,32 @@ class HookTitleVolumetricDropScene private constructor(
             canvas.restore()
         }
 
-        // 1. Ambient wall shadow that softens and separates as the glue releases
+        // 1. Ambient wall shadow using the room's real black-level floor & key-light opposite offset
         val shadowFade = (1f - pose.shadowSeparation * 0.42f).coerceIn(0f, 1f)
         if (shadowFade > 0.04f) {
             val shadowAlpha = ((if (isDarkText) 125 else 195) * shadowFade).roundToInt().coerceIn(0, 220)
+            val shadowDx = if (lighting != null) {
+                -lighting.keyLightX * solidDepthPx * 0.28f * lighting.keyLightStrength + solidDepthPx * 0.10f
+            } else {
+                solidDepthPx * 0.14f
+            }
+            val shadowDy = textSizePx * (0.10f + 0.12f * pose.shadowSeparation.coerceAtMost(1.5f)) +
+                if (lighting != null) -lighting.keyLightY * textSizePx * 0.05f * lighting.keyLightStrength else 0f
+            val shadowBaseColor = lighting?.shadowFloorArgb ?: Color.BLACK
             shadowPaint.color = Color.TRANSPARENT
             shadowPaint.setShadowLayer(
                 textSizePx * (0.20f + 0.14f * pose.shadowSeparation.coerceAtMost(1.5f)),
-                solidDepthPx * 0.14f,
-                textSizePx * (0.10f + 0.12f * pose.shadowSeparation.coerceAtMost(1.5f)),
+                shadowDx,
+                shadowDy,
                 if (isDarkText) {
                     Color.argb(shadowAlpha, 255, 255, 255)
                 } else {
-                    Color.argb(shadowAlpha, 0, 0, 0)
+                    Color.argb(
+                        shadowAlpha,
+                        Color.red(shadowBaseColor),
+                        Color.green(shadowBaseColor),
+                        Color.blue(shadowBaseColor),
+                    )
                 },
             )
             drawProjectedPath(
@@ -1408,7 +1675,7 @@ class HookTitleVolumetricDropScene private constructor(
         }
 
         // 2. Rigid multi-slice solid 3D extrusion walls (drawn back-to-front in local Z)
-        // As the letter pitches forward, the newly exposed top slab catches overhead light!
+        // Side & top walls pick up room bounced wall color + key light warmth as the letter tips forward!
         val sideStrokeW = (textSizePx * (if (isCinema3D) 0.024f else 0.036f)).coerceAtLeast(1.4f)
         slicePaint.style = Paint.Style.FILL_AND_STROKE
         slicePaint.strokeWidth = sideStrokeW
@@ -1418,6 +1685,11 @@ class HookTitleVolumetricDropScene private constructor(
         val topY = glyph.boundsTop
         val botY = glyph.boundsBottom.coerceAtLeast(topY + 1f)
         val topLight = pose.topLightBoost
+        val highlightTarget = if (lighting != null) {
+            HookTitleRenderer.blendToward(Color.WHITE, lighting.keyTintArgb, 0.35f)
+        } else {
+            Color.WHITE
+        }
 
         for (step in sliceCount downTo 1) {
             val t = step.toFloat() / sliceCount.toFloat() // 1.0 = back face, 0.0 = front face
@@ -1429,19 +1701,32 @@ class HookTitleVolumetricDropScene private constructor(
                 0.38f - 0.22f * t
             }
 
-            // Brighten the top/near-front slices dynamically as the letter pitches forward into ceiling light
-            val topWallBase = if (isDarkText) {
+            // Brighten the top/near-front slices dynamically as the letter pitches forward into room light
+            val topWallRaw = if (isDarkText) {
                 val v = ((baseShade * 1.38f + topLight * 0.24f) * 255f).roundToInt().coerceIn(28, 175)
                 Color.rgb(v, (v * 1.02f).roundToInt().coerceAtMost(255), (v * 1.07f).roundToInt().coerceAtMost(255))
             } else {
                 val lit = HookTitleRenderer.scaleRgbCool(fillColorInt, baseShade * 1.28f)
-                HookTitleRenderer.blendToward(lit, Color.WHITE, (topLight * (0.48f - 0.20f * t)).coerceIn(0f, 0.55f))
+                HookTitleRenderer.blendToward(lit, highlightTarget, (topLight * (0.48f - 0.20f * t)).coerceIn(0f, 0.55f))
             }
-            val bottomWallBase = if (isDarkText) {
+            val bottomWallRaw = if (isDarkText) {
                 val v = ((baseShade * 0.72f) * 255f).roundToInt().coerceIn(14, 105)
                 Color.rgb(v, v, (v * 1.06f).roundToInt().coerceAtMost(255))
             } else {
                 HookTitleRenderer.scaleRgbCool(fillColorInt, baseShade * 0.76f)
+            }
+
+            val topWallBase = if (lighting != null) {
+                val keyLit = HookTitleRenderer.blendToward(topWallRaw, lighting.keyTintArgb, if (isDarkText) 0.14f else 0.18f)
+                HookTitleRenderer.blendToward(keyLit, lighting.ambientBounceArgb, 0.24f)
+            } else {
+                topWallRaw
+            }
+            val bottomWallBase = if (lighting != null) {
+                val bounced = HookTitleRenderer.blendToward(bottomWallRaw, lighting.ambientBounceArgb, 0.26f)
+                HookTitleRenderer.blendToward(bounced, lighting.shadowFloorArgb, 0.18f * t)
+            } else {
+                bottomWallRaw
             }
 
             slicePaint.shader = LinearGradient(
@@ -1462,29 +1747,48 @@ class HookTitleVolumetricDropScene private constructor(
         // 3. Crisp physical crease stroke right where the front face meets the solid extruded edge
         creasePaint.strokeWidth = (textSizePx * (if (isCinema3D) 0.026f else 0.060f)).coerceAtLeast(1.6f)
         creasePaint.color = if (isCinema3D) {
-            if (isDarkText) Color.argb(185, 210, 216, 226) else Color.argb(220, 16, 20, 28)
+            if (isDarkText) {
+                Color.argb(185, 210, 216, 226)
+            } else {
+                val creaseBase = lighting?.shadowFloorArgb ?: Color.rgb(16, 20, 28)
+                Color.argb(215, Color.red(creaseBase), Color.green(creaseBase), Color.blue(creaseBase))
+            }
         } else {
             strokeColorInt
         }
         drawProjectedPath(paint = creasePaint, zDepthPx = 0f)
 
-        // 4. Machined specular bevel rim for 3D Block
+        // 4. Machined specular bevel rim angled toward the room's dominant key light
         if (isCinema3D) {
             val bevelShift = (textSizePx * 0.011f).coerceAtLeast(1f)
-            bevelPaint.color = if (isDarkText) {
-                Color.argb(150, 175, 184, 198)
+            val bevelDx = if (lighting != null) {
+                (lighting.keyLightX * bevelShift * 1.4f).coerceIn(-bevelShift * 1.5f, bevelShift * 1.5f)
             } else {
-                Color.argb(180, 255, 255, 255)
+                -bevelShift
             }
+            val bevelDy = if (lighting != null) {
+                (lighting.keyLightY * bevelShift * 1.4f).coerceIn(-bevelShift * 1.5f, bevelShift * 1.5f)
+            } else {
+                -bevelShift
+            }
+            val bevelColor = if (isDarkText) {
+                val base = Color.rgb(175, 184, 198)
+                val tinted = if (lighting != null) HookTitleRenderer.blendToward(base, lighting.keyTintArgb, 0.25f) else base
+                Color.argb(155, Color.red(tinted), Color.green(tinted), Color.blue(tinted))
+            } else {
+                val tinted = if (lighting != null) HookTitleRenderer.blendToward(Color.WHITE, lighting.keyTintArgb, 0.40f) else Color.WHITE
+                Color.argb(185, Color.red(tinted), Color.green(tinted), Color.blue(tinted))
+            }
+            bevelPaint.color = bevelColor
             drawProjectedPath(
                 paint = bevelPaint,
                 zDepthPx = 0f,
-                extraDx = -bevelShift,
-                extraDy = -bevelShift,
+                extraDx = bevelDx,
+                extraDy = bevelDy,
             )
         }
 
-        // 5. Front face fill — subtly darkens as the letter pitches downward away from overhead light
+        // 5. Front face fill — subtly darkens as the letter pitches downward away from room light
         val darken = pose.frontDarken.coerceIn(0f, 0.40f)
         val litFactor = 1f - darken
         if (isCinema3D) {
@@ -1492,17 +1796,22 @@ class HookTitleVolumetricDropScene private constructor(
                 if (isDarkText) {
                     HookTitleRenderer.blendToward(fillColorInt, Color.rgb(92, 100, 114), 0.35f)
                 } else {
-                    HookTitleRenderer.blendToward(fillColorInt, Color.WHITE, 0.22f)
+                    HookTitleRenderer.blendToward(fillColorInt, highlightTarget, 0.22f)
                 },
                 litFactor,
             )
             val midFace = HookTitleRenderer.scaleRgbCool(fillColorInt, litFactor)
-            val lowerMidFace = HookTitleRenderer.scaleRgbCool(fillColorInt, 0.86f * litFactor)
-            val bottomFace = HookTitleRenderer.scaleRgbCool(fillColorInt, 0.72f * litFactor)
+            val lowerMidFace = HookTitleRenderer.scaleRgbCool(fillColorInt, 0.86f * litFactor).let {
+                if (lighting != null) HookTitleRenderer.blendToward(it, lighting.ambientBounceArgb, 0.14f) else it
+            }
+            val bottomFace = HookTitleRenderer.scaleRgbCool(fillColorInt, 0.72f * litFactor).let {
+                if (lighting != null) HookTitleRenderer.blendToward(it, lighting.ambientBounceArgb, 0.20f) else it
+            }
+            val gradShiftX = if (lighting != null) (botY - topY) * 0.22f * lighting.keyLightX * lighting.keyLightStrength else 0f
             frontPaint.shader = LinearGradient(
-                0f,
+                gradShiftX,
                 topY,
-                0f,
+                -gradShiftX,
                 botY,
                 intArrayOf(topFace, midFace, lowerMidFace, bottomFace),
                 floatArrayOf(0f, 0.40f, 0.74f, 1f),
@@ -1524,6 +1833,7 @@ class HookTitleVolumetricDropScene private constructor(
             config: HookTitleConfig,
             canvasWidth: Int,
             canvasHeight: Int,
+            roomLighting: RoomLightingProfile? = null,
         ): HookTitleVolumetricDropScene {
             val frameWidth = canvasWidth.coerceAtLeast(360)
             val frameHeight = canvasHeight.coerceAtLeast(360)
@@ -1580,8 +1890,17 @@ class HookTitleVolumetricDropScene private constructor(
                 Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
             val isDarkText = HookTitleConfig.isDarkColor(config.textColorArgb)
-            val fillColorInt = config.textColorArgb.toInt()
-            val strokeColorInt = if (isDarkText) Color.argb(235, 245, 242, 235) else Color.argb(235, 14, 17, 24)
+            val fillColorInt = HookTitleRenderer.harmonizeFrontColor(
+                rawColorInt = config.textColorArgb.toInt(),
+                isDarkText = isDarkText,
+                lighting = roomLighting,
+            )
+            val strokeColorInt = if (isDarkText) {
+                Color.argb(235, 245, 242, 235)
+            } else {
+                val base = roomLighting?.shadowFloorArgb ?: Color.rgb(14, 17, 24)
+                Color.argb(230, Color.red(base), Color.green(base), Color.blue(base))
+            }
 
             val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = textSizePx
@@ -1738,6 +2057,7 @@ class HookTitleVolumetricDropScene private constructor(
                 cardRect = cardRect,
                 cardCornerRadius = textSizePx * 0.30f,
                 glyphs = solidGlyphs,
+                roomLighting = roomLighting,
             )
         }
     }

@@ -139,6 +139,7 @@ class HookTitleOverlayTest {
             hookTitleFontSizeScale = 2.0f,
             hookTitleBehindPerson = true,
             hookTitleExitTransitionKey = HookTitleExitTransition.UNSTICK_DROP.key,
+            hookTitleMatchRoomLighting = false,
             excludedSceneIds = listOf("s2"),
             customTrimsByTakeId = mapOf(
                 "take-1" to com.uppergrades.videoprodpro.data.SavedShotTrim(1_200L, 9_500L),
@@ -158,11 +159,97 @@ class HookTitleOverlayTest {
     @Test
     fun `exit transition defaults to Soft Fade and round-trips Peel and Drop key`() {
         assertThat(HookTitleConfig().exitTransition).isEqualTo(HookTitleExitTransition.FADE)
+        assertThat(HookTitleConfig().matchRoomLighting).isTrue()
         assertThat(HookTitleExitTransition.fromKey(null)).isEqualTo(HookTitleExitTransition.FADE)
         assertThat(HookTitleExitTransition.fromKey("unknown")).isEqualTo(HookTitleExitTransition.FADE)
         assertThat(HookTitleExitTransition.fromKey("UNSTICK_DROP"))
             .isEqualTo(HookTitleExitTransition.UNSTICK_DROP)
     }
+
+    @Test
+    fun `RoomLightingAnalyzer detects top-left warm lamp direction, bounce tint, black floor, and backlight wrap`() {
+        val w = 96
+        val h = 128
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                // Warm bright lamp in upper-left quadrant, warm beige wall in upper half, deep charcoal shadows below
+                val px = when {
+                    x < 28 && y < 34 -> packRgb(255, 224, 170) // warm bright tungsten lamp
+                    y < 76 -> packRgb(138, 118, 96) // warm indoor wall bounce
+                    x > 64 && y > 96 -> packRgb(24, 22, 26) // realistic lifted camera dark shadow
+                    else -> packRgb(74, 68, 64)
+                }
+                pixels[y * w + x] = px
+            }
+        }
+
+        val profile = RoomLightingAnalyzer.analyzeRgbPixels(pixels, w, h)
+        assertThat(profile).isNotNull()
+        profile!!
+
+        // Key light should point toward top-left (negative X, negative Y)
+        assertThat(profile.keyLightX).isLessThan(-0.25f)
+        assertThat(profile.keyLightY).isLessThan(-0.25f)
+        assertThat(profile.keyLightStrength).isGreaterThan(0.5f)
+
+        // Key highlight tint should be warm (red channel clearly higher than blue)
+        val keyR = (profile.keyTintArgb ushr 16) and 0xFF
+        val keyB = profile.keyTintArgb and 0xFF
+        assertThat(keyR).isGreaterThan(keyB + 40)
+
+        // Ambient bounce should preserve warm wall tint
+        val bounceR = (profile.ambientBounceArgb ushr 16) and 0xFF
+        val bounceB = profile.ambientBounceArgb and 0xFF
+        assertThat(bounceR).isGreaterThan(bounceB + 15)
+
+        // Shadow floor should be lifted above pure #000000 yet clamped to dark shadow range
+        val shadowR = (profile.shadowFloorArgb ushr 16) and 0xFF
+        assertThat(shadowR).isAtLeast(12)
+        assertThat(shadowR).isAtMost(54)
+
+        // Bright lamp in upper-left should trigger backlight light-wrap positioned on the left
+        assertThat(profile.backlightWrapStrength).isGreaterThan(0.3f)
+        assertThat(profile.backlightWrapXNorm).isLessThan(0.35f)
+        assertThat(profile.backlightWrapYNorm).isLessThan(0.35f)
+
+        // Dim indoor room should gently dial back peak highlight exposure below 1.0
+        assertThat(profile.exposureScale).isLessThan(0.98f)
+        assertThat(profile.exposureScale).isAtLeast(0.87f)
+    }
+
+    @Test
+    fun `RoomLightingAnalyzer detects cool right-side daylight window and suppresses wrap when no hot lamp`() {
+        val w = 96
+        val h = 128
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val noise = if (((x * 17 + y * 31) and 1) == 0) 4 else -4
+                val px = if (x > 64 && y < 60) {
+                    packRgb(150 + noise, 175 + noise, 205 + noise) // cool daylight window (below 0.85 bloom cutoff)
+                } else {
+                    packRgb(64 + noise, 70 + noise, 78 + noise)
+                }
+                pixels[y * w + x] = px
+            }
+        }
+
+        val profile = RoomLightingAnalyzer.analyzeRgbPixels(pixels, w, h)
+        assertThat(profile).isNotNull()
+        profile!!
+
+        assertThat(profile.keyLightX).isGreaterThan(0.25f)
+        assertThat(profile.keyLightY).isLessThan(0f)
+        val keyR = (profile.keyTintArgb ushr 16) and 0xFF
+        val keyB = profile.keyTintArgb and 0xFF
+        assertThat(keyB).isGreaterThan(keyR + 30)
+        assertThat(profile.backlightWrapStrength).isEqualTo(0f)
+        assertThat(profile.sensorGrainAmount).isGreaterThan(0.01f)
+    }
+
+    private fun packRgb(r: Int, g: Int, b: Int): Int =
+        (0xFF shl 24) or ((r.coerceIn(0, 255)) shl 16) or ((g.coerceIn(0, 255)) shl 8) or b.coerceIn(0, 255)
 
     @Test
     fun `Peel and Drop physics staggers letters deterministically, tips forward, and clears bottom of frame`() {

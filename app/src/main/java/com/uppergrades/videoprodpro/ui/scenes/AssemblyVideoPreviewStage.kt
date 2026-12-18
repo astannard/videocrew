@@ -64,8 +64,11 @@ import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.HookTitleDropPhysics
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleRenderer
+import com.uppergrades.videoprodpro.domain.RoomLightingAnalyzer
+import com.uppergrades.videoprodpro.domain.RoomLightingProfile
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
+import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -139,6 +142,12 @@ internal fun AssemblyVideoPreviewStage(
             (resolvedH * scale).roundToInt().coerceAtLeast(360)
     }
 
+    // Sample room lighting once per preview clip so Hook Title preview matches export lighting live
+    var roomLighting by remember(activePreviewPath) { mutableStateOf<RoomLightingProfile?>(null) }
+    LaunchedEffect(activePreviewPath) {
+        roomLighting = RoomLightingAnalyzer.extractFromVideo(File(activePreviewPath))
+    }
+
     // Render the exact same Bitmap that Media3 exports whenever hook title config or dimensions change
     var renderedHookBitmap by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(
@@ -150,6 +159,8 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.position,
         hookTitle.fontSizeScale,
         hookTitle.exitTransition,
+        hookTitle.matchRoomLighting,
+        roomLighting,
         refDims,
     ) {
         val prev = renderedHookBitmap
@@ -160,12 +171,14 @@ internal fun AssemblyVideoPreviewStage(
                         config = hookTitle,
                         videoWidth = refDims.first,
                         videoHeight = refDims.second,
+                        roomLighting = roomLighting,
                     )
                 } else {
                     HookTitleRenderer.renderBitmap(
                         config = hookTitle,
                         videoWidth = refDims.first,
                         videoHeight = refDims.second,
+                        roomLighting = roomLighting,
                     )
                 }
             }
@@ -190,7 +203,9 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.position,
         hookTitle.fontSizeScale,
         hookTitle.exitTransition,
+        hookTitle.matchRoomLighting,
         hookTitle.durationMs,
+        roomLighting,
         refDims,
     ) {
         if (exitPreviewReplayToken <= 0 ||
@@ -210,6 +225,7 @@ internal fun AssemblyVideoPreviewStage(
                 config = hookTitle,
                 canvasWidth = dropW,
                 canvasHeight = dropH,
+                roomLighting = roomLighting,
             )
         }
         val dropDurationMs = HookTitleDropPhysics.exitDurationMs(hookTitle.durationMs)

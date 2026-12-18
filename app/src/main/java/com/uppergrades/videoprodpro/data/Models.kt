@@ -69,6 +69,7 @@ data class SavedAssemblySettings(
     val hookTitleFontSizeScale: Float = 1.0f,
     val hookTitleBehindPerson: Boolean = false,
     val hookTitleExitTransitionKey: String = "FADE",
+    val hookTitleMatchRoomLighting: Boolean = true,
     val excludedSceneIds: List<String> = emptyList(),
     val customTrimsByTakeId: Map<String, SavedShotTrim> = emptyMap(),
 )

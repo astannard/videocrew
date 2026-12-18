@@ -34,6 +34,8 @@ import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.DuckingMusicAudioProcessor
 import com.uppergrades.videoprodpro.domain.HookTitleBitmapOverlay
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.RoomLightingAnalyzer
+import com.uppergrades.videoprodpro.domain.RoomLightingProfile
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.ShotColorMatcher
 import com.uppergrades.videoprodpro.domain.SkinToneColorLut
@@ -476,13 +478,24 @@ class SceneVideoAssembler(private val context: Context) {
         val compositionBuilder = Composition.Builder(sequences)
         val shouldBurnCaptions = burnCaptions && captionCues.isNotEmpty()
         val shouldRenderHookTitle = hookTitle.isActive
+        val firstShotFile = if (shouldRenderHookTitle) validClips.firstOrNull()?.file else null
+        val firstShotTrimStart = if (shouldRenderHookTitle) {
+            clipSummaries
+                .firstOrNull { !it.title.startsWith("Intro: ") }
+                ?.trimmedStartMs ?: 0L
+        } else {
+            0L
+        }
+        var extractedRoomLighting: RoomLightingProfile? = null
+        if (shouldRenderHookTitle && hookTitle.matchRoomLighting && firstShotFile != null) {
+            extractedRoomLighting = RoomLightingAnalyzer.extractFromVideo(
+                videoFile = firstShotFile,
+                sampleTimeMs = firstShotTrimStart,
+            )
+        }
         var extractedSubjectMasks: com.uppergrades.videoprodpro.domain.SubjectMaskSequence? = null
         if (shouldRenderHookTitle && hookTitle.placeBehindPerson) {
-            val firstShotFile = validClips.firstOrNull()?.file
             if (firstShotFile != null) {
-                val firstShotTrimStart = clipSummaries
-                    .firstOrNull { !it.title.startsWith("Intro: ") }
-                    ?.trimmedStartMs ?: 0L
                 onProgress(
                     AssemblyProgress(
                         stage = "Separating subject for 3D depth hook…",
@@ -531,6 +544,7 @@ class SceneVideoAssembler(private val context: Context) {
                 videoWidth = targetDims?.first ?: 1080,
                 videoHeight = targetDims?.second ?: 1920,
                 subjectMasks = extractedSubjectMasks,
+                roomLighting = extractedRoomLighting,
             )
         }
         if (shouldBurnCaptions) {

@@ -723,6 +723,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 ),
                 placeBehindPerson = saved.hookTitleBehindPerson,
                 exitTransition = HookTitleExitTransition.fromKey(saved.hookTitleExitTransitionKey),
+                matchRoomLighting = saved.hookTitleMatchRoomLighting,
             )
         } else {
             HookTitleConfig(
@@ -1145,6 +1146,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun toggleHookTitleMatchRoomLighting() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                matchRoomLighting = !current.hookTitle.matchRoomLighting,
+            ),
+        )
+    }
+
     fun toggleShotPreserveSilence(sceneId: String) {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
         _assemblyUiState.value = current.copy(
@@ -1225,6 +1235,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             hookTitleFontSizeScale = state.hookTitle.fontSizeScale,
             hookTitleBehindPerson = state.hookTitle.placeBehindPerson,
             hookTitleExitTransitionKey = state.hookTitle.exitTransition.key,
+            hookTitleMatchRoomLighting = state.hookTitle.matchRoomLighting,
             excludedSceneIds = state.shots.filterNot { it.included }.map { it.sceneId },
             customTrimsByTakeId = trimsByTakeId,
         )

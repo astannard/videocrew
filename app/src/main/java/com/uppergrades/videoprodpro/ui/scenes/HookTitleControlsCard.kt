@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Title
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -68,6 +69,7 @@ internal fun HookTitleControlsCard(
     onUpdateDuration: (Long) -> Unit,
     onUpdateFontSizeScale: (Float) -> Unit = {},
     onToggleBehindPerson: () -> Unit = {},
+    onToggleMatchRoomLighting: () -> Unit = {},
     onUpdateExitTransition: (HookTitleExitTransition) -> Unit = {},
     onPreviewExitTransition: () -> Unit = {},
     proBadge: (@Composable () -> Unit)? = null,
@@ -453,6 +455,56 @@ internal fun HookTitleControlsCard(
                         Switch(
                             checked = config.placeBehindPerson,
                             onCheckedChange = { onToggleBehindPerson() },
+                        )
+                    }
+                }
+
+                // Automatic Room Lighting Integration toggle (key light, wall bounce, black floor, wrap & grain)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (config.matchRoomLighting) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.WbSunny,
+                            contentDescription = null,
+                            tint = if (config.matchRoomLighting) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Match room lighting",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = "Samples your room's lamp angle, warmth, wall bounce, shadow floor, light-wrap & grain.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = config.matchRoomLighting,
+                            onCheckedChange = { onToggleMatchRoomLighting() },
                         )
                     }
                 }
