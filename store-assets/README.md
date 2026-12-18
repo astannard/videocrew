@@ -15,8 +15,12 @@ All store listing icons, favicons, framed Google Play phone screenshots, and the
 | **Phone screenshot 5** | `google-play/phone-screenshots/05_rehearse_shot_by_shot_1080x1920.png` | `1080 × 1920 px` (9:16) |
 | **Phone screenshot 6** | `google-play/phone-screenshots/06_pick_your_best_take_1080x1920.png` | `1080 × 1920 px` (9:16) |
 | **Phone screenshot 7** | `google-play/phone-screenshots/07_one_tap_finished_video_1080x1920.png` | `1080 × 1920 px` (9:16) |
+| **Wear OS screenshots (5)** | `google-play/wear-screenshots/04_wear_*.png` – `17_wear_*.png` | `454 × 454 px` (1:1) |
+| **Store listing & Data Safety copy** | `google-play/STORE_LISTING_AND_COMPLIANCE.md` | Ready-to-paste copy & Play Console answers |
 
-> **Wear OS screenshots:** Upload raw `454 × 454` round captures from `docs/design-handoff/screenshots/04_wear_*.png` – `07_wear_*.png` and `17_wear_*.png` directly to Play Console's Wear OS form-factor track.
+## Ready-to-Publish Legal Pages (`legal/`)
+- `legal/privacy-policy.html` & `legal/privacy-policy.md` — Publish at `https://videocrew.app/privacy`
+- `legal/terms-of-service.html` & `legal/terms-of-service.md` — Publish at `https://videocrew.app/terms`
 
 ## Full Icon Pack (`icons/`)
 - `icons/android/playstore-icon-512x512.png` — Google Play 512×512 icon (validated: 1024×1024 source, square, 0% alpha, zero warnings).
@@ -26,4 +30,4 @@ All store listing icons, favicons, framed Google Play phone screenshots, and the
 
 ## Suggested Play Store Listing Copy
 - **App name:** `VideoCrew: Teleprompter Studio`
-- **Short description:** `Shot-by-shot teleprompter, AI scripts & on-device auto-edit for Android + Wear.`
+- **Short description:** `Shot-by-shot teleprompter, AI scripts & on-device auto-edit for Android + Wear`

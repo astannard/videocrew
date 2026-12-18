@@ -33,9 +33,11 @@ interface WearRemoteGateway {
     val scenes: StateFlow<List<WearSceneSummary>>
     val teleprompterState: StateFlow<WearTeleprompterState>
     val previewFrameBytes: StateFlow<ByteArray?>
+    val reviewFrames: StateFlow<List<ByteArray>>
 
     fun start()
     fun stop()
+    fun clearReviewFrames()
     suspend fun sendCommand(command: WearCommand): Boolean
 }
 
@@ -50,9 +52,13 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
 
     private var scope: CoroutineScope? = null
     private var previewReceiveJob: Job? = null
+    private var reviewReceiveJob: Job? = null
 
     @Volatile
     private var activePreviewChannel: ChannelClient.Channel? = null
+
+    @Volatile
+    private var activeReviewChannel: ChannelClient.Channel? = null
 
     private val _isPhoneConnected = MutableStateFlow(false)
     override val isPhoneConnected: StateFlow<Boolean> = _isPhoneConnected.asStateFlow()
@@ -65,6 +71,9 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
 
     private val _previewFrameBytes = MutableStateFlow<ByteArray?>(null)
     override val previewFrameBytes: StateFlow<ByteArray?> = _previewFrameBytes.asStateFlow()
+
+    private val _reviewFrames = MutableStateFlow<List<ByteArray>>(emptyList())
+    override val reviewFrames: StateFlow<List<ByteArray>> = _reviewFrames.asStateFlow()
 
     @Volatile
     private var phoneNodeIds: List<String> = emptyList()
@@ -83,8 +92,10 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
 
     private val channelCallback = object : ChannelClient.ChannelCallback() {
         override fun onChannelOpened(channel: ChannelClient.Channel) {
-            if (channel.path != WearPaths.CHANNEL_PREVIEW) return
-            startReceivingPreview(channel)
+            when (channel.path) {
+                WearPaths.CHANNEL_PREVIEW -> startReceivingPreview(channel)
+                WearPaths.CHANNEL_REVIEW -> startReceivingReviewFrames(channel)
+            }
         }
 
         override fun onChannelClosed(
@@ -92,11 +103,19 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
             closeReason: Int,
             appSpecificErrorCode: Int,
         ) {
-            if (channel.path != WearPaths.CHANNEL_PREVIEW) return
-            if (activePreviewChannel == channel) {
-                previewReceiveJob?.cancel()
-                previewReceiveJob = null
-                activePreviewChannel = null
+            when (channel.path) {
+                WearPaths.CHANNEL_PREVIEW -> {
+                    if (activePreviewChannel == channel) {
+                        previewReceiveJob?.cancel()
+                        previewReceiveJob = null
+                        activePreviewChannel = null
+                    }
+                }
+                WearPaths.CHANNEL_REVIEW -> {
+                    if (activeReviewChannel == channel) {
+                        activeReviewChannel = null
+                    }
+                }
             }
         }
     }
@@ -122,11 +141,18 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
     override fun stop() {
         previewReceiveJob?.cancel()
         previewReceiveJob = null
+        reviewReceiveJob?.cancel()
+        reviewReceiveJob = null
         activePreviewChannel?.let { ch ->
             runCatching { channelClient.close(ch) }
         }
         activePreviewChannel = null
+        activeReviewChannel?.let { ch ->
+            runCatching { channelClient.close(ch) }
+        }
+        activeReviewChannel = null
         _previewFrameBytes.value = null
+        _reviewFrames.value = emptyList()
         runCatching {
             dataClient.removeListener(dataListener)
             capabilityClient.removeListener(capabilityListener, WearPaths.CAPABILITY_PHONE_HOST)
@@ -136,16 +162,27 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
         scope = null
     }
 
+    override fun clearReviewFrames() {
+        reviewReceiveJob?.cancel()
+        reviewReceiveJob = null
+        _reviewFrames.value = emptyList()
+    }
+
     override suspend fun sendCommand(command: WearCommand): Boolean {
-        if (command is WearCommand.StopPreview) {
+        if (command is WearCommand.StopPreview || command is WearCommand.EndShoot) {
             _previewFrameBytes.value = null
         }
 
         val (path, payload) = when (command) {
             is WearCommand.SelectScene -> WearPaths.CMD_SELECT_SCENE to command.sceneId.encodeToByteArray()
             WearCommand.RecordToggle -> WearPaths.CMD_RECORD_TOGGLE to ByteArray(0)
+            WearCommand.CancelRecording -> WearPaths.CMD_CANCEL_RECORDING to ByteArray(0)
             WearCommand.Reshoot -> WearPaths.CMD_RESHOOT to ByteArray(0)
             WearCommand.DiscardAndReshoot -> WearPaths.CMD_DISCARD_AND_RESHOOT to ByteArray(0)
+            WearCommand.DiscardLastTake -> WearPaths.CMD_DISCARD_LAST_TAKE to ByteArray(0)
+            WearCommand.KeepAndRetake -> WearPaths.CMD_KEEP_AND_RETAKE to ByteArray(0)
+            WearCommand.RequestReviewReplay -> WearPaths.CMD_REQUEST_REVIEW_REPLAY to ByteArray(0)
+            WearCommand.EndShoot -> WearPaths.CMD_END_SHOOT to ByteArray(0)
             WearCommand.NextScene -> WearPaths.CMD_NEXT_SCENE to ByteArray(0)
             WearCommand.PrevScene -> WearPaths.CMD_PREV_SCENE to ByteArray(0)
             WearCommand.RequestSync -> WearPaths.CMD_REQUEST_SYNC to ByteArray(0)
@@ -205,6 +242,37 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
                 runCatching { channelClient.close(channel) }
                 if (activePreviewChannel == channel) {
                     activePreviewChannel = null
+                }
+            }
+        }
+    }
+
+    private fun startReceivingReviewFrames(channel: ChannelClient.Channel) {
+        val activeScope = scope ?: return
+        reviewReceiveJob?.cancel()
+        activeReviewChannel?.takeIf { it != channel }?.let { previous ->
+            runCatching { channelClient.close(previous) }
+        }
+        activeReviewChannel = channel
+        _reviewFrames.value = emptyList()
+
+        reviewReceiveJob = activeScope.launch {
+            var inputStream: java.io.InputStream? = null
+            val collected = mutableListOf<ByteArray>()
+            try {
+                inputStream = channelClient.getInputStream(channel).await()
+                while (isActive && collected.size < MAX_REVIEW_FRAMES) {
+                    val frame = PreviewStreamFraming.readFrame(inputStream) ?: break
+                    collected.add(frame)
+                    _reviewFrames.value = collected.toList()
+                }
+            } catch (err: Exception) {
+                Log.d(TAG, "Review frame channel ended: ${err.localizedMessage}")
+            } finally {
+                runCatching { inputStream?.close() }
+                runCatching { channelClient.close(channel) }
+                if (activeReviewChannel == channel) {
+                    activeReviewChannel = null
                 }
             }
         }
@@ -273,5 +341,6 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
 
     companion object {
         private const val TAG = "WearRemoteGateway"
+        private const val MAX_REVIEW_FRAMES = 12
     }
 }

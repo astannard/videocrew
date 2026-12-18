@@ -51,6 +51,7 @@ object SubtitleGenerator {
         for (seg in segments) {
             val cleaned = seg.spokenScript
                 .replace(Regex("\\s+"), " ")
+                .replace(Regex("\\s+([,.;:!?])"), "$1")
                 .trim()
             if (cleaned.isBlank() || seg.durationMs <= 200L) continue
 
@@ -58,7 +59,9 @@ object SubtitleGenerator {
                 text = cleaned,
                 maxWordsPerCue = maxWordsPerCue,
                 maxCharsPerCue = maxCharsPerCue,
-            )
+            ).map { chunk ->
+                chunk.trimStart(',', ';', ':', ' ').trim()
+            }.filter { it.isNotBlank() }
             if (chunks.isEmpty()) continue
 
             // Reserve trim padding inside the shot only if the clip is long enough
@@ -195,7 +198,7 @@ class TimedCaptionBitmapOverlay(
 
     private val frameWidth = videoWidth.coerceAtLeast(480)
     private val frameHeight = videoHeight.coerceAtLeast(480)
-    private val emptyBitmap: Bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+    private var emptyBitmap: Bitmap? = null
     private val overlaySettings: StaticOverlaySettings = StaticOverlaySettings.Builder()
         .setBackgroundFrameAnchor(0f, -0.76f)
         .setOverlayFrameAnchor(0f, 0f)
@@ -206,10 +209,12 @@ class TimedCaptionBitmapOverlay(
 
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
         val timeMs = presentationTimeUs / 1_000L
-        val cue = findCueAt(timeMs) ?: return emptyBitmap
-        return renderedByCueIndex.getOrPut(cue.index) {
-            renderCaptionBitmap(cue.text)
+        val cue = findCueAt(timeMs) ?: return ensureEmptyBitmap()
+        val cached = renderedByCueIndex[cue.index]
+        if (cached != null && !cached.isRecycled) {
+            return cached
         }
+        return renderCaptionBitmap(cue.text).also { renderedByCueIndex[cue.index] = it }
     }
 
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = overlaySettings
@@ -220,7 +225,16 @@ class TimedCaptionBitmapOverlay(
             if (!bmp.isRecycled) bmp.recycle()
         }
         renderedByCueIndex.clear()
-        if (!emptyBitmap.isRecycled) emptyBitmap.recycle()
+        emptyBitmap?.let { bmp ->
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+        emptyBitmap = null
+    }
+
+    private fun ensureEmptyBitmap(): Bitmap {
+        val current = emptyBitmap
+        if (current != null && !current.isRecycled) return current
+        return Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).also { emptyBitmap = it }
     }
 
     private fun findCueAt(timeMs: Long): CaptionCue? {

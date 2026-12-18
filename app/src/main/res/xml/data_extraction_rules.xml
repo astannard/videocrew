@@ -1,19 +1,22 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample data extraction rules file; uncomment and customize as necessary.
-   See https://developer.android.com/about/versions/12/backup-restore#xml-changes
-   for details.
--->
+<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
-    </cloud-backup>
     <!--
-    <device-transfer>
-        <include .../>
-        <exclude .../>
-    </device-transfer>
+        Keep video recordings, audio tracks, intros, outros, music beds, and assembled exports
+        100% on-device (matching VideoCrew's Privacy Policy) and avoid blowing Android Auto Backup's
+        25 MB cloud quota. Lightweight script, project, voice, and preference data can still back up.
     -->
+    <cloud-backup>
+        <exclude domain="file" path="takes" />
+        <exclude domain="file" path="assembled" />
+        <exclude domain="file" path="intros" />
+        <exclude domain="file" path="outros" />
+        <exclude domain="file" path="music" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="takes" />
+        <exclude domain="file" path="assembled" />
+        <exclude domain="file" path="intros" />
+        <exclude domain="file" path="outros" />
+        <exclude domain="file" path="music" />
+    </device-transfer>
 </data-extraction-rules>

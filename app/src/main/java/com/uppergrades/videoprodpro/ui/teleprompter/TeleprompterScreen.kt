@@ -21,6 +21,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BluetoothAudio
@@ -126,6 +128,7 @@ import com.uppergrades.videoprodpro.camera.MicConnectionType
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.data.TimelineAction
 import com.uppergrades.videoprodpro.data.TimelineActionType
+import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.domain.TakeFileNameGenerator
 import com.uppergrades.videoprodpro.shared.DirectionCueClassifier
 import com.uppergrades.videoprodpro.shared.DirectionCueKind
@@ -456,55 +459,7 @@ fun TeleprompterScreen(
                     }
                 }
 
-                // Scene title + Take badge
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (uiState.isRecording) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(StudioRecordRed),
-                            )
-                            Text(
-                                text = formatDuration(uiState.recordingDurationMs),
-                                color = StudioRecordRed,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Text(
-                            text = scene?.title ?: "Teleprompter",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (scene?.shotNumber != null && scene.totalShotsInScene != null) {
-                            Text(
-                                text = "S${scene.shotNumber}/${scene.totalShotsInScene}",
-                                color = StudioTertiary,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        Text(
-                            text = "Take $nextTakeNum",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
+                Spacer(Modifier.weight(1f))
 
                 // Connected Wear OS Watch remote badge (highlighted while live preview is streaming)
                 if (isWatchConnected || isWatchPreviewStreaming) {
@@ -617,13 +572,14 @@ fun TeleprompterScreen(
                 }
             }
 
-            // 2a-bis. Filming Assist Quick Strip (Whole-Scene AE/AWB Lock, Outdoor Sunlight Mode, Framing Grid)
+            // 2a-bis. Filming Assist Quick Strip (Whole-Scene AE/AWB Lock, Outdoor Sunlight Mode, Framing Grid, Walk-In Hook)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         Color.Black.copy(alpha = (settings.overlayOpacity + 0.22f).coerceAtMost(0.88f)),
                     )
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -649,6 +605,24 @@ fun TeleprompterScreen(
                     activeColor = DirectionEndCyan,
                     onClick = { viewModel.toggleFramingGrid() },
                 )
+                val walkInSec = settings.walkInHookSeconds
+                val walkInLabel = if (walkInSec <= 0f) {
+                    "Walk-In"
+                } else {
+                    val formatted = if (walkInSec % 1f == 0f) {
+                        "${walkInSec.toInt()}s"
+                    } else {
+                        String.format(Locale.US, "%.1fs", walkInSec)
+                    }
+                    "Walk-In $formatted"
+                }
+                FilmingAssistChip(
+                    icon = Icons.AutoMirrored.Filled.DirectionsWalk,
+                    label = walkInLabel,
+                    active = walkInSec > 0f,
+                    activeColor = Color(0xFF4ADE80),
+                    onClick = { viewModel.cycleWalkInHookSeconds() },
+                )
             }
 
             // 2b. Middle Stage: Teleprompter Script anchored cleanly at the top near the camera lens,
@@ -660,7 +634,16 @@ fun TeleprompterScreen(
                     .fillMaxWidth(),
             ) {
                 if (scene != null) {
-                    Box(
+                    val headerTitle = remember(scene.title, scene.parentSceneTitle) {
+                        val parent = scene.parentSceneTitle?.takeIf { it.isNotBlank() }
+                        if (parent != null) {
+                            val distinct = ScriptReaderFormatter.distinctShotLabel(scene.title, parent)
+                            if (distinct != null) "$parent · $distinct" else parent
+                        } else {
+                            scene.title
+                        }
+                    }
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .fillMaxHeight(if (isLandscapePreferred) 0.72f else 0.64f)
@@ -674,20 +657,79 @@ fun TeleprompterScreen(
                                     ),
                                 ),
                             )
-                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                            .padding(horizontal = 20.dp, vertical = 8.dp)
                             .clickable(
                                 enabled = !uiState.isCountingDown,
                                 onClick = { viewModel.toggleScrolling(scene) },
                             ),
                     ) {
+                        // Pinned Scene / Shot / Take / Recording header right above the eye-line
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = headerTitle,
+                                color = Color.White.copy(alpha = 0.88f),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (uiState.isRecording) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(StudioRecordRed),
+                                    )
+                                    Text(
+                                        text = formatDuration(uiState.recordingDurationMs),
+                                        color = StudioRecordRed,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                            if (scene.shotNumber != null && scene.totalShotsInScene != null) {
+                                Text(
+                                    text = "Shot ${scene.shotNumber}/${scene.totalShotsInScene}",
+                                    color = StudioTertiary,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            Text(
+                                text = "Take $nextTakeNum",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+
                         // Eye-line focal guide near the top lens area
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 24.dp)
                                 .height(2.dp)
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                         )
+
+                        Spacer(Modifier.height(8.dp))
 
                         val scriptBlocks = remember(scene.id, scene.spokenScript, scene.timelineActions) {
                             buildScriptDisplayBlocks(scene.spokenScript, scene.timelineActions)
@@ -695,12 +737,12 @@ fun TeleprompterScreen(
 
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .weight(1f)
+                                .fillMaxWidth()
                                 .clipToBounds()
                                 .verticalScroll(scrollState),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Spacer(Modifier.height(24.dp))
                             if (scriptBlocks.isEmpty()) {
                                 Text(
                                     text = "(No spoken script for this scene)",
@@ -844,6 +886,71 @@ fun TeleprompterScreen(
                                 Icon(Icons.Default.Close, contentDescription = null, tint = Color.White)
                                 Spacer(Modifier.width(4.dp))
                                 Text("Cancel", color = Color.White)
+                            }
+                        }
+                    }
+                }
+
+                // Walk-In Hook Cue Overlay (large readable cue from across the room while camera is rolling)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = uiState.isRecording &&
+                        uiState.walkInPhase != com.uppergrades.videoprodpro.shared.WearWalkInPhase.NONE,
+                    enter = scaleIn() + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 16.dp, start = 16.dp, end = 16.dp),
+                ) {
+                    val isWalkNow =
+                        uiState.walkInPhase == com.uppergrades.videoprodpro.shared.WearWalkInPhase.WALK_IN_NOW
+                    val bgColor = if (isWalkNow) {
+                        Color(0xFF16A34A).copy(alpha = 0.96f)
+                    } else {
+                        DirectionStartAmber.copy(alpha = 0.95f)
+                    }
+                    val contentColor = if (isWalkNow) Color.White else Color.Black
+                    val remainingLabel = String.format(
+                        Locale.US,
+                        "%.1fs",
+                        (uiState.walkInRemainingMs / 1000f).coerceAtLeast(0f),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = bgColor,
+                        border = BorderStroke(2.5.dp, Color.White.copy(alpha = 0.85f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.DirectionsWalk,
+                                contentDescription = null,
+                                tint = contentColor,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (isWalkNow) {
+                                        "WALK IN NOW!"
+                                    } else {
+                                        "STAY OUT OF FRAME • $remainingLabel"
+                                    },
+                                    color = contentColor,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    text = if (isWalkNow) {
+                                        "Step onto your mark — script starts next"
+                                    } else {
+                                        "Recording clean opening frame for 3D hook"
+                                    },
+                                    color = contentColor.copy(alpha = 0.88f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }
@@ -1217,6 +1324,7 @@ fun TeleprompterScreen(
             settings = settings,
             onDismiss = { showSettingsSheet = false },
             onCountdownChange = viewModel::updateCountdownSeconds,
+            onWalkInHookSecondsChange = viewModel::updateWalkInHookSeconds,
             onDirectionDurationChange = viewModel::updateDirectionDisplaySeconds,
             onFontSizeChange = viewModel::updateFontSize,
             onOverlayOpacityChange = viewModel::updateOverlayOpacity,
@@ -1663,6 +1771,7 @@ private fun TeleprompterSettingsSheet(
     settings: TeleprompterSettings,
     onDismiss: () -> Unit,
     onCountdownChange: (Int) -> Unit,
+    onWalkInHookSecondsChange: (Float) -> Unit,
     onDirectionDurationChange: (Float) -> Unit,
     onFontSizeChange: (Float) -> Unit,
     onOverlayOpacityChange: (Float) -> Unit,
@@ -1709,6 +1818,41 @@ private fun TeleprompterSettingsSheet(
                     valueRange = 0f..10f,
                     steps = 9,
                 )
+            }
+
+            // Walk-In Hook Lead-In (clean opening frame + phone & Watch walk-in cue)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val walkInLabel = if (settings.walkInHookSeconds <= 0f) {
+                    "Off"
+                } else {
+                    String.format(Locale.US, "%.1fs", settings.walkInHookSeconds)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Walk-In Hook Cue (Phone + Watch)", fontWeight = FontWeight.SemiBold)
+                    Text(walkInLabel, color = MaterialTheme.colorScheme.primary)
+                }
+                Text(
+                    text = "Records an empty opening frame for 3D hook titles, then cues you to walk into shot and protects the intro from silence trim.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0f, 1.5f, 2f, 3f).forEach { sec ->
+                        val chipText = when {
+                            sec <= 0f -> "Off"
+                            sec % 1f == 0f -> "${sec.toInt()}s"
+                            else -> String.format(Locale.US, "%.1fs", sec)
+                        }
+                        FilterChip(
+                            selected = kotlin.math.abs(settings.walkInHookSeconds - sec) < 0.05f,
+                            onClick = { onWalkInHookSecondsChange(sec) },
+                            label = { Text(chipText) },
+                        )
+                    }
+                }
             }
 
             // Direction Banner Duration
@@ -2176,7 +2320,7 @@ private fun TeleprompterDirectionBannerPreview() {
                 ),
         ) {
             // Teleprompter scrim & script positioned beneath the front camera lens
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.58f)
@@ -2190,17 +2334,68 @@ private fun TeleprompterDirectionBannerPreview() {
                             ),
                         ),
                     )
-                    .padding(top = 152.dp, start = 20.dp, end = 20.dp, bottom = 16.dp),
+                    .padding(top = 144.dp, start = 20.dp, end = 20.dp, bottom = 16.dp),
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Scene 1 - Intro",
+                        color = Color.White.copy(alpha = 0.88f),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(StudioRecordRed),
+                        )
+                        Text(
+                            text = "00:18",
+                            color = StudioRecordRed,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    Text(
+                        text = "Shot 2/4",
+                        color = StudioTertiary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = "Take 2",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp)
                         .height(2.dp)
                         .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                 )
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.height(8.dp))
+                Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     Text(
                         text = "Hey everyone, welcome back to the studio! Today we are testing out a brand new way to shoot clean, confident talking-head videos without memorizing a single paragraph.\n\nNotice how the script sits right beneath the selfie camera lens, keeping your eye line natural from start to finish.",
                         color = Color.White,
@@ -2226,44 +2421,7 @@ private fun TeleprompterDirectionBannerPreview() {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = Color.White)
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(9.dp)
-                                .clip(CircleShape)
-                                .background(StudioRecordRed),
-                        )
-                        Text(
-                            text = "00:18",
-                            color = StudioRecordRed,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "Scene 1 - Intro",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "Take 2",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                }
+                Spacer(Modifier.weight(1f))
                 Surface(
                     shape = CircleShape,
                     color = StudioTertiary.copy(alpha = 0.22f),

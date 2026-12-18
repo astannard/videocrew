@@ -897,6 +897,105 @@ class SceneRepository(
         }
     }
 
+    suspend fun saveAssemblySettings(
+        sceneIds: List<String>,
+        settings: SavedAssemblySettings,
+    ) {
+        if (sceneIds.isEmpty()) return
+        val idSet = sceneIds.toSet()
+        mutateAndPersist { current ->
+            current.map { scene ->
+                if (scene.id in idSet && scene.assemblySettings != settings) {
+                    scene.copy(assemblySettings = settings)
+                } else {
+                    scene
+                }
+            }
+        }
+    }
+
+    suspend fun saveAssembledVideo(
+        sceneIds: List<String>,
+        record: AssembledVideoRecord,
+    ) {
+        if (sceneIds.isEmpty()) return
+        val idSet = sceneIds.toSet()
+        val staleFilesToDelete = mutableSetOf<File>()
+        mutateAndPersist { current ->
+            val updated = current.map { scene ->
+                if (scene.id in idSet) {
+                    val prev = scene.assembledVideo
+                    if (prev != null && prev.filePath != record.filePath) {
+                        staleFilesToDelete.add(File(prev.filePath))
+                    }
+                    if (prev?.srtFilePath != null && prev.srtFilePath != record.srtFilePath) {
+                        staleFilesToDelete.add(File(prev.srtFilePath))
+                    }
+                    scene.copy(assembledVideo = record)
+                } else {
+                    scene
+                }
+            }
+            val stillReferencedPaths = updated.flatMap { s ->
+                listOfNotNull(s.assembledVideo?.filePath, s.assembledVideo?.srtFilePath)
+            }.toSet()
+            staleFilesToDelete.removeAll { it.absolutePath in stillReferencedPaths }
+            updated
+        }
+        withContext(ioDispatcher) {
+            staleFilesToDelete.forEach { file -> runCatching { file.delete() } }
+        }
+    }
+
+    suspend fun markAssembledVideoExported(
+        sceneIds: List<String>,
+        mediaStoreUri: String,
+    ) {
+        if (sceneIds.isEmpty()) return
+        val idSet = sceneIds.toSet()
+        mutateAndPersist { current ->
+            current.map { scene ->
+                if (scene.id in idSet && scene.assembledVideo != null) {
+                    scene.copy(
+                        assembledVideo = scene.assembledVideo.copy(
+                            isExportedToPhotos = true,
+                            exportedMediaStoreUri = mediaStoreUri,
+                        ),
+                    )
+                } else {
+                    scene
+                }
+            }
+        }
+    }
+
+    suspend fun deleteAssembledVideo(sceneIds: List<String>) {
+        if (sceneIds.isEmpty()) return
+        val idSet = sceneIds.toSet()
+        val filesToDelete = mutableSetOf<File>()
+        mutateAndPersist { current ->
+            val updated = current.map { scene ->
+                if (scene.id in idSet) {
+                    scene.assembledVideo?.let { rec ->
+                        filesToDelete.add(File(rec.filePath))
+                        rec.srtFilePath?.let { filesToDelete.add(File(it)) }
+                    }
+                    scene.copy(assembledVideo = null)
+                } else {
+                    scene
+                }
+            }
+            val stillReferencedPaths = updated.flatMap { s ->
+                listOfNotNull(s.assembledVideo?.filePath, s.assembledVideo?.srtFilePath)
+            }.toSet()
+            filesToDelete.removeAll { it.absolutePath in stillReferencedPaths }
+            updated
+        }
+        withContext(ioDispatcher) {
+            filesToDelete.forEach { file -> runCatching { file.delete() } }
+        }
+    }
+
     suspend fun deleteScene(sceneId: String) {
         deleteScenes(listOf(sceneId))
     }
@@ -904,15 +1003,26 @@ class SceneRepository(
     suspend fun deleteScenes(sceneIds: List<String>) {
         if (sceneIds.isEmpty()) return
         val idSet = sceneIds.toSet()
-        val filesToDelete = mutableListOf<File>()
+        val filesToDelete = mutableSetOf<File>()
         mutateAndPersist { current ->
+            val remaining = current.filterNot { it.id in idSet }
+            val stillReferencedAssembled = remaining.flatMap { s ->
+                listOfNotNull(s.assembledVideo?.filePath, s.assembledVideo?.srtFilePath)
+            }.toSet()
             current.filter { it.id in idSet }.forEach { scene ->
                 scene.takes.forEach { take ->
                     filesToDelete.add(File(take.filePath))
                 }
+                scene.assembledVideo?.let { rec ->
+                    if (rec.filePath !in stillReferencedAssembled) {
+                        filesToDelete.add(File(rec.filePath))
+                    }
+                    rec.srtFilePath?.takeIf { it !in stillReferencedAssembled }?.let {
+                        filesToDelete.add(File(it))
+                    }
+                }
             }
-            current.filterNot { it.id in idSet }
-                .mapIndexed { idx, scene -> scene.copy(sortOrder = idx) }
+            remaining.mapIndexed { idx, scene -> scene.copy(sortOrder = idx) }
         }
         withContext(ioDispatcher) {
             filesToDelete.forEach { file -> runCatching { file.delete() } }
@@ -920,10 +1030,14 @@ class SceneRepository(
     }
 
     suspend fun deleteAllScenes() {
-        val filesToDelete = mutableListOf<File>()
+        val filesToDelete = mutableSetOf<File>()
         mutateAndPersist { current ->
             current.forEach { scene ->
                 scene.takes.forEach { take -> filesToDelete.add(File(take.filePath)) }
+                scene.assembledVideo?.let { rec ->
+                    filesToDelete.add(File(rec.filePath))
+                    rec.srtFilePath?.let { filesToDelete.add(File(it)) }
+                }
             }
             emptyList()
         }
@@ -934,14 +1048,24 @@ class SceneRepository(
 
     suspend fun deleteScenesForProject(projectId: String) {
         val resolvedId = projectId.trim().ifBlank { VideoProject.DEFAULT_PROJECT_ID }
-        val filesToDelete = mutableListOf<File>()
+        val filesToDelete = mutableSetOf<File>()
         mutateAndPersist { current ->
+            val remaining = current.filterNot { it.resolvedProjectId == resolvedId }
+            val stillReferencedAssembled = remaining.flatMap { s ->
+                listOfNotNull(s.assembledVideo?.filePath, s.assembledVideo?.srtFilePath)
+            }.toSet()
             current.filter { it.resolvedProjectId == resolvedId }.forEach { scene ->
                 scene.takes.forEach { take -> filesToDelete.add(File(take.filePath)) }
+                scene.assembledVideo?.let { rec ->
+                    if (rec.filePath !in stillReferencedAssembled) {
+                        filesToDelete.add(File(rec.filePath))
+                    }
+                    rec.srtFilePath?.takeIf { it !in stillReferencedAssembled }?.let {
+                        filesToDelete.add(File(it))
+                    }
+                }
             }
-            current
-                .filterNot { it.resolvedProjectId == resolvedId }
-                .mapIndexed { idx, scene -> scene.copy(sortOrder = idx) }
+            remaining.mapIndexed { idx, scene -> scene.copy(sortOrder = idx) }
         }
         withContext(ioDispatcher) {
             filesToDelete.forEach { file -> runCatching { file.delete() } }

@@ -20,6 +20,9 @@ class WearProtocolTest {
                     endDirections = listOf("Hold grin"),
                     takeCount = 2,
                     nextTakeNumber = 3,
+                    parentSceneTitle = "Episode 1",
+                    shotNumber = 2,
+                    totalShotsInScene = 5,
                 ),
             ),
             updatedAtEpochMs = 123456L,
@@ -40,6 +43,10 @@ class WearProtocolTest {
             lastSavedTakeId = "take-2",
             lastSavedTakeName = "data-compression - Take 2.mp4",
             lastSavedDurationMs = 9500L,
+            isReviewStreaming = true,
+            walkInPhase = WearWalkInPhase.WALK_IN_NOW,
+            walkInRemainingMs = 0L,
+            walkInLeadInSeconds = 1.5f,
             updatedAtEpochMs = 999999L,
         )
 
@@ -59,11 +66,26 @@ class WearProtocolTest {
             WearProtocolCodec.commandFromMessage(WearPaths.CMD_RECORD_TOGGLE, null),
         ).isEqualTo(WearCommand.RecordToggle)
         assertThat(
+            WearProtocolCodec.commandFromMessage(WearPaths.CMD_CANCEL_RECORDING, null),
+        ).isEqualTo(WearCommand.CancelRecording)
+        assertThat(
             WearProtocolCodec.commandFromMessage(WearPaths.CMD_RESHOOT, null),
         ).isEqualTo(WearCommand.Reshoot)
         assertThat(
             WearProtocolCodec.commandFromMessage(WearPaths.CMD_DISCARD_AND_RESHOOT, null),
         ).isEqualTo(WearCommand.DiscardAndReshoot)
+        assertThat(
+            WearProtocolCodec.commandFromMessage(WearPaths.CMD_DISCARD_LAST_TAKE, null),
+        ).isEqualTo(WearCommand.DiscardLastTake)
+        assertThat(
+            WearProtocolCodec.commandFromMessage(WearPaths.CMD_KEEP_AND_RETAKE, null),
+        ).isEqualTo(WearCommand.KeepAndRetake)
+        assertThat(
+            WearProtocolCodec.commandFromMessage(WearPaths.CMD_REQUEST_REVIEW_REPLAY, null),
+        ).isEqualTo(WearCommand.RequestReviewReplay)
+        assertThat(
+            WearProtocolCodec.commandFromMessage(WearPaths.CMD_END_SHOOT, null),
+        ).isEqualTo(WearCommand.EndShoot)
         assertThat(
             WearProtocolCodec.commandFromMessage(WearPaths.CMD_NEXT_SCENE, null),
         ).isEqualTo(WearCommand.NextScene)

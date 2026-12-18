@@ -1,5 +1,6 @@
 package com.uppergrades.videoprodpro.domain
 
+import com.uppergrades.videoprodpro.data.AssembledVideoRecord
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.TimelineAction
 import com.uppergrades.videoprodpro.data.TimelineActionType
@@ -27,6 +28,17 @@ data class SceneScriptGroup(
 
     val nextFilmShot: Scene?
         get() = shots.firstOrNull { it.takes.isEmpty() } ?: shots.firstOrNull()
+
+    val latestAssembledVideo: AssembledVideoRecord?
+        get() = shots.mapNotNull { it.assembledVideo }.maxByOrNull { it.createdAtEpochMs }
+
+    val hasNewerTakesThanAssembly: Boolean
+        get() {
+            val assembledAt = latestAssembledVideo?.createdAtEpochMs ?: return false
+            return shots.any { shot ->
+                shot.takes.any { take -> take.createdAtEpochMs > assembledAt }
+            }
+        }
 }
 
 sealed interface SceneListEntry {
@@ -42,6 +54,15 @@ sealed interface SceneListEntry {
         val filmedCount: Int get() = shots.count { it.takes.isNotEmpty() }
         val totalWords: Int get() = shots.sumOf { it.wordCount }
         val totalTakes: Int get() = shots.sumOf { it.takes.size }
+        val latestAssembledVideo: AssembledVideoRecord?
+            get() = shots.mapNotNull { it.assembledVideo }.maxByOrNull { it.createdAtEpochMs }
+        val hasNewerTakesThanAssembly: Boolean
+            get() {
+                val assembledAt = latestAssembledVideo?.createdAtEpochMs ?: return false
+                return shots.any { shot ->
+                    shot.takes.any { take -> take.createdAtEpochMs > assembledAt }
+                }
+            }
     }
 
     data class SingleScene(
@@ -55,6 +76,37 @@ sealed interface SceneListEntry {
 object ScriptReaderFormatter {
 
     private val wordRegex = Regex("\\S+")
+    private val leadingShotPrefixRegex = Regex(
+        "^Shot\\s+[A-Za-z0-9_.-]+(?:\\s*[:\\-–—·|]\\s*|\\s*$)",
+        RegexOption.IGNORE_CASE,
+    )
+    private val leadingSeparatorRegex = Regex("^[\\s·:\\-–—|]+")
+
+    /**
+     * Strips redundant parent scene title and generic "Shot N" prefixes so multi-shot cards
+     * only show a distinct shot subtitle when one actually exists (returning null otherwise).
+     */
+    fun distinctShotLabel(
+        sceneTitle: String,
+        parentSceneTitle: String?,
+    ): String? {
+        var candidate = sceneTitle.trim()
+        if (candidate.isEmpty()) return null
+
+        val parent = parentSceneTitle?.trim().orEmpty()
+        if (parent.isNotEmpty()) {
+            if (candidate.equals(parent, ignoreCase = true)) return null
+            if (candidate.startsWith(parent, ignoreCase = true)) {
+                val afterParent = candidate.substring(parent.length)
+                if (afterParent.isEmpty() || leadingSeparatorRegex.containsMatchIn(afterParent)) {
+                    candidate = leadingSeparatorRegex.replaceFirst(afterParent, "").trim()
+                }
+            }
+        }
+
+        candidate = leadingShotPrefixRegex.replaceFirst(candidate, "").trim()
+        return candidate.ifEmpty { null }
+    }
 
     /**
      * Collapses multi-shot scenes into a single top-level [SceneListEntry.MultiShotScene] entry

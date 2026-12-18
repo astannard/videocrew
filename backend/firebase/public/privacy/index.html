@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — VideoCrew</title>
+  <meta name="description" content="VideoCrew Privacy Policy: 100% on-device video and audio production by UpperGrades.">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <nav class="nav">
+      <a class="brand" href="/">VideoCrew</a>
+      <div class="nav-links">
+        <a class="active" href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="mailto:support@videocrew.app">Support</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <article class="card">
+      <h1>VideoCrew Privacy Policy</h1>
+      <p class="meta">
+        <strong>Last updated:</strong> December 16, 2026 &middot;
+        <strong>Publisher:</strong> UpperGrades ("we", "us", "our") &middot;
+        <strong>App:</strong> VideoCrew (<code>com.uppergrades.videocrew</code>) for Android &amp; Wear OS &middot;
+        <strong>Contact:</strong> <a href="mailto:support@videocrew.app">support@videocrew.app</a>
+      </p>
+
+      <h2>1. The Short Version (Privacy by Design)</h2>
+      <p>VideoCrew is built for <strong>100% on-device video and audio production</strong>:</p>
+      <ul>
+        <li><strong>Your video recordings, audio tracks, intros, outros, music beds, and final exported videos never leave your device.</strong> All filming, teleprompting, auto-zoom, silence cropping, GPU color grading, loudness normalization, and caption rendering run locally on your phone.</li>
+        <li><strong>No ads and no data selling.</strong> We do not show third-party ads, sell personal data, or track you across other apps or websites.</li>
+        <li><strong>Only optional cloud features touch the network</strong> — specifically AI Script Generation, Google Play subscription verification, optional Google Drive script sync, and anonymous app analytics.</li>
+      </ul>
+
+      <h2>2. Information We Collect &amp; How It Is Used</h2>
+
+      <h3>A. Data That Stays Strictly On Your Device</h3>
+      <ul>
+        <li><strong>Videos, Audio &amp; Media Files:</strong> Recorded takes, imported intro/outro clips, background music tracks, exported <code>.mp4</code> videos, and <code>.srt</code> subtitle files are stored locally in app-private storage (excluded from cloud backup) or your device's Photos gallery (<code>Movies/VideoCrew</code>) when you choose to save them. We cannot see or access these files.</li>
+        <li><strong>Scripts, Projects &amp; Preferences:</strong> Your scenes, multi-shot scripts, custom Script Voices, project workspaces, and teleprompter settings are stored locally on your device.</li>
+        <li><strong>Wear OS Companion Data:</strong> If you pair a Wear OS watch, scene titles, recording controls, and temporary low-resolution viewfinder frames travel directly between your phone and watch over Google Play Services' encrypted local Wearable Data Layer — never to our servers.</li>
+        <li><strong>Optional Personal Gemini API Key (BYOK):</strong> If you enter your own Gemini API key in <em>Settings &rarr; Advanced</em>, it is stored locally on your device and sent only to Google's Gemini API when you request an AI script.</li>
+      </ul>
+
+      <h3>B. Data Processed When You Use Cloud Features</h3>
+      <ul>
+        <li><strong>Anonymous Account &amp; Device Anti-Abuse Identifier:</strong> To manage your 5 free Pro trial AI script runs and VideoCrew Pro subscription quota without forcing account registration, VideoCrew uses <strong>Firebase Anonymous Authentication</strong>, <strong>Firebase App Check (Google Play Integrity)</strong>, and a one-way <strong>SHA-256 hash</strong> of your app-scoped Android ID. We do not collect your name, email address, or phone number for core app usage.</li>
+        <li><strong>AI Script Prompts &amp; Script Text (Optional):</strong> When you use Managed Cloud AI Scripting (such as <em>AI Script Studio</em>, <em>Auto-Direct</em>, <em>Rewrites</em>, or <em>Opening Hooks</em>), the topic notes, script text, and voice/tone parameters you submit are sent over HTTPS to our Cloud Function proxy (hosted in <code>europe-west2</code>, London) and forwarded ephemerally to Google's Gemini API to generate your script. We do <strong>not</strong> permanently store your script prompts or generated scripts on our servers, and we do not use your scripts to train AI models.</li>
+        <li><strong>Subscriptions &amp; Purchase Receipts:</strong> VideoCrew Pro subscriptions are processed exclusively by <strong>Google Play Billing</strong>. We receive non-financial purchase tokens and subscription status notifications from Google Play to verify your entitlement and sync your monthly AI script quota in Cloud Firestore. We never receive or store your credit card or payment details.</li>
+        <li><strong>Optional Google Drive Sync (VideoCrew Pro):</strong> If you explicitly connect Google Drive, VideoCrew requests read-only access (<code>drive.readonly</code>) solely to list and import script files (<code>.txt</code>, <code>.md</code>, <code>.vpml</code>, <code>.xml</code>, <code>.zip</code>) from your chosen <code>VideoCrew</code> folder and its first-level project subfolders. Files are imported locally onto your device and are never uploaded to VideoCrew servers. VideoCrew's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/workspace/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</li>
+        <li><strong>Product Analytics:</strong> We use <strong>Firebase Analytics</strong> to record high-level, non-personal product events (such as trial runs used and upgrade funnel events) so we can understand feature usage and improve the app.</li>
+      </ul>
+
+      <h2>3. Device Permissions We Request</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Permission</th>
+            <th>Why We Need It</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Camera</strong> (<code>CAMERA</code>)</td>
+            <td>Record video takes in the teleprompter studio and stream the live rear-camera viewfinder to your paired Wear OS watch.</td>
+          </tr>
+          <tr>
+            <td><strong>Microphone</strong> (<code>RECORD_AUDIO</code>)</td>
+            <td>Record voice audio with your takes, drive the live mic VU meter, and detect silence for auto-stop and silence cropping.</td>
+          </tr>
+          <tr>
+            <td><strong>Bluetooth / Audio Settings</strong> (<code>BLUETOOTH_CONNECT</code>, <code>MODIFY_AUDIO_SETTINGS</code>)</td>
+            <td>Detect and route audio from external Bluetooth or USB wireless microphones (such as DJI Mic or R&Oslash;DE Wireless).</td>
+          </tr>
+          <tr>
+            <td><strong>Internet</strong> (<code>INTERNET</code>)</td>
+            <td>Optional Managed Cloud AI scripting, Google Play Billing verification, optional Google Drive script sync, and anonymous analytics.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h2>4. Third-Party Service Providers</h2>
+      <ul>
+        <li><strong>Google Play Billing</strong> — subscription checkout and renewals (<a href="https://policies.google.com/privacy">Google Privacy Policy</a>)</li>
+        <li><strong>Firebase (Google Cloud — <code>europe-west2</code>)</strong> — Anonymous Auth, Cloud Firestore (entitlement &amp; quota counters), Cloud Functions, App Check (Play Integrity), and Firebase Analytics (<a href="https://firebase.google.com/support/privacy">Firebase Privacy &amp; Security</a>)</li>
+        <li><strong>Google Gemini API</strong> — ephemeral AI script generation when you tap an AI scripting action</li>
+        <li><strong>Google Drive API</strong> — optional read-only script import when explicitly connected by you</li>
+      </ul>
+
+      <h2 id="data-deletion">5. Data Retention &amp; Deletion</h2>
+      <ul>
+        <li><strong>On-device data:</strong> Delete individual takes, assembled videos, scenes, projects, or uninstall VideoCrew at any time to permanently erase all local data. Videos you explicitly saved to Photos remain in your device gallery until you delete them there.</li>
+        <li><strong>Server-side entitlement &amp; quota records:</strong> Anonymous Firebase UID entitlement documents and hashed trial counters are retained while your subscription or trial record is active so we can honor purchases and prevent trial abuse.</li>
+        <li><strong>Requesting data deletion:</strong> To request deletion of your anonymous cloud entitlement record or any support correspondence, email <a href="mailto:support@videocrew.app?subject=VideoCrew%20Data%20Deletion%20Request">support@videocrew.app</a> with the subject <em>"VideoCrew Data Deletion Request"</em>. You can also disconnect Google Drive access at any time from VideoCrew's Drive sheet or your <a href="https://myaccount.google.com/permissions">Google Account Third-Party Access</a> settings.</li>
+      </ul>
+
+      <h2>6. Children's Privacy</h2>
+      <p>VideoCrew is not directed to children under 13 (or the applicable age of digital consent in your country, such as 16 in parts of the EEA/UK). We do not knowingly collect personal information from children.</p>
+
+      <h2>7. Your Privacy Rights (UK, EEA &amp; US/California)</h2>
+      <p>Depending on where you live (including under UK GDPR, EU GDPR, and CCPA/CPRA), you may have the right to access, correct, export, or request deletion of data associated with you, and to object to or restrict certain processing. Contact <a href="mailto:support@videocrew.app">support@videocrew.app</a> and we will respond within 30 days.</p>
+
+      <h2>8. Changes to This Policy</h2>
+      <p>We may update this Privacy Policy as VideoCrew evolves. The "Last updated" date at the top reflects the latest version, and material changes will be noted in the app or on this page.</p>
+
+      <h2>9. Contact Us</h2>
+      <p>
+        <strong>UpperGrades</strong><br>
+        Email: <a href="mailto:support@videocrew.app">support@videocrew.app</a>
+      </p>
+    </article>
+  </main>
+
+  <footer>
+    &copy; 2026 UpperGrades &middot; <a href="/">VideoCrew</a> &middot; <a href="/terms">Terms of Service</a>
+  </footer>
+</body>
+</html>

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentSender
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.BuildConfig
@@ -18,11 +19,14 @@ import com.uppergrades.videoprodpro.billing.ShotEditAllowance
 import com.uppergrades.videoprodpro.billing.TrialTimeSavedEstimator
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
 import com.uppergrades.videoprodpro.camera.AssemblyInputClip
+import com.uppergrades.videoprodpro.data.AssembledVideoRecord
 import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
 import com.uppergrades.videoprodpro.data.IntroClip
 import com.uppergrades.videoprodpro.data.MergeShotOutcome
 import com.uppergrades.videoprodpro.data.MusicTrack
 import com.uppergrades.videoprodpro.data.OutroClip
+import com.uppergrades.videoprodpro.data.SavedAssemblySettings
+import com.uppergrades.videoprodpro.data.SavedShotTrim
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.ScriptVoice
 import com.uppergrades.videoprodpro.data.SplitShotOutcome
@@ -42,6 +46,9 @@ import com.uppergrades.videoprodpro.domain.DriveAuthResult
 import com.uppergrades.videoprodpro.domain.DriveFolder
 import com.uppergrades.videoprodpro.domain.DriveScriptCandidate
 import com.uppergrades.videoprodpro.domain.DriveSyncItemStatus
+import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitlePosition
+import com.uppergrades.videoprodpro.domain.HookTitleStyle
 import com.uppergrades.videoprodpro.domain.HookVariation
 import com.uppergrades.videoprodpro.domain.ManagedAiQuotaExceededException
 import com.uppergrades.videoprodpro.domain.ScriptMarkupParser
@@ -75,6 +82,7 @@ import kotlinx.coroutines.withContext
 
 data class AssemblyShotOption(
     val sceneId: String,
+    val takeId: String = "",
     val title: String,
     val spokenScript: String,
     val shotNumber: Int?,
@@ -86,6 +94,7 @@ data class AssemblyShotOption(
     val startHoldSeconds: Float,
     val endHoldSeconds: Float,
     val preserveSilence: Boolean,
+    val walkInLeadInMs: Long = 0L,
     val autoTrimStartMs: Long = 0L,
     val autoTrimEndMs: Long = durationMs,
     val customTrimStartMs: Long? = null,
@@ -125,6 +134,7 @@ sealed interface SceneAssemblyUiState {
         val matchAudioLoudness: Boolean = true,
         val windFilterEnabled: Boolean = false,
         val burnCaptions: Boolean = false,
+        val hookTitle: HookTitleConfig = HookTitleConfig(),
         val showProPolishExportPrompt: Boolean = false,
     ) : SceneAssemblyUiState {
         val proPolishSummary: com.uppergrades.videoprodpro.billing.AssemblyProPolishSummary
@@ -139,6 +149,8 @@ sealed interface SceneAssemblyUiState {
                 burnCaptions = burnCaptions,
                 hasIntro = selectedIntroId != null,
                 hasOutro = selectedOutroId != null,
+                hasHookTitle = hookTitle.isActive,
+                hasHookTitleBehindPerson = hookTitle.isActive && hookTitle.placeBehindPerson,
             )
     }
     data class InProgress(
@@ -148,6 +160,8 @@ sealed interface SceneAssemblyUiState {
     ) : SceneAssemblyUiState
     data class Completed(
         val result: AssembledVideoResult,
+        val sceneIds: List<String> = emptyList(),
+        val fileSizeBytes: Long = 0L,
         val isExportedToPhotos: Boolean = false,
         val exportedMediaStoreUri: String? = null,
         val showMilestoneProNudge: Boolean = false,
@@ -614,10 +628,21 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         if (_assemblyUiState.value is SceneAssemblyUiState.InProgress) return
 
+        val saved = scenesToAssemble.firstNotNullOfOrNull { it.assemblySettings }
+        val excludedIdSet = saved?.excludedSceneIds?.toSet().orEmpty()
+        val savedTrims = saved?.customTrimsByTakeId.orEmpty()
+
         val options = scenesToAssemble.mapNotNull { shot ->
             val preferredTake = pickPreferredTake(shot) ?: return@mapNotNull null
+            val savedTrim = savedTrims[preferredTake.id]?.let { trim ->
+                val maxDur = preferredTake.durationMs.coerceAtLeast(1L)
+                val safeStart = trim.startMs.coerceIn(0L, maxDur)
+                val safeEnd = trim.endMs.coerceIn(safeStart, maxDur)
+                if (safeEnd > safeStart) SavedShotTrim(safeStart, safeEnd) else null
+            }
             AssemblyShotOption(
                 sceneId = shot.id,
+                takeId = preferredTake.id,
                 title = shot.title,
                 spokenScript = shot.spokenScript,
                 shotNumber = shot.shotNumber,
@@ -629,10 +654,20 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 startHoldSeconds = shot.startHoldSeconds,
                 endHoldSeconds = shot.endHoldSeconds,
                 preserveSilence = shot.preserveSilence || shot.wordCount == 0,
+                walkInLeadInMs = preferredTake.walkInLeadInMs,
                 autoTrimStartMs = 0L,
                 autoTrimEndMs = preferredTake.durationMs,
-                included = true,
+                customTrimStartMs = savedTrim?.startMs,
+                customTrimEndMs = savedTrim?.endMs,
+                included = shot.id !in excludedIdSet,
             )
+        }.let { list ->
+            // Ensure at least one shot starts included if every previously saved shot was excluded
+            if (list.isNotEmpty() && list.none { it.included }) {
+                list.map { it.copy(included = true) }
+            } else {
+                list
+            }
         }
 
         if (options.isEmpty()) {
@@ -643,44 +678,89 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val currentSettings = settings.value
         val currentProject = activeProject.value
         val hasProPolish = hasStudioPolishProNow()
-        val initialCutTightness = CutTightness.fromKey(currentSettings.defaultCutTightness)
+        val initialCutTightness = CutTightness.fromKey(
+            saved?.cutTightnessKey ?: currentSettings.defaultCutTightness,
+        )
         val shouldAnalyzeColors = options.size >= 2
-        val defaultIntroId = if (hasProPolish) {
+        val resolvedIntroId = if (saved != null) {
+            saved.selectedIntroId?.takeIf { id -> intros.value.any { it.id == id } }
+        } else if (hasProPolish) {
             currentProject.defaultIntroId?.takeIf { id -> intros.value.any { it.id == id } }
         } else {
             null
         }
-        val defaultOutroId = if (hasProPolish) {
+        val resolvedOutroId = if (saved != null) {
+            saved.selectedOutroId?.takeIf { id -> outros.value.any { it.id == id } }
+        } else if (hasProPolish) {
             currentProject.defaultOutroId?.takeIf { id -> outros.value.any { it.id == id } }
         } else {
             null
         }
-        val defaultMusicId = if (hasProPolish) {
+        val resolvedMusicId = if (saved != null) {
+            saved.selectedMusicId?.takeIf { id -> musicTracks.value.any { it.id == id } }
+        } else if (hasProPolish) {
             currentProject.defaultMusicId?.takeIf { id -> musicTracks.value.any { it.id == id } }
         } else {
             null
+        }
+        val restoredHookTitle = if (saved != null) {
+            HookTitleConfig(
+                enabled = saved.hookTitleEnabled,
+                text = saved.hookTitleText
+                    .ifBlank { sceneGroupTitle.trim() }
+                    .take(HookTitleConfig.MAX_CHARS),
+                textColorArgb = saved.hookTitleColorArgb,
+                style = HookTitleStyle.fromKey(saved.hookTitleStyleKey),
+                position = HookTitlePosition.fromKey(saved.hookTitlePositionKey),
+                durationMs = saved.hookTitleDurationMs.coerceIn(
+                    HookTitleConfig.MIN_DURATION_MS,
+                    HookTitleConfig.MAX_DURATION_MS,
+                ),
+                fontSizeScale = saved.hookTitleFontSizeScale.coerceIn(
+                    HookTitleConfig.MIN_FONT_SIZE_SCALE,
+                    HookTitleConfig.MAX_FONT_SIZE_SCALE,
+                ),
+                placeBehindPerson = saved.hookTitleBehindPerson,
+            )
+        } else {
+            HookTitleConfig(
+                enabled = false,
+                text = sceneGroupTitle.trim().take(HookTitleConfig.MAX_CHARS),
+                textColorArgb = currentSettings.defaultHookTitleColorArgb,
+                style = HookTitleStyle.fromKey(currentSettings.defaultHookTitleStyle),
+                position = HookTitlePosition.UPPER,
+                durationMs = HookTitleConfig.DEFAULT_DURATION_MS,
+            )
         }
         cachedShotColorProfiles = emptyMap()
         cachedShotAudioEnvelopes = emptyMap()
         _assemblyUiState.value = SceneAssemblyUiState.Configuring(
             sceneTitle = sceneGroupTitle,
             shots = options,
-            autoCropSilence = true,
+            autoCropSilence = saved?.autoCropSilence ?: true,
             cutTightness = initialCutTightness,
-            skinRednessReduction = if (hasProPolish) currentSettings.defaultSkinRednessReduction else 0f,
-            warmth = if (hasProPolish) currentSettings.defaultColorWarmth else 0f,
-            matchColorAcrossShots = hasProPolish && shouldAnalyzeColors,
+            skinRednessReduction = (saved?.skinRednessReduction
+                ?: if (hasProPolish) currentSettings.defaultSkinRednessReduction else 0f)
+                .coerceIn(0f, 1f),
+            warmth = (saved?.warmth
+                ?: if (hasProPolish) currentSettings.defaultColorWarmth else 0f)
+                .coerceIn(-1f, 1f),
+            matchColorAcrossShots = (saved?.matchColorAcrossShots ?: hasProPolish) && shouldAnalyzeColors,
             shotColorCorrections = emptyMap(),
             isAnalyzingShotColors = shouldAnalyzeColors,
             isAnalyzingTrims = true,
-            previewSceneId = options.firstOrNull()?.sceneId,
-            selectedIntroId = defaultIntroId,
-            selectedOutroId = defaultOutroId,
-            selectedMusicId = defaultMusicId,
-            musicVolume = currentSettings.defaultMusicVolume,
-            matchAudioLoudness = if (hasProPolish) currentSettings.defaultMatchAudioLoudness else false,
-            windFilterEnabled = if (hasProPolish) currentSettings.defaultWindFilterEnabled else false,
-            burnCaptions = if (hasProPolish) currentSettings.defaultBurnCaptions else false,
+            previewSceneId = options.firstOrNull { it.included }?.sceneId ?: options.firstOrNull()?.sceneId,
+            selectedIntroId = resolvedIntroId,
+            selectedOutroId = resolvedOutroId,
+            selectedMusicId = resolvedMusicId,
+            musicVolume = (saved?.musicVolume ?: currentSettings.defaultMusicVolume).coerceIn(0.05f, 0.8f),
+            matchAudioLoudness = saved?.matchAudioLoudness
+                ?: if (hasProPolish) currentSettings.defaultMatchAudioLoudness else false,
+            windFilterEnabled = saved?.windFilterEnabled
+                ?: if (hasProPolish) currentSettings.defaultWindFilterEnabled else false,
+            burnCaptions = saved?.burnCaptions
+                ?: if (hasProPolish) currentSettings.defaultBurnCaptions else false,
+            hookTitle = restoredHookTitle,
             showProPolishExportPrompt = false,
         )
 
@@ -741,9 +821,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 endHoldSeconds = shot.endHoldSeconds,
                 cutTightness = cutTightness,
             )
+            val protectedStartMs = if (shot.walkInLeadInMs > 0L) 0L else detected.startMs
             shot.copy(
                 durationMs = detected.totalDurationMs,
-                autoTrimStartMs = detected.startMs,
+                autoTrimStartMs = protectedStartMs,
                 autoTrimEndMs = detected.endMs,
             )
         } else {
@@ -976,6 +1057,85 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         _assemblyUiState.value = current.copy(burnCaptions = !current.burnCaptions)
     }
 
+    fun toggleHookTitle() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val nextEnabled = !current.hookTitle.enabled
+        val prefilledText = if (nextEnabled && current.hookTitle.text.isBlank()) {
+            current.sceneTitle.trim().take(HookTitleConfig.MAX_CHARS)
+        } else {
+            current.hookTitle.text
+        }
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                enabled = nextEnabled,
+                text = prefilledText,
+            ),
+        )
+    }
+
+    fun updateHookTitleText(text: String) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                text = text.take(HookTitleConfig.MAX_CHARS),
+            ),
+        )
+    }
+
+    fun updateHookTitleColor(argb: Long) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(textColorArgb = argb),
+        )
+    }
+
+    fun updateHookTitleStyle(style: HookTitleStyle) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(style = style),
+        )
+    }
+
+    fun updateHookTitlePosition(position: HookTitlePosition) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(position = position),
+        )
+    }
+
+    fun updateHookTitleDuration(durationMs: Long) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                durationMs = durationMs.coerceIn(
+                    HookTitleConfig.MIN_DURATION_MS,
+                    HookTitleConfig.MAX_DURATION_MS,
+                ),
+            ),
+        )
+    }
+
+    fun updateHookTitleFontSizeScale(scale: Float) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                fontSizeScale = scale.coerceIn(
+                    HookTitleConfig.MIN_FONT_SIZE_SCALE,
+                    HookTitleConfig.MAX_FONT_SIZE_SCALE,
+                ),
+            ),
+        )
+    }
+
+    fun toggleHookTitleBehindPerson() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                placeBehindPerson = !current.hookTitle.placeBehindPerson,
+            ),
+        )
+    }
+
     fun toggleShotPreserveSilence(sceneId: String) {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
         _assemblyUiState.value = current.copy(
@@ -1022,12 +1182,58 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private fun buildSavedAssemblySettings(
+        state: SceneAssemblyUiState.Configuring,
+    ): SavedAssemblySettings {
+        val trimsByTakeId = state.shots.mapNotNull { shot ->
+            val start = shot.customTrimStartMs
+            val end = shot.customTrimEndMs
+            if (shot.takeId.isNotBlank() && start != null && end != null && end > start) {
+                shot.takeId to SavedShotTrim(startMs = start, endMs = end)
+            } else {
+                null
+            }
+        }.toMap()
+        return SavedAssemblySettings(
+            autoCropSilence = state.autoCropSilence,
+            cutTightnessKey = state.cutTightness.key,
+            skinRednessReduction = state.skinRednessReduction,
+            warmth = state.warmth,
+            matchColorAcrossShots = state.matchColorAcrossShots,
+            selectedIntroId = state.selectedIntroId,
+            selectedOutroId = state.selectedOutroId,
+            selectedMusicId = state.selectedMusicId,
+            musicVolume = state.musicVolume,
+            matchAudioLoudness = state.matchAudioLoudness,
+            windFilterEnabled = state.windFilterEnabled,
+            burnCaptions = state.burnCaptions,
+            hookTitleEnabled = state.hookTitle.enabled,
+            hookTitleText = state.hookTitle.text,
+            hookTitleColorArgb = state.hookTitle.textColorArgb,
+            hookTitleStyleKey = state.hookTitle.style.key,
+            hookTitlePositionKey = state.hookTitle.position.key,
+            hookTitleDurationMs = state.hookTitle.durationMs,
+            hookTitleFontSizeScale = state.hookTitle.fontSizeScale,
+            hookTitleBehindPerson = state.hookTitle.placeBehindPerson,
+            excludedSceneIds = state.shots.filterNot { it.included }.map { it.sceneId },
+            customTrimsByTakeId = trimsByTakeId,
+        )
+    }
+
     fun dismissAssemblyOptions() {
         shotColorAnalysisJob?.cancel()
         shotColorAnalysisJob = null
         shotTrimAnalysisJob?.cancel()
         shotTrimAnalysisJob = null
-        if (_assemblyUiState.value is SceneAssemblyUiState.Configuring) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring
+        if (current != null) {
+            val sceneIds = current.shots.map { it.sceneId }
+            val flagsBySceneId = current.shots.associate { it.sceneId to it.preserveSilence }
+            val savedSettings = buildSavedAssemblySettings(current)
+            viewModelScope.launch {
+                sceneRepository.updatePreserveSilenceFlags(flagsBySceneId)
+                sceneRepository.saveAssemblySettings(sceneIds, savedSettings)
+            }
             _assemblyUiState.value = SceneAssemblyUiState.Idle
         }
     }
@@ -1077,7 +1283,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         shotTrimAnalysisJob?.cancel()
         shotTrimAnalysisJob = null
 
+        val sceneIds = current.shots.map { it.sceneId }
         val flagsBySceneId = current.shots.associate { it.sceneId to it.preserveSilence }
+        val savedSettings = buildSavedAssemblySettings(current)
         val colorGrade = if (applyProPolish) {
             VideoColorGrade(
                 skinRednessReduction = current.skinRednessReduction,
@@ -1088,6 +1296,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             sceneRepository.updatePreserveSilenceFlags(flagsBySceneId)
+            sceneRepository.saveAssemblySettings(sceneIds, savedSettings)
             if (applyProPolish) {
                 preferencesRepository.updateAssemblyColorGrade(
                     skinRednessReduction = colorGrade.clampedSkinRedness,
@@ -1100,6 +1309,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     burnCaptions = current.burnCaptions,
                     cutTightnessKey = current.cutTightness.key,
                 )
+                if (current.hookTitle.isActive) {
+                    preferencesRepository.updateHookTitleDefaults(
+                        colorArgb = current.hookTitle.textColorArgb,
+                        styleKey = current.hookTitle.style.key,
+                    )
+                }
             } else {
                 val existing = settings.value
                 preferencesRepository.updateAssemblyAudioAndCaptionPrefs(
@@ -1121,6 +1336,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 startHoldSeconds = shot.startHoldSeconds,
                 endHoldSeconds = shot.endHoldSeconds,
                 preserveSilence = shot.preserveSilence,
+                walkInLeadInMs = shot.walkInLeadInMs,
                 explicitTrimStartMs = shot.customTrimStartMs,
                 explicitTrimEndMs = shot.customTrimEndMs,
                 shotColorCorrection = if (shouldMatchColors) {
@@ -1148,6 +1364,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
         startAssembly(
             sceneGroupTitle = current.sceneTitle,
+            sceneIds = current.shots.map { it.sceneId },
             clips = clips,
             autoCropSilence = current.autoCropSilence,
             cutTightness = current.cutTightness,
@@ -1160,6 +1377,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             matchAudioLoudness = applyProPolish && current.matchAudioLoudness,
             windFilterEnabled = applyProPolish && current.windFilterEnabled,
             burnCaptions = applyProPolish && current.burnCaptions,
+            hookTitle = if (applyProPolish) current.hookTitle else HookTitleConfig(),
             exportSrt = applyProPolish,
         )
     }
@@ -1185,6 +1403,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 startHoldSeconds = shot.startHoldSeconds,
                 endHoldSeconds = shot.endHoldSeconds,
                 preserveSilence = shot.preserveSilence || shot.wordCount == 0,
+                walkInLeadInMs = preferredTake.walkInLeadInMs,
             )
         }
 
@@ -1197,6 +1416,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val hasProPolish = hasStudioPolishProNow()
         startAssembly(
             sceneGroupTitle = sceneGroupTitle,
+            sceneIds = scenesToAssemble.map { it.id },
             clips = clips,
             autoCropSilence = autoCropSilence,
             cutTightness = CutTightness.fromKey(currentSettings.defaultCutTightness),
@@ -1211,6 +1431,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun startAssembly(
         sceneGroupTitle: String,
+        sceneIds: List<String>,
         clips: List<AssemblyInputClip>,
         autoCropSilence: Boolean,
         cutTightness: CutTightness = CutTightness.DEFAULT,
@@ -1223,6 +1444,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         matchAudioLoudness: Boolean = true,
         windFilterEnabled: Boolean = false,
         burnCaptions: Boolean = false,
+        hookTitle: HookTitleConfig = HookTitleConfig(),
         exportSrt: Boolean = true,
     ) {
         val outputFile = takeStorageManager.createAssembledOutputFile(sceneGroupTitle)
@@ -1253,6 +1475,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     matchAudioLoudness = matchAudioLoudness,
                     windFilterEnabled = windFilterEnabled,
                     burnCaptions = burnCaptions,
+                    hookTitle = hookTitle,
                     exportSrt = exportSrt,
                     onProgress = { p ->
                         _assemblyUiState.value = SceneAssemblyUiState.InProgress(
@@ -1262,6 +1485,26 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     },
                 )
+                val fileSizeBytes = File(result.filePath).length().coerceAtLeast(0L)
+                if (sceneIds.isNotEmpty()) {
+                    sceneRepository.saveAssembledVideo(
+                        sceneIds = sceneIds,
+                        record = AssembledVideoRecord(
+                            filePath = result.filePath,
+                            displayName = result.displayName,
+                            sceneTitle = result.sceneTitle,
+                            durationMs = result.totalDurationMs,
+                            fileSizeBytes = fileSizeBytes,
+                            clipCount = result.clipCount,
+                            createdAtEpochMs = System.currentTimeMillis(),
+                            isExportedToPhotos = false,
+                            exportedMediaStoreUri = null,
+                            srtFilePath = result.srtFilePath,
+                            srtDisplayName = result.srtDisplayName,
+                            captionCount = result.captionCount,
+                        ),
+                    )
+                }
                 val exportCount = preferencesRepository.incrementCompletedAssembledExportsCount()
                 val currentSettings = preferencesRepository.getSettings()
                 val showMilestoneNudge = ProTrialPolicy.shouldShowExportMilestoneNudge(
@@ -1271,6 +1514,8 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 _assemblyUiState.value = SceneAssemblyUiState.Completed(
                     result = result,
+                    sceneIds = sceneIds,
+                    fileSizeBytes = fileSizeBytes,
                     showMilestoneProNudge = showMilestoneNudge,
                     completedExportNumber = exportCount,
                 )
@@ -1278,9 +1523,74 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 _assemblyUiState.value = SceneAssemblyUiState.Idle
                 _messages.tryEmit("Video assembly cancelled")
             } catch (e: Exception) {
+                Log.e("ScenesViewModel", "Scene video assembly failed", e)
                 _assemblyUiState.value = SceneAssemblyUiState.Idle
-                _messages.tryEmit("Assembly failed: ${e.localizedMessage ?: "Unknown error"}")
+                val rootCause = generateSequence<Throwable>(e.cause) { it.cause }
+                    .lastOrNull()
+                    ?.localizedMessage
+                    ?.takeIf { it.isNotBlank() && it != e.localizedMessage }
+                val detail = buildString {
+                    append(e.localizedMessage ?: "Unknown error")
+                    if (rootCause != null) {
+                        append(" (")
+                        append(rootCause)
+                        append(")")
+                    }
+                }
+                _messages.tryEmit("Assembly failed: $detail")
             }
+        }
+    }
+
+    fun openSavedAssembledVideo(
+        sceneIds: List<String>,
+        record: AssembledVideoRecord,
+    ) {
+        val file = File(record.filePath)
+        if (!file.exists() || file.length() <= 0L) {
+            viewModelScope.launch {
+                sceneRepository.deleteAssembledVideo(sceneIds)
+                _messages.tryEmit("Saved assembled video file is no longer on this device")
+            }
+            return
+        }
+        val srtPath = record.srtFilePath?.takeIf { File(it).exists() }
+        _assemblyUiState.value = SceneAssemblyUiState.Completed(
+            result = AssembledVideoResult(
+                filePath = record.filePath,
+                displayName = record.displayName,
+                sceneTitle = record.sceneTitle,
+                clipCount = record.clipCount,
+                totalDurationMs = record.durationMs,
+                trimmedSilenceMs = 0L,
+                srtFilePath = srtPath,
+                srtDisplayName = if (srtPath != null) record.srtDisplayName else null,
+                captionCount = if (srtPath != null) record.captionCount else 0,
+            ),
+            sceneIds = sceneIds,
+            fileSizeBytes = file.length().coerceAtLeast(record.fileSizeBytes),
+            isExportedToPhotos = record.isExportedToPhotos,
+            exportedMediaStoreUri = record.exportedMediaStoreUri,
+            showMilestoneProNudge = false,
+            completedExportNumber = 0,
+        )
+    }
+
+    fun deleteAssembledVideo(sceneIds: List<String>) {
+        viewModelScope.launch {
+            val current = _assemblyUiState.value
+            val wasExported = (current as? SceneAssemblyUiState.Completed)?.isExportedToPhotos == true
+            sceneRepository.deleteAssembledVideo(sceneIds)
+            if (current is SceneAssemblyUiState.Completed) {
+                _assemblyUiState.value = SceneAssemblyUiState.Idle
+            }
+            _messages.tryEmit(
+                if (wasExported) {
+                    "Deleted local assembled video (Photos copy stays safe)"
+                } else {
+                    "Deleted assembled video"
+                },
+            )
         }
     }
 
@@ -1298,6 +1608,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             )
             res.onSuccess { exportedUri ->
                 val current = _assemblyUiState.value
+                val sceneIds = (current as? SceneAssemblyUiState.Completed)?.sceneIds.orEmpty()
+                if (sceneIds.isNotEmpty()) {
+                    sceneRepository.markAssembledVideoExported(sceneIds, exportedUri.toString())
+                }
                 if (current is SceneAssemblyUiState.Completed && current.result.filePath == result.filePath) {
                     _assemblyUiState.value = current.copy(
                         isExportedToPhotos = true,

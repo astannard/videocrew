@@ -25,6 +25,7 @@ class PreferencesRepository(private val context: Context) {
         val SCROLL_SPEED = floatPreferencesKey("scroll_speed_px_per_sec")
         val FONT_SIZE = floatPreferencesKey("font_size_sp")
         val COUNTDOWN_SECONDS = intPreferencesKey("countdown_seconds")
+        val WALK_IN_HOOK_SECONDS = floatPreferencesKey("walk_in_hook_seconds")
         val DIRECTION_DISPLAY_SECONDS = floatPreferencesKey("direction_display_seconds")
         val OVERLAY_OPACITY = floatPreferencesKey("overlay_opacity")
         val MIRROR_FRONT = booleanPreferencesKey("mirror_front_recording")
@@ -39,6 +40,8 @@ class PreferencesRepository(private val context: Context) {
         val DEFAULT_WIND_FILTER_ENABLED = booleanPreferencesKey("default_wind_filter_enabled")
         val DEFAULT_MUSIC_VOLUME = floatPreferencesKey("default_music_volume")
         val DEFAULT_BURN_CAPTIONS = booleanPreferencesKey("default_burn_captions")
+        val DEFAULT_HOOK_TITLE_COLOR_ARGB = longPreferencesKey("default_hook_title_color_argb")
+        val DEFAULT_HOOK_TITLE_STYLE = stringPreferencesKey("default_hook_title_style")
         val DEFAULT_CUT_TIGHTNESS = stringPreferencesKey("default_cut_tightness")
         val AI_ENGINE_MODE = stringPreferencesKey("ai_engine_mode")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
@@ -60,6 +63,7 @@ class PreferencesRepository(private val context: Context) {
             scrollSpeedPxPerSec = prefs[Keys.SCROLL_SPEED] ?: 90f,
             fontSizeSp = prefs[Keys.FONT_SIZE] ?: 32f,
             countdownSeconds = prefs[Keys.COUNTDOWN_SECONDS] ?: 3,
+            walkInHookSeconds = (prefs[Keys.WALK_IN_HOOK_SECONDS] ?: 0f).coerceIn(0f, 5f),
             directionDisplaySeconds = prefs[Keys.DIRECTION_DISPLAY_SECONDS] ?: 3.0f,
             overlayOpacity = prefs[Keys.OVERLAY_OPACITY] ?: 0.45f,
             mirrorFrontRecording = prefs[Keys.MIRROR_FRONT] ?: true,
@@ -89,6 +93,10 @@ class PreferencesRepository(private val context: Context) {
             defaultMusicVolume = (prefs[Keys.DEFAULT_MUSIC_VOLUME] ?: 0.25f)
                 .coerceIn(0.05f, 0.8f),
             defaultBurnCaptions = prefs[Keys.DEFAULT_BURN_CAPTIONS] ?: false,
+            defaultHookTitleColorArgb = prefs[Keys.DEFAULT_HOOK_TITLE_COLOR_ARGB]
+                ?: com.uppergrades.videoprodpro.domain.HookTitleConfig.DEFAULT_OFF_WHITE_ARGB,
+            defaultHookTitleStyle = prefs[Keys.DEFAULT_HOOK_TITLE_STYLE]
+                ?: com.uppergrades.videoprodpro.domain.HookTitleStyle.CINEMA_3D.key,
             defaultCutTightness = prefs[Keys.DEFAULT_CUT_TIGHTNESS]
                 ?: TeleprompterSettings.DEFAULT_CUT_TIGHTNESS,
             aiEngineMode = prefs[Keys.AI_ENGINE_MODE] ?: TeleprompterSettings.DEFAULT_AI_ENGINE_MODE,
@@ -128,6 +136,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun updateCountdownSeconds(seconds: Int) {
         context.teleprompterDataStore.edit { it[Keys.COUNTDOWN_SECONDS] = seconds.coerceIn(0, 15) }
+    }
+
+    suspend fun updateWalkInHookSeconds(seconds: Float) {
+        context.teleprompterDataStore.edit { it[Keys.WALK_IN_HOOK_SECONDS] = seconds.coerceIn(0f, 5f) }
     }
 
     suspend fun updateDirectionDisplaySeconds(seconds: Float) {
@@ -196,6 +208,16 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.DEFAULT_MUSIC_VOLUME] = musicVolume.coerceIn(0.05f, 0.8f)
             it[Keys.DEFAULT_BURN_CAPTIONS] = burnCaptions
             it[Keys.DEFAULT_CUT_TIGHTNESS] = cutTightnessKey
+        }
+    }
+
+    suspend fun updateHookTitleDefaults(
+        colorArgb: Long,
+        styleKey: String,
+    ) {
+        context.teleprompterDataStore.edit {
+            it[Keys.DEFAULT_HOOK_TITLE_COLOR_ARGB] = colorArgb
+            it[Keys.DEFAULT_HOOK_TITLE_STYLE] = styleKey
         }
     }
 

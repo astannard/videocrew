@@ -76,7 +76,12 @@ class PhoneWearSyncManager(private val context: Context) {
                 return
             }
             WearCommand.StartPreview -> isPreviewRequestedByWatch = true
-            WearCommand.StopPreview -> isPreviewRequestedByWatch = false
+            WearCommand.StopPreview,
+            WearCommand.EndShoot,
+            WearCommand.CancelRecording,
+            WearCommand.DiscardLastTake,
+            WearCommand.KeepAndRetake,
+            -> isPreviewRequestedByWatch = false
             else -> Unit
         }
         _wearCommands.tryEmit(command)
@@ -100,7 +105,8 @@ class PhoneWearSyncManager(private val context: Context) {
             state.countdownRemaining != latestState.countdownRemaining ||
             state.lastSavedTakeId != latestState.lastSavedTakeId ||
             state.isFrontCamera != latestState.isFrontCamera ||
-            state.isPreviewStreaming != latestState.isPreviewStreaming
+            state.isPreviewStreaming != latestState.isPreviewStreaming ||
+            state.isReviewStreaming != latestState.isReviewStreaming
 
         val stamped = state.copy(updatedAtEpochMs = now)
         latestState = stamped
@@ -166,6 +172,9 @@ class PhoneWearSyncManager(private val context: Context) {
                 endDirections = scene.endDirections,
                 takeCount = scene.takes.size,
                 nextTakeNumber = TakeFileNameGenerator.nextTakeNumber(scene.takes),
+                parentSceneTitle = scene.parentSceneTitle,
+                shotNumber = scene.shotNumber,
+                totalShotsInScene = scene.totalShotsInScene,
             )
         }
         val payload = WearScenesPayload(

@@ -6,6 +6,7 @@ import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
 import com.uppergrades.videoprodpro.wear.data.WearRemoteGateway
+import com.uppergrades.videoprodpro.wear.ui.InMemoryWatchResumeStore
 import com.uppergrades.videoprodpro.wear.ui.WearRemoteViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -32,10 +33,12 @@ class WearRemoteViewModelTest {
         override val scenes = MutableStateFlow<List<WearSceneSummary>>(emptyList())
         override val teleprompterState = MutableStateFlow(WearTeleprompterState())
         override val previewFrameBytes = MutableStateFlow<ByteArray?>(null)
+        override val reviewFrames = MutableStateFlow<List<ByteArray>>(emptyList())
 
         var started = false
         var stopped = false
         var sendResult = true
+        var reviewClearedCount = 0
         val sentCommands = mutableListOf<WearCommand>()
 
         override fun start() {
@@ -46,6 +49,11 @@ class WearRemoteViewModelTest {
             stopped = true
         }
 
+        override fun clearReviewFrames() {
+            reviewClearedCount++
+            reviewFrames.value = emptyList()
+        }
+
         override suspend fun sendCommand(command: WearCommand): Boolean {
             sentCommands.add(command)
             return sendResult
@@ -54,18 +62,36 @@ class WearRemoteViewModelTest {
 
     private val sampleScenes = listOf(
         WearSceneSummary(
-            id = "scene-1",
-            title = "Scene 1 - Intro",
+            id = "s1-shot1",
+            title = "Hook",
             spokenScript = "Hello studio!",
-            takeCount = 0,
-            nextTakeNumber = 1,
-        ),
-        WearSceneSummary(
-            id = "scene-2",
-            title = "Scene 2 - Body",
-            spokenScript = "Main talking points.",
+            startDirections = listOf("Smile into lens"),
+            endDirections = listOf("Hold 2s"),
             takeCount = 1,
             nextTakeNumber = 2,
+            parentSceneTitle = "Episode 1",
+            shotNumber = 1,
+            totalShotsInScene = 2,
+        ),
+        WearSceneSummary(
+            id = "s1-shot2",
+            title = "Demo",
+            spokenScript = "Main talking points.",
+            takeCount = 0,
+            nextTakeNumber = 1,
+            parentSceneTitle = "Episode 1",
+            shotNumber = 2,
+            totalShotsInScene = 2,
+        ),
+        WearSceneSummary(
+            id = "s2-shot1",
+            title = "Outro",
+            spokenScript = "Thanks for watching!",
+            takeCount = 0,
+            nextTakeNumber = 1,
+            parentSceneTitle = "Episode 2",
+            shotNumber = 1,
+            totalShotsInScene = 1,
         ),
     )
 
@@ -80,76 +106,111 @@ class WearRemoteViewModelTest {
     }
 
     @Test
-    fun syncsScenesAndSelectsScene() = runTest {
+    fun resumeDefaultsToFirstUnrecordedShotAndPersistsLastSelected() = runTest {
         val gateway = FakeWearRemoteGateway()
+        val resumeStore = InMemoryWatchResumeStore()
         gateway.scenes.value = sampleScenes
 
-        val viewModel = WearRemoteViewModel(gateway)
+        val viewModel = WearRemoteViewModel(gateway, resumeStore)
         advanceUntilIdle()
 
-        assertThat(gateway.started).isTrue()
-        assertThat(viewModel.uiState.value.scenes).hasSize(2)
-        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("scene-1")
-        assertThat(viewModel.uiState.value.hasNextScene).isTrue()
-        assertThat(viewModel.uiState.value.nextSceneTitle).isEqualTo("Scene 2 - Body")
+        // Shot 1 already has 1 take, so smart resume defaults to Shot 2 (first unrecorded)
+        assertThat(viewModel.uiState.value.resumeScene?.id).isEqualTo("s1-shot2")
+        assertThat(viewModel.uiState.value.shotPositionInScene).isEqualTo(2 to 2)
+        assertThat(viewModel.uiState.value.sceneGroups).hasSize(2)
+        assertThat(viewModel.uiState.value.sceneGroups[0].groupTitle).isEqualTo("Episode 1")
+        assertThat(viewModel.uiState.value.sceneGroups[0].completedCount).isEqualTo(1)
 
-        viewModel.selectScene("scene-2")
+        // Selecting Shot 1 updates persisted resume store
+        viewModel.selectScene("s1-shot1")
         advanceUntilIdle()
 
-        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("scene-2")
-        assertThat(viewModel.uiState.value.hasNextScene).isFalse()
-        assertThat(gateway.sentCommands).containsExactly(WearCommand.SelectScene("scene-2"))
+        assertThat(resumeStore.getLastSceneId()).isEqualTo("s1-shot1")
+        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("s1-shot1")
+        assertThat(gateway.sentCommands).containsExactly(WearCommand.SelectScene("s1-shot1"))
     }
 
     @Test
-    fun takeCompletedShowsCompletionAndReshootDismissesIt() = runTest {
+    fun advanceToNextShotStaysWithinSceneAndExposesNextSceneFirstShot() = runTest {
         val gateway = FakeWearRemoteGateway()
         gateway.scenes.value = sampleScenes
         val viewModel = WearRemoteViewModel(gateway)
         advanceUntilIdle()
 
-        // Complete a take on scene-1
+        viewModel.selectScene("s1-shot1")
+        advanceUntilIdle()
+
+        // Shot 1 -> Shot 2 stays inside Episode 1
+        assertThat(viewModel.uiState.value.hasNextShotInScene).isTrue()
+        val nextId = viewModel.advanceToNextShotInScene()
+        advanceUntilIdle()
+        assertThat(nextId).isEqualTo("s1-shot2")
+        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("s1-shot2")
+
+        // Shot 2 is the final shot of Episode 1 -> advanceToNextShotInScene returns null (Scene Complete!)
+        assertThat(viewModel.uiState.value.hasNextShotInScene).isFalse()
+        assertThat(viewModel.advanceToNextShotInScene()).isNull()
+
+        // Explicit startNextScene advances to Episode 2
+        assertThat(viewModel.uiState.value.nextSceneFirstShot?.id).isEqualTo("s2-shot1")
+        val nextSceneId = viewModel.startNextScene()
+        advanceUntilIdle()
+        assertThat(nextSceneId).isEqualTo("s2-shot1")
+        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("s2-shot1")
+    }
+
+    @Test
+    fun reviewAndRetakeDiscardAndKeepClearReviewAndSendCommands() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+
+        // Complete a take on Shot 1
+        gateway.reviewFrames.value = listOf(byteArrayOf(1, 2, 3))
         gateway.teleprompterState.value = WearTeleprompterState(
-            activeSceneId = "scene-1",
+            activeSceneId = "s1-shot1",
             phase = WearRecordingPhase.TAKE_COMPLETED,
             lastSavedTakeId = "take-101",
-            lastSavedTakeName = "Scene 1 - Intro.mp4",
-            lastSavedDurationMs = 15_000L,
+            lastSavedTakeName = "Hook.mp4",
+            lastSavedDurationMs = 12_000L,
         )
         advanceUntilIdle()
 
         assertThat(viewModel.uiState.value.showTakeCompleted).isTrue()
+        assertThat(viewModel.reviewFrames.value).hasSize(1)
 
-        // Trigger reshoot (keep take & record next take)
-        viewModel.reshoot()
+        // Retake (Discard) clears review frames and sends DiscardLastTake (returns to Briefing)
+        viewModel.retakeDiscard()
         advanceUntilIdle()
 
         assertThat(viewModel.uiState.value.showTakeCompleted).isFalse()
-        assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.Reshoot)
+        assertThat(viewModel.reviewFrames.value).isEmpty()
+        assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.DiscardLastTake)
+
+        // Retake (Keep) sends KeepAndRetake
+        viewModel.retakeKeep()
+        advanceUntilIdle()
+        assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.KeepAndRetake)
     }
 
     @Test
-    fun discardAndReshootAndNextSceneAdvanceCorrectly() = runTest {
+    fun cancelRecordingAndEndShootAndReplaySendExpectedCommands() = runTest {
         val gateway = FakeWearRemoteGateway()
         gateway.scenes.value = sampleScenes
         val viewModel = WearRemoteViewModel(gateway)
         advanceUntilIdle()
 
-        viewModel.discardAndReshoot()
+        viewModel.cancelRecording()
+        viewModel.requestReviewReplay()
+        viewModel.endShoot()
         advanceUntilIdle()
-        assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.DiscardAndReshoot)
 
-        val nextId = viewModel.nextScene()
-        advanceUntilIdle()
-        assertThat(nextId).isEqualTo("scene-2")
-        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("scene-2")
-        assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.NextScene)
-
-        // Calling nextScene on the last scene returns null and sends no command
-        val countBefore = gateway.sentCommands.size
-        assertThat(viewModel.nextScene()).isNull()
-        advanceUntilIdle()
-        assertThat(gateway.sentCommands).hasSize(countBefore)
+        assertThat(gateway.sentCommands).containsExactly(
+            WearCommand.CancelRecording,
+            WearCommand.RequestReviewReplay,
+            WearCommand.EndShoot,
+        ).inOrder()
     }
 
     @Test

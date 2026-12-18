@@ -25,7 +25,9 @@ import com.uppergrades.videoprodpro.domain.TakeFileNameGenerator
 import com.uppergrades.videoprodpro.shared.WearCommand
 import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
+import com.uppergrades.videoprodpro.shared.WearWalkInPhase
 import com.uppergrades.videoprodpro.wear.WearPreviewStreamer
+import com.uppergrades.videoprodpro.wear.WearReviewFrameStreamer
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -61,6 +63,8 @@ data class TeleprompterUiState(
     val countdownRemaining: Int = 0,
     val isRecording: Boolean = false,
     val recordingDurationMs: Long = 0L,
+    val walkInPhase: WearWalkInPhase = WearWalkInPhase.NONE,
+    val walkInRemainingMs: Long = 0L,
     val isScrolling: Boolean = false,
     val scrollResetSignal: Int = 0,
     val activeBanner: ActiveDirectionBanner? = null,
@@ -89,6 +93,11 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     private val wearPreviewStreamer = WearPreviewStreamer(application) {
         phoneWearSyncManager.resolveWatchNodeId()
     }
+    private val wearReviewStreamer = WearReviewFrameStreamer(
+        context = application,
+        resolveWatchNodeId = { phoneWearSyncManager.resolveWatchNodeId() },
+        onStreamingChanged = { pushWearState(forceImmediate = true) },
+    )
 
     val scenes: StateFlow<List<Scene>> = sceneRepository.scenes
     val isWatchConnected: StateFlow<Boolean> = phoneWearSyncManager.isWatchConnected
@@ -123,6 +132,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     val toastMessages: SharedFlow<String> = _toastMessages.asSharedFlow()
 
     private var countdownJob: Job? = null
+    private var walkInCueJob: Job? = null
     private var bannerJob: Job? = null
     private var startDirectionHoldJob: Job? = null
     private var midClipHoldJob: Job? = null
@@ -133,6 +143,9 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     private var pendingSceneForRecording: Scene? = null
     private var pendingTakeNumber: Int = 1
     private var pendingFileName: String = ""
+    private var pendingWalkInLeadInMs: Long = 0L
+    private var discardPendingRecording: Boolean = false
+    private var lastSavedTakeFile: File? = null
     private var triggeredCueIndices = mutableSetOf<Int>()
     private var triggeredActionIds = mutableSetOf<String>()
     private var triggeredZoomActionIds = mutableSetOf<String>()
@@ -143,6 +156,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
         val changed = current.activeSceneId != scene.id
         if (changed) {
             if (!current.isRecording && !current.isCountingDown) {
+                walkInCueJob?.cancel()
                 bannerJob?.cancel()
                 startDirectionHoldJob?.cancel()
                 midClipHoldJob?.cancel()
@@ -153,6 +167,9 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 triggeredZoomActionIds.clear()
                 endDirectionShownForRun = false
                 scriptReachedEndForRun = false
+                discardPendingRecording = false
+                lastSavedTakeFile = null
+                wearReviewStreamer.cancel()
                 scene.initialCameraFront?.let { _isFrontCamera.value = it }
                 cameraController.setZoomImmediate(scene.initialZoomRatio ?: 1.0f)
             }
@@ -178,15 +195,18 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     fun handleWearCommand(scene: Scene, command: WearCommand) {
         when (command) {
             WearCommand.RecordToggle -> onRecordButtonPressed(scene)
+            WearCommand.CancelRecording -> cancelActiveTakeFromWatch(scene)
             WearCommand.Reshoot -> {
                 val state = _uiState.value
                 if (!state.isRecording && !state.isCountingDown) {
+                    wearReviewStreamer.cancel()
                     beginCountdownAndRecord(scene)
                 }
             }
             WearCommand.DiscardAndReshoot -> {
                 val state = _uiState.value
                 if (!state.isRecording && !state.isCountingDown) {
+                    wearReviewStreamer.cancel()
                     val takeIdToDelete = state.lastSavedTakeId ?: scene.takes.lastOrNull()?.id
                     viewModelScope.launch {
                         if (takeIdToDelete != null) {
@@ -197,10 +217,74 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                     }
                 }
             }
+            WearCommand.DiscardLastTake -> {
+                val state = _uiState.value
+                if (!state.isRecording && !state.isCountingDown) {
+                    wearReviewStreamer.cancel()
+                    lastSavedTakeFile = null
+                    val takeIdToDelete = state.lastSavedTakeId ?: scene.takes.lastOrNull()?.id
+                    viewModelScope.launch {
+                        if (takeIdToDelete != null) {
+                            sceneRepository.deleteTake(scene.id, takeIdToDelete)
+                        }
+                        _uiState.value = _uiState.value.copy(
+                            lastSavedTakeId = null,
+                            lastSavedTakeName = null,
+                            lastSavedDurationMs = 0L,
+                            isTakeCompleted = false,
+                            statusError = null,
+                        )
+                        val refreshed = scenes.value.find { it.id == scene.id } ?: scene
+                        pushWearState(scene = refreshed, phaseOverride = WearRecordingPhase.IDLE, forceImmediate = true)
+                    }
+                }
+            }
+            WearCommand.KeepAndRetake -> {
+                val state = _uiState.value
+                if (!state.isRecording && !state.isCountingDown) {
+                    wearReviewStreamer.cancel()
+                    _uiState.value = _uiState.value.copy(
+                        isTakeCompleted = false,
+                        statusError = null,
+                    )
+                    pushWearState(scene = scene, phaseOverride = WearRecordingPhase.IDLE, forceImmediate = true)
+                }
+            }
+            WearCommand.RequestReviewReplay -> {
+                val file = lastSavedTakeFile
+                if (file != null && file.exists()) {
+                    wearReviewStreamer.streamTakeReview(file, _uiState.value.lastSavedDurationMs)
+                }
+            }
+            WearCommand.EndShoot -> {
+                stopWatchPreview()
+                wearReviewStreamer.cancel()
+                cancelCountdown()
+                _uiState.value = _uiState.value.copy(
+                    isTakeCompleted = false,
+                    statusError = null,
+                )
+                pushWearState(scene = scene, phaseOverride = WearRecordingPhase.IDLE, forceImmediate = true)
+            }
             WearCommand.StartPreview -> startWatchPreview()
             WearCommand.StopPreview -> stopWatchPreview()
             WearCommand.FlipCamera -> flipCamera()
             else -> Unit
+        }
+    }
+
+    private fun cancelActiveTakeFromWatch(scene: Scene) {
+        val state = _uiState.value
+        if (state.isCountingDown) {
+            cancelCountdown()
+            return
+        }
+        if (state.isRecording) {
+            discardPendingRecording = true
+            stopRecording()
+        } else {
+            wearReviewStreamer.cancel()
+            pushWearState(scene = scene, phaseOverride = WearRecordingPhase.IDLE, forceImmediate = true)
         }
     }
 
@@ -216,6 +300,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
 
     fun onScreenInactive() {
         stopWatchPreview()
+        wearReviewStreamer.cancel()
         cancelCountdown()
         if (_uiState.value.isRecording) {
             cameraController.stopRecording()
@@ -264,6 +349,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
 
     fun startWatchPreview() {
         if (_uiState.value.isRecording) return
+        wearReviewStreamer.cancel()
         wearPreviewStreamer.start()
         cameraController.setPreviewFrameCallback { jpegBytes ->
             wearPreviewStreamer.offerFrame(jpegBytes)
@@ -298,6 +384,28 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
 
     fun updateAutoStopOnSilence(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.updateAutoStopOnSilence(enabled) }
+    }
+
+    fun updateWalkInHookSeconds(seconds: Float) {
+        viewModelScope.launch {
+            preferencesRepository.updateWalkInHookSeconds(seconds)
+            pushWearState(forceImmediate = true)
+        }
+    }
+
+    fun cycleWalkInHookSeconds() {
+        val presets = listOf(0f, 1.5f, 2f, 3f)
+        val current = settings.value.walkInHookSeconds
+        val next = presets.firstOrNull { it > current + 0.05f } ?: 0f
+        updateWalkInHookSeconds(next)
+        _toastMessages.tryEmit(
+            if (next <= 0f) {
+                "Walk-in hook cue off"
+            } else {
+                val label = if (next % 1f == 0f) "${next.toInt()}s" else String.format(Locale.US, "%.1fs", next)
+                "Walk-in hook cue: $label empty frame before walking in"
+            },
+        )
     }
 
     fun resetZoomToDefault(scene: Scene? = null) {
@@ -490,11 +598,14 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     fun cancelCountdown() {
         countdownJob?.cancel()
         countdownJob = null
+        walkInCueJob?.cancel()
         startDirectionHoldJob?.cancel()
         if (_uiState.value.isCountingDown) {
             _uiState.value = _uiState.value.copy(
                 isCountingDown = false,
                 countdownRemaining = 0,
+                walkInPhase = WearWalkInPhase.NONE,
+                walkInRemainingMs = 0L,
             )
             pushWearState(phaseOverride = WearRecordingPhase.IDLE, forceImmediate = true)
             audioInputManager.deactivateRouting()
@@ -505,12 +616,15 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun stopRecording() {
+        walkInCueJob?.cancel()
         startDirectionHoldJob?.cancel()
         midClipHoldJob?.cancel()
         zoomAnimationJob?.cancel()
         activeSilenceDetector = null
         _uiState.value = _uiState.value.copy(
             isScrolling = false,
+            walkInPhase = WearWalkInPhase.NONE,
+            walkInRemainingMs = 0L,
             silenceStopArmed = false,
             silenceStopRemainingMs = null,
             silenceStopProgress = 0f,
@@ -530,6 +644,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
 
     private fun beginCountdownAndRecord(scene: Scene) {
         countdownJob?.cancel()
+        walkInCueJob?.cancel()
         startDirectionHoldJob?.cancel()
         midClipHoldJob?.cancel()
         zoomAnimationJob?.cancel()
@@ -538,6 +653,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
         triggeredZoomActionIds.clear()
         endDirectionShownForRun = false
         scriptReachedEndForRun = false
+        pendingWalkInLeadInMs = 0L
         activeSilenceDetector = null
 
         // Reset camera zoom to scene's starting zoom ratio for a clean take
@@ -546,6 +662,8 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
         // Reset script back to top for a clean take
         _uiState.value = _uiState.value.copy(
             activeSceneId = scene.id,
+            walkInPhase = WearWalkInPhase.NONE,
+            walkInRemainingMs = 0L,
             isScrolling = false,
             scrollResetSignal = _uiState.value.scrollResetSignal + 1,
             activeBanner = null,
@@ -579,15 +697,16 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                     beeper.playCountdownTick()
                     delay(1_000L)
                 }
-                // Final audible go beep right before filming begins
+                // Final audible go beep right before filming begins — wait for echo to decay
+                // so it never bleeds into the start of the recorded audio track.
                 _uiState.value = _uiState.value.copy(countdownRemaining = 0)
                 pushWearState(scene = scene, phaseOverride = WearRecordingPhase.COUNTDOWN, forceImmediate = true)
                 beeper.playStartBeep()
-                delay(180L)
+                delay(340L)
             } else {
-                // Still give a quick audible start cue when timer is 0
+                // Still give a quick audible start cue when timer is 0, then wait for silence
                 beeper.playStartBeep()
-                delay(180L)
+                delay(340L)
             }
 
             _uiState.value = _uiState.value.copy(
@@ -640,9 +759,14 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 phoneWearSyncManager.clearPreviewRequest()
                 cameraController.setPreviewFrameCallback(null)
                 wearPreviewStreamer.stop()
+                wearReviewStreamer.cancel()
 
                 val scene = pendingSceneForRecording
                 val currentSettings = settings.value
+                val walkInHoldMs = (currentSettings.walkInHookSeconds.coerceAtLeast(0f) * 1000f).toLong()
+                val walkInGoCueMs = if (walkInHoldMs > 0L) 1_200L else 0L
+                pendingWalkInLeadInMs = walkInHoldMs + walkInGoCueMs
+
                 if (scene != null && currentSettings.autoStopOnSilence && hasRecordAudioPermission()) {
                     val speechSec = currentSettings.estimatedDurationSeconds(
                         wordCount = scene.wordCount,
@@ -653,7 +777,8 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                     } else {
                         0f
                     }
-                    val expectedMs = ((speechSec + startHoldSec) * 1000f).toLong()
+                    val walkInSecTotal = pendingWalkInLeadInMs / 1000f
+                    val expectedMs = ((speechSec + startHoldSec + walkInSecTotal) * 1000f).toLong()
                     val requiredSilenceMs = max(
                         (currentSettings.silenceStopSeconds * 1000f).toLong(),
                         (scene.endHoldSeconds * 1000f).toLong(),
@@ -669,6 +794,8 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 _uiState.value = _uiState.value.copy(
                     isRecording = true,
                     recordingDurationMs = 0L,
+                    walkInPhase = if (walkInHoldMs > 0L) WearWalkInPhase.HOLD_OUT_OF_FRAME else WearWalkInPhase.NONE,
+                    walkInRemainingMs = walkInHoldMs,
                     silenceStopArmed = false,
                     silenceStopRemainingMs = null,
                     silenceStopProgress = 0f,
@@ -679,23 +806,89 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                     phaseOverride = WearRecordingPhase.RECORDING,
                     forceImmediate = true,
                 )
-                if (scene != null && scene.startDirections.isNotEmpty()) {
-                    val directionDurationMs = (currentSettings.directionDisplaySeconds * 1000L).toLong()
-                    showDirectionBanner(
-                        type = DirectionBannerType.START,
-                        message = scene.startDirections.joinToString(" • "),
-                        durationMs = directionDurationMs,
-                    )
-                    // Hold briefly on camera so creator performs the start direction before scrolling starts
-                    startDirectionHoldJob?.cancel()
-                    startDirectionHoldJob = viewModelScope.launch {
-                        delay(directionDurationMs)
-                        if (_uiState.value.isRecording) {
-                            _uiState.value = _uiState.value.copy(isScrolling = true)
+
+                fun startPromptAndDirections() {
+                    if (!_uiState.value.isRecording) return
+                    if (scene != null && scene.startDirections.isNotEmpty()) {
+                        val directionDurationMs = (currentSettings.directionDisplaySeconds * 1000L).toLong()
+                        showDirectionBanner(
+                            type = DirectionBannerType.START,
+                            message = scene.startDirections.joinToString(" • "),
+                            durationMs = directionDurationMs,
+                        )
+                        // Hold briefly on camera so creator performs the start direction before scrolling starts
+                        startDirectionHoldJob?.cancel()
+                        startDirectionHoldJob = viewModelScope.launch {
+                            delay(directionDurationMs)
+                            if (_uiState.value.isRecording) {
+                                _uiState.value = _uiState.value.copy(isScrolling = true)
+                            }
                         }
+                    } else {
+                        _uiState.value = _uiState.value.copy(isScrolling = true)
+                    }
+                }
+
+                if (walkInHoldMs > 0L) {
+                    walkInCueJob?.cancel()
+                    walkInCueJob = viewModelScope.launch {
+                        val startWallMs = System.currentTimeMillis()
+                        while (_uiState.value.isRecording) {
+                            val elapsed = System.currentTimeMillis() - startWallMs
+                            val remaining = (walkInHoldMs - elapsed).coerceAtLeast(0L)
+                            _uiState.value = _uiState.value.copy(
+                                walkInPhase = WearWalkInPhase.HOLD_OUT_OF_FRAME,
+                                walkInRemainingMs = remaining,
+                            )
+                            if (remaining <= 0L) break
+                            pushWearState(
+                                scene = scene,
+                                phaseOverride = WearRecordingPhase.RECORDING,
+                                forceImmediate = false,
+                            )
+                            delay(100L)
+                        }
+                        if (!_uiState.value.isRecording) return@launch
+
+                        // Cue the creator to walk into frame (strong watch haptic + green banner +
+                        // brief audible cue while the recording mic is temporarily muted so the beep
+                        // is never recorded into the video's audio track).
+                        _uiState.value = _uiState.value.copy(
+                            walkInPhase = WearWalkInPhase.WALK_IN_NOW,
+                            walkInRemainingMs = 0L,
+                        )
+                        pushWearState(
+                            scene = scene,
+                            phaseOverride = WearRecordingPhase.RECORDING,
+                            forceImmediate = true,
+                        )
+                        try {
+                            cameraController.setRecordingMuted(true)
+                            delay(70L)
+                            if (_uiState.value.isRecording) {
+                                beeper.playWalkInCueBeep()
+                            }
+                            delay(380L)
+                        } finally {
+                            cameraController.setRecordingMuted(false)
+                        }
+                        val remainingGoBannerMs = (walkInGoCueMs - 450L).coerceAtLeast(150L)
+                        delay(remainingGoBannerMs)
+                        if (!_uiState.value.isRecording) return@launch
+
+                        _uiState.value = _uiState.value.copy(
+                            walkInPhase = WearWalkInPhase.NONE,
+                            walkInRemainingMs = 0L,
+                        )
+                        pushWearState(
+                            scene = scene,
+                            phaseOverride = WearRecordingPhase.RECORDING,
+                            forceImmediate = true,
+                        )
+                        startPromptAndDirections()
                     }
                 } else {
-                    _uiState.value = _uiState.value.copy(isScrolling = true)
+                    startPromptAndDirections()
                 }
             }
 
@@ -750,19 +943,34 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
             }
 
             is RecordingCallbackEvent.Finalized -> {
+                walkInCueJob?.cancel()
                 startDirectionHoldJob?.cancel()
                 audioInputManager.deactivateRouting()
                 _uiState.value = _uiState.value.copy(
                     isRecording = false,
                     isScrolling = false,
                     recordingDurationMs = 0L,
+                    walkInPhase = WearWalkInPhase.NONE,
+                    walkInRemainingMs = 0L,
                 )
 
                 val scene = pendingSceneForRecording
                 val savedFileName = pendingFileName
                 val savedTakeNum = pendingTakeNumber
+                val savedWalkInLeadInMs = pendingWalkInLeadInMs
+                pendingWalkInLeadInMs = 0L
+                val shouldDiscard = discardPendingRecording
+                discardPendingRecording = false
 
-                if (event.errorCode == VideoRecordEvent.Finalize.ERROR_NONE &&
+                if (shouldDiscard) {
+                    runCatching { event.file.delete() }
+                    _uiState.value = _uiState.value.copy(
+                        isTakeCompleted = false,
+                        statusError = null,
+                    )
+                    pushWearState(scene = scene, phaseOverride = WearRecordingPhase.IDLE, forceImmediate = true)
+                    _toastMessages.tryEmit("Take cancelled")
+                } else if (event.errorCode == VideoRecordEvent.Finalize.ERROR_NONE &&
                     scene != null &&
                     event.file.exists() &&
                     event.file.length() > 0L
@@ -773,6 +981,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                         fileName = savedFileName,
                         takeNumber = savedTakeNum,
                         fallbackDurationMs = event.durationMs,
+                        walkInLeadInMs = savedWalkInLeadInMs,
                     )
                 } else {
                     runCatching { event.file.delete() }
@@ -794,6 +1003,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
         fileName: String,
         takeNumber: Int,
         fallbackDurationMs: Long,
+        walkInLeadInMs: Long = 0L,
     ) {
         viewModelScope.launch {
             val extractedDuration = takeStorageManager.extractDurationMs(file)
@@ -807,6 +1017,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 durationMs = finalDuration,
                 fileSizeBytes = file.length(),
                 createdAtEpochMs = System.currentTimeMillis(),
+                walkInLeadInMs = walkInLeadInMs,
             )
             sceneRepository.addTake(scene.id, take)
             _uiState.value = _uiState.value.copy(
@@ -815,12 +1026,15 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 lastSavedDurationMs = finalDuration,
                 isTakeCompleted = true,
             )
+            lastSavedTakeFile = file
             val updatedScene = scenes.value.find { it.id == scene.id } ?: scene
             pushWearState(
                 scene = updatedScene,
                 phaseOverride = WearRecordingPhase.TAKE_COMPLETED,
                 forceImmediate = true,
             )
+            // Stream compact review keyframes to the watch asynchronously (never blocks Next Shot)
+            wearReviewStreamer.streamTakeReview(file, finalDuration)
             _toastMessages.tryEmit("Saved $fileName")
         }
     }
@@ -859,6 +1073,10 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 errorMessage = state.statusError,
                 isFrontCamera = _isFrontCamera.value,
                 isPreviewStreaming = wearPreviewStreamer.isStreaming.value,
+                isReviewStreaming = wearReviewStreamer.isStreaming.value,
+                walkInPhase = state.walkInPhase,
+                walkInRemainingMs = state.walkInRemainingMs,
+                walkInLeadInSeconds = settings.value.walkInHookSeconds,
             ),
             forceImmediate = forceImmediate,
         )
@@ -891,6 +1109,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     override fun onCleared() {
         super.onCleared()
         countdownJob?.cancel()
+        walkInCueJob?.cancel()
         bannerJob?.cancel()
         startDirectionHoldJob?.cancel()
         midClipHoldJob?.cancel()
@@ -900,6 +1119,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
         phoneWearSyncManager.clearPreviewRequest()
         cameraController.setPreviewFrameCallback(null)
         wearPreviewStreamer.release()
+        wearReviewStreamer.release()
         cameraController.release()
         audioInputManager.stopObservingDevices()
         beeper.release()

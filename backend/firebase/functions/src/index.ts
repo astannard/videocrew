@@ -1,5 +1,6 @@
 import * as crypto from "node:crypto";
 import * as admin from "firebase-admin";
+import { getFirestore } from "firebase-admin/firestore";
 import { onRequest } from "firebase-functions/v2/https";
 import { onMessagePublished } from "firebase-functions/v2/pubsub";
 import { defineSecret } from "firebase-functions/params";
@@ -35,8 +36,8 @@ import {
 } from "./transitionVariety";
 import { verifyGooglePlayPurchase } from "./playBilling";
 
-admin.initializeApp();
-const db = admin.firestore();
+const app = admin.initializeApp();
+const db = getFirestore(app, process.env.FIRESTORE_DATABASE_ID || "videocrewdb");
 
 // Stored securely in Google Cloud Secret Manager:
 // npx -y firebase-tools@latest functions:secrets:set GEMINI_API_KEY
@@ -187,7 +188,7 @@ export const generateScript = onRequest(
     secrets: [geminiApiKey],
     timeoutSeconds: 60,
     memory: "256MiB",
-    maxInstances: 20,
+    maxInstances: 5,
   },
   async (req, res) => {
     if (req.method !== "POST") {
@@ -559,6 +560,7 @@ export const verifyPlaySubscription = onRequest(
     region: "europe-west2",
     timeoutSeconds: 30,
     memory: "256MiB",
+    maxInstances: 5,
   },
   async (req, res) => {
     if (req.method !== "POST") {
@@ -599,6 +601,7 @@ export const playRtdnWebhook = onMessagePublished(
   {
     topic: "play-billing-rtdn",
     region: "europe-west2",
+    maxInstances: 5,
   },
   async (event) => {
     const rawData = event.data.message.data;

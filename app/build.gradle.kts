@@ -158,6 +158,7 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.mlkit.genai.prompt)
+    implementation(libs.mlkit.selfie.segmentation)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

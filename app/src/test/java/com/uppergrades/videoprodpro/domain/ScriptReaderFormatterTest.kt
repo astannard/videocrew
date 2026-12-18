@@ -126,6 +126,95 @@ class ScriptReaderFormatterTest {
         assertTrue(entries[2] is SceneListEntry.SingleScene)
     }
 
+    @Test
+    fun distinctShotLabel_stripsParentTitleAndGenericShotNumber() {
+        assertEquals(
+            null,
+            ScriptReaderFormatter.distinctShotLabel(
+                sceneTitle = "Compiler vs Interpreter · Shot 1",
+                parentSceneTitle = "Compiler vs Interpreter",
+            ),
+        )
+        assertEquals(
+            "Hook",
+            ScriptReaderFormatter.distinctShotLabel(
+                sceneTitle = "Compiler vs Interpreter · Shot 1: Hook",
+                parentSceneTitle = "Compiler vs Interpreter",
+            ),
+        )
+        assertEquals(
+            "Hook — Window Key Light",
+            ScriptReaderFormatter.distinctShotLabel(
+                sceneTitle = "Hook — Window Key Light",
+                parentSceneTitle = "3 Lighting Tips",
+            ),
+        )
+        assertEquals(
+            "Live Demo",
+            ScriptReaderFormatter.distinctShotLabel(
+                sceneTitle = "Shot 2 — Live Demo",
+                parentSceneTitle = "Episode 1",
+            ),
+        )
+        assertEquals(
+            null,
+            ScriptReaderFormatter.distinctShotLabel(
+                sceneTitle = "Compiler vs Interpreter",
+                parentSceneTitle = "Compiler vs Interpreter",
+            ),
+        )
+    }
+
+    @Test
+    fun resolveSceneGroup_detectsLatestAssembledVideoAndNewerTakes() {
+        val assembled = com.uppergrades.videoprodpro.data.AssembledVideoRecord(
+            filePath = "/tmp/assembled.mp4",
+            displayName = "assembled.mp4",
+            sceneTitle = "CS Guide",
+            durationMs = 20_000L,
+            fileSizeBytes = 10_000_000L,
+            clipCount = 2,
+            createdAtEpochMs = 5_000L,
+        )
+        val oldTake = com.uppergrades.videoprodpro.data.Take(
+            id = "t1",
+            sceneId = "s1",
+            takeNumber = 1,
+            filePath = "/tmp/t1.mp4",
+            displayName = "t1.mp4",
+            durationMs = 5_000L,
+            fileSizeBytes = 1_000_000L,
+            createdAtEpochMs = 4_000L,
+        )
+        val newTake = com.uppergrades.videoprodpro.data.Take(
+            id = "t2",
+            sceneId = "s2",
+            takeNumber = 2,
+            filePath = "/tmp/t2.mp4",
+            displayName = "t2.mp4",
+            durationMs = 5_000L,
+            fileSizeBytes = 1_000_000L,
+            createdAtEpochMs = 6_000L,
+        )
+
+        val upToDateScenes = listOf(
+            sampleScene(id = "s1", title = "Hook", parent = "CS Guide", shotNumber = 1)
+                .copy(takes = listOf(oldTake), assembledVideo = assembled),
+            sampleScene(id = "s2", title = "Body", parent = "CS Guide", shotNumber = 2)
+                .copy(takes = listOf(oldTake), assembledVideo = assembled),
+        )
+        val upToDateGroup = ScriptReaderFormatter.resolveSceneGroup(upToDateScenes, "s1")
+        assertEquals(assembled, upToDateGroup.latestAssembledVideo)
+        assertFalse(upToDateGroup.hasNewerTakesThanAssembly)
+
+        val staleScenes = listOf(
+            upToDateScenes[0],
+            upToDateScenes[1].copy(takes = listOf(oldTake, newTake)),
+        )
+        val staleGroup = ScriptReaderFormatter.resolveSceneGroup(staleScenes, "s1")
+        assertTrue(staleGroup.hasNewerTakesThanAssembly)
+    }
+
     private fun sampleScene(
         id: String,
         title: String,

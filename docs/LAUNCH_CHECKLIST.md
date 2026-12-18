@@ -7,39 +7,40 @@ Ordered end-to-end checklist to take **VideoCrew** (`com.uppergrades.videocrew`)
 ---
 
 ## Phase 1: Accounts, Licensing & Legal
-- [ ] **Google Play Developer Account** — Register at https://play.google.com/console ($25 one-time fee) and complete identity verification.
+- [x] **Google Play Developer Account** — Registered and identity verified.
   - *Personal account note:* New personal accounts require a **14-day Closed Test with at least 12 opted-in testers** before Production rollout is unlocked. *Organization* accounts (with a free D-U-N-S number) skip the 12-tester requirement.
 - [ ] **Firebase Blaze Plan** — Upgrade your Firebase project to Blaze (pay-as-you-go) for Cloud Functions v2, Secret Manager, and Pub/Sub. Set a Google Cloud billing budget alert (e.g. £10 / £25).
 - [ ] **Server-Side Gemini API Key** — Create a paid-tier Gemini API key in Google AI Studio / Google Cloud for the Cloud Functions proxy (never embed in the Android APK).
-- [ ] **Host Privacy Policy & Terms of Service** — Publish live pages and configure their URLs in `local.properties` (defaults are `https://videocrew.app/privacy` and `https://videocrew.app/terms`):
+- [x] **Static Legal Pages Prepared (`backend/firebase/public/`)** — Clean, tracker-free HTML pages for `/`, `/privacy` (with `#data-deletion` anchor), and `/terms` are wired into `backend/firebase/firebase.json` Hosting so they deploy alongside Cloud Functions.
+- [ ] **Deploy & Configure Legal URLs** — Once deployed (via `firebase deploy --only hosting`, or mapped to `videocrew.app`), set `privacyPolicyUrl` and `termsOfServiceUrl` in `local.properties` if not using `https://videocrew.app`:
   ```properties
-  privacyPolicyUrl=https://your-domain.com/privacy
-  termsOfServiceUrl=https://your-domain.com/terms
+  privacyPolicyUrl=https://<your-project-id>.web.app/privacy
+  termsOfServiceUrl=https://<your-project-id>.web.app/terms
   ```
-  Disclose: on-device video/audio recording storage, Firebase Anonymous Auth + Play Integrity App Check, script text sent ephemerally to Google Gemini when AI Scripting is used, and Google Play Billing auto-renewal terms.
 
 ---
 
 ## Phase 2: Backend API Endpoint & Firebase Setup
 Detailed CLI reference: [`docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`](./FIREBASE_AND_PLAY_BILLING_SETUP.md).
 
+- [x] **Firestore Security Rules Audited (`5/5 Secure`)** — Verified `backend/firebase/firestore.rules` strictly enforces client read-only access on `users/{uid}/entitlement/current` (UID-matched, no `list`, no client writes) and default-deny on all other paths (`trialScripts`, `sceneShotEdits`, `trialDevices`, `playPurchaseTokens`).
 - [ ] **Create/Select Firebase Project & Enable Services**
   1. `cd backend/firebase`
   2. `npx -y firebase-tools@latest login`
   3. Create/select your Firebase project.
-  4. In Firebase Console, enable:
+  4. In Firebase Console / CLI, enable:
      - **Authentication → Anonymous** sign-in.
-     - **Firestore Database** in `europe-west2`.
+     - **Firestore Database** named **`videocrewdb`** in `europe-west2` (matches `firebase.json` & `functions/src/index.ts`).
      - **App Check** → register Android app `com.uppergrades.videocrew` with **Play Integrity** (plus debug token for local testing).
-- [ ] **Set Secret & Deploy Cloud Functions + Firestore Rules**
+- [ ] **Set Secret & Deploy Cloud Functions, Firestore Rules & Legal Hosting**
   ```bash
   cd backend/firebase
   npm --prefix functions install
   npm --prefix functions run build
   npx -y firebase-tools@latest functions:secrets:set GEMINI_API_KEY
-  npx -y firebase-tools@latest deploy --only firestore:rules,functions
+  npx -y firebase-tools@latest deploy --only firestore:rules,functions,hosting
   ```
-  This deploys `generateScript`, `verifyPlaySubscription`, and `playRtdnWebhook`.
+  This deploys `generateScript`, `verifyPlaySubscription`, `playRtdnWebhook`, Firestore rules, and your live `/privacy` + `/terms` pages.
 - [ ] **Connect Android App**
   - Download `google-services.json` from Firebase Console into `app/google-services.json` (already git-ignored; `app/build.gradle.kts` auto-applies the Google Services plugin when present).
   - Add the deployed `generateScript` URL to `local.properties` (or pass `-PMANAGED_AI_ENDPOINT_URL=...` in CI):
@@ -53,14 +54,18 @@ Detailed CLI reference: [`docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`](./FIREBASE_A
 - [x] **Distinct Phone & Wear OS `versionCode`s** — Configured `:app` (`100001`, `100xxx` range) and `:wear` (`200001`, `200xxx` range) at `versionName = "1.0.0"` so Play Console accepts both bundles under `com.uppergrades.videocrew`.
 - [x] **Release `signingConfigs` Scaffolding** — Wired into `app/build.gradle.kts` and `wear/build.gradle.kts` (plus `*.jks` / `*.keystore` added to `.gitignore`).
 - [x] **Paywall Auto-Renewal Disclosure & Legal Links** — Added Google Play subscription renewal terms and Privacy Policy / Terms of Service links in `StudioPaywallSheet.kt` and an **About & Legal** card in `SettingsScreen.kt`.
+- [x] **Backup & Privacy Hygiene Verified** — Updated `app/src/main/res/xml/data_extraction_rules.xml` and `backup_rules.xml` to exclude all local media (`takes/`, `assembled/`, `intros/`, `outros/`, `music/`) from Android Auto Backup & device transfers so footage stays 100% on-device. Verified `AndroidManifest.xml` uses zero restricted permissions (`CAMERA`, `RECORD_AUDIO`, `BLUETOOTH_CONNECT`, `MODIFY_AUDIO_SETTINGS`, `INTERNET` only; Wear uses `VIBRATE` only).
 - [ ] **Generate Upload Keystore** — Create `videocrew-upload.jks` (store securely offline + password manager, never commit) and configure `local.properties` (or CI env vars `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`):
+  ```bash
+  keytool -genkeypair -v -keystore ~/videocrew-upload.jks \
+    -keyalg RSA -keysize 2048 -validity 10000 -alias videocrew-upload
+  ```
   ```properties
-  releaseStoreFile=/path/to/videocrew-upload.jks
+  releaseStoreFile=/home/andy/videocrew-upload.jks
   releaseStorePassword=your-store-password
   releaseKeyAlias=videocrew-upload
   releaseKeyPassword=your-key-password
   ```
-- [ ] **Verify Play Console `targetSdk`** — Confirm Play Console accepts `targetSdk = 37` (or adjust to the latest finalized stable API level before uploading `.aab`).
 - [ ] **Build & Smoke-Test Signed Release Bundles**
   ```bash
   ./gradlew :app:bundleRelease :wear:bundleRelease

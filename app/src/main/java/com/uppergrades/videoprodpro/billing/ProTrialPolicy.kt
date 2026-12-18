@@ -233,8 +233,19 @@ object ProTrialPolicy {
         burnCaptions: Boolean,
         hasIntro: Boolean,
         hasOutro: Boolean,
+        hasHookTitle: Boolean = false,
+        hasHookTitleBehindPerson: Boolean = false,
     ): AssemblyProPolishSummary {
         val features = buildList {
+            if (hasHookTitle) {
+                add(
+                    if (hasHookTitleBehindPerson) {
+                        "Opening Hook Title (3D Behind Person)"
+                    } else {
+                        "Opening Hook Title (3D)"
+                    },
+                )
+            }
             if (matchColorAcrossShots && includedShotCount >= 2) {
                 add("Color Match across shots")
             }

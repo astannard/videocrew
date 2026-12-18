@@ -27,25 +27,28 @@ npx -y firebase-tools@latest use videocrew-pro
 
 ### Enable Firebase Services
 1. **Authentication** → Sign-in method → enable **Anonymous** sign-in.
-2. **Firestore Database** → create a database (e.g., `europe-west2` / London to match the function region).
+2. **Firestore Database** → create a named database **`videocrewdb`** in `europe-west2` (matches `backend/firebase/firebase.json` and `functions/src/index.ts`):
+   ```bash
+   npx -y firebase-tools@latest firestore:databases:create videocrewdb --location=europe-west2
+   ```
 3. **App Check** → register Android app `com.uppergrades.videocrew` with **Play Integrity** provider (and add your debug SHA-256 / debug token for local testing).
 
-### Store Your Gemini API Key in Secret Manager & Deploy
+### Store Your Gemini API Key in Secret Manager & Deploy (Functions + Rules + Legal Pages)
 ```bash
 cd backend/firebase
 
-# Install Cloud Functions dependencies & verify TypeScript build
+# Install Cloud Functions dependencies & verify TypeScript build + unit tests
 npm --prefix functions install
-npm --prefix functions run build
+npm --prefix functions test
 
 # Store your server-side Gemini API key (NEVER put this in the Android APK)
 npx -y firebase-tools@latest functions:secrets:set GEMINI_API_KEY
 
-# Deploy Firestore security rules & Cloud Functions
-npx -y firebase-tools@latest deploy --only firestore:rules,functions
+# Deploy Firestore security rules, Cloud Functions, and Privacy/Terms Hosting pages
+npx -y firebase-tools@latest deploy --only firestore:rules,functions,hosting
 ```
 
-Copy the deployed `generateScript` HTTPS URL from the deploy output (e.g. `https://generatescript-xxxxxxxxxx-nw.a.run.app`).
+Copy the deployed `generateScript` HTTPS URL from the deploy output (e.g. `https://generatescript-xxxxxxxxxx-nw.a.run.app`), and verify your live legal pages at `https://<project-id>.web.app/privacy` and `https://<project-id>.web.app/terms`.
 
 ---
 

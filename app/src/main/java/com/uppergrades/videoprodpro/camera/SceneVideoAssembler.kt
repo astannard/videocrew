@@ -3,6 +3,7 @@ package com.uppergrades.videoprodpro.camera
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Effect
@@ -12,6 +13,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -27,11 +29,15 @@ import com.uppergrades.videoprodpro.domain.CaptionSegmentInput
 import com.uppergrades.videoprodpro.domain.ClipAudioAnalyzer
 import com.uppergrades.videoprodpro.domain.ClipAudioEnhancerProcessor
 import com.uppergrades.videoprodpro.domain.ClipSilenceTrimmer
+import com.uppergrades.videoprodpro.domain.ClipTrimRange
 import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.DuckingMusicAudioProcessor
+import com.uppergrades.videoprodpro.domain.HookTitleBitmapOverlay
+import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.ShotColorMatcher
 import com.uppergrades.videoprodpro.domain.SkinToneColorLut
+import com.uppergrades.videoprodpro.domain.SubjectMaskExtractor
 import com.uppergrades.videoprodpro.domain.SubtitleGenerator
 import com.uppergrades.videoprodpro.domain.TimedCaptionBitmapOverlay
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
@@ -52,6 +58,7 @@ data class AssemblyInputClip(
     val startHoldSeconds: Float = 0f,
     val endHoldSeconds: Float = 0f,
     val preserveSilence: Boolean = false,
+    val walkInLeadInMs: Long = 0L,
     val explicitTrimStartMs: Long? = null,
     val explicitTrimEndMs: Long? = null,
     val shotColorCorrection: ShotColorCorrection? = null,
@@ -88,6 +95,8 @@ data class AssembledVideoResult(
     val matchedAudioLoudness: Boolean = false,
     val windFilterApplied: Boolean = false,
     val burnedCaptions: Boolean = false,
+    val hookTitleText: String? = null,
+    val hookTitleBehindPerson: Boolean = false,
     val srtFilePath: String? = null,
     val srtDisplayName: String? = null,
     val captionCount: Int = 0,
@@ -121,6 +130,7 @@ class SceneVideoAssembler(private val context: Context) {
         matchAudioLoudness: Boolean = true,
         windFilterEnabled: Boolean = false,
         burnCaptions: Boolean = false,
+        hookTitle: HookTitleConfig = HookTitleConfig(),
         exportSrt: Boolean = true,
         onProgress: (AssemblyProgress) -> Unit = {},
     ): AssembledVideoResult {
@@ -179,14 +189,17 @@ class SceneVideoAssembler(private val context: Context) {
         // Step 2: Prepare Intro + Filmed Shots (trim, audio polish, per-clip LUT) + Outro
         var anyColorEffect = false
         var timelineCursorMs = 0L
-        val targetDims = withContext(Dispatchers.IO) {
+        var introDurationMs = 0L
+        val rawTargetDims = withContext(Dispatchers.IO) {
             readDisplayDimensions(validClips.first().file)
         }
+        val targetDims = rawTargetDims?.let { (w, h) -> computeSafeOutputDimensions(w, h) }
+        var hasDimensionMismatch = rawTargetDims != null && rawTargetDims != targetDims
 
         val editedItems = withContext(Dispatchers.IO) {
             val items = mutableListOf<EditedMediaItem>()
 
-            // 2a. Optional Branded Intro Clip (untouched, resolution-matched)
+            // 2a. Optional Branded Intro Clip (untouched, normalized via Composition Presentation)
             if (activeIntro != null && validIntroFile != null) {
                 onProgress(
                     AssemblyProgress(
@@ -197,15 +210,11 @@ class SceneVideoAssembler(private val context: Context) {
                     ),
                 )
                 val introDims = readDisplayDimensions(validIntroFile)
-                val introVideoEffects = mutableListOf<Effect>()
-                if (targetDims != null && introDims != null && targetDims != introDims) {
-                    introVideoEffects += Presentation.createForWidthAndHeight(
-                        targetDims.first,
-                        targetDims.second,
-                        Presentation.LAYOUT_SCALE_TO_FIT,
-                    )
+                if (targetDims != null && introDims != null && introDims != targetDims) {
+                    hasDimensionMismatch = true
                 }
                 val introDur = readDurationMs(validIntroFile)
+                introDurationMs = introDur
                 clipSummaries += ClipAssemblySummary(
                     title = "Intro: ${activeIntro.name}",
                     keptDurationMs = introDur,
@@ -214,13 +223,9 @@ class SceneVideoAssembler(private val context: Context) {
                     keptFullClip = true,
                 )
                 timelineCursorMs += introDur
-                val introItemBuilder = EditedMediaItem.Builder(
+                items += EditedMediaItem.Builder(
                     MediaItem.Builder().setUri(Uri.fromFile(validIntroFile)).build(),
-                )
-                if (introVideoEffects.isNotEmpty()) {
-                    introItemBuilder.setEffects(Effects(emptyList(), introVideoEffects))
-                }
-                items += introItemBuilder.build()
+                ).build()
             }
 
             // 2b. Filmed Shots
@@ -240,13 +245,18 @@ class SceneVideoAssembler(private val context: Context) {
                     ),
                 )
 
+                val clipDims = readDisplayDimensions(clip.file)
+                if (targetDims != null && clipDims != null && clipDims != targetDims) {
+                    hasDimensionMismatch = true
+                }
                 val totalDur = readDurationMs(clip.file)
                 val trimStartMs: Long
                 val trimEndMs: Long
+                var detectedSpeechWindow: ClipTrimRange? = null
                 if (hasExplicitTrim && totalDur > 0L) {
                     val s = clip.explicitTrimStartMs!!.coerceIn(0L, totalDur)
                     val e = clip.explicitTrimEndMs!!.coerceIn(s, totalDur)
-                    if (e - s >= 200L) {
+                    if (e - s >= 250L) {
                         trimStartMs = s
                         trimEndMs = e
                     } else {
@@ -260,8 +270,12 @@ class SceneVideoAssembler(private val context: Context) {
                         endHoldSeconds = clip.endHoldSeconds,
                         cutTightness = cutTightness,
                     )
-                    if (detected.totalDurationMs > 0L && detected.endMs > detected.startMs) {
-                        trimStartMs = detected.startMs
+                    detectedSpeechWindow = detected
+                    // Protect empty-frame walk-in lead-in at the start of the clip while still
+                    // letting auto-crop tighten trailing silence cleanly.
+                    val protectedStartMs = if (clip.walkInLeadInMs > 0L) 0L else detected.startMs
+                    if (detected.totalDurationMs > 0L && (detected.endMs - protectedStartMs) >= 250L) {
+                        trimStartMs = protectedStartMs
                         trimEndMs = detected.endMs
                     } else {
                         trimStartMs = 0L
@@ -270,6 +284,22 @@ class SceneVideoAssembler(private val context: Context) {
                 } else {
                     trimStartMs = 0L
                     trimEndMs = totalDur
+                }
+
+                // If captions or music ducking need speech alignment on a kept-full / walk-in /
+                // custom-trimmed clip, detect the active speech bounds once so captions wait until
+                // the speaker actually starts talking instead of appearing during empty walk-in air.
+                if (detectedSpeechWindow == null &&
+                    clip.spokenScript.isNotBlank() &&
+                    (burnCaptions || exportSrt || musicTrack != null) &&
+                    totalDur > 500L
+                ) {
+                    detectedSpeechWindow = ClipSilenceTrimmer.detectTrimRange(
+                        file = clip.file,
+                        startHoldSeconds = 0f,
+                        endHoldSeconds = 0f,
+                        cutTightness = CutTightness.NATURAL,
+                    )
                 }
 
                 val keptDurMs = (trimEndMs - trimStartMs).coerceAtLeast(0L)
@@ -296,13 +326,29 @@ class SceneVideoAssembler(private val context: Context) {
                     keptFullClip = trimmedThisClip == 0L,
                 )
 
-                // Track spoken timeline windows for both auto-ducking music and subtitle cues
+                // Track spoken timeline windows for both auto-ducking music and subtitle cues,
+                // aligned to detected speech inside the kept clip (skipping silent walk-in air).
                 if (clip.spokenScript.isNotBlank() && keptDurMs > 250L) {
-                    speechIntervalsMs += timelineCursorMs..(timelineCursorMs + keptDurMs)
+                    val speechStartRaw = detectedSpeechWindow
+                        ?.takeIf { it.totalDurationMs > 0L && it.endMs > it.startMs }
+                        ?.startMs
+                        ?: trimStartMs
+                    val speechEndRaw = detectedSpeechWindow
+                        ?.takeIf { it.totalDurationMs > 0L && it.endMs > it.startMs }
+                        ?.endMs
+                        ?: trimEndMs
+                    val speechOffsetInKeptMs = (speechStartRaw - trimStartMs)
+                        .coerceIn(0L, (keptDurMs - 300L).coerceAtLeast(0L))
+                    val speechEndInKeptMs = (speechEndRaw - trimStartMs)
+                        .coerceIn(speechOffsetInKeptMs + 250L, keptDurMs)
+                    val speechSpanMs = (speechEndInKeptMs - speechOffsetInKeptMs).coerceAtLeast(250L)
+                    val speechTimelineStartMs = timelineCursorMs + speechOffsetInKeptMs
+
+                    speechIntervalsMs += speechTimelineStartMs..(speechTimelineStartMs + speechSpanMs)
                     captionSegments += CaptionSegmentInput(
                         spokenScript = clip.spokenScript,
-                        timelineStartMs = timelineCursorMs,
-                        durationMs = keptDurMs,
+                        timelineStartMs = speechTimelineStartMs,
+                        durationMs = speechSpanMs,
                     )
                 }
                 timelineCursorMs += keptDurMs
@@ -345,7 +391,7 @@ class SceneVideoAssembler(private val context: Context) {
                 items += editedItemBuilder.build()
             }
 
-            // 2c. Optional Branded Outro Clip (untouched, resolution-matched)
+            // 2c. Optional Branded Outro Clip (untouched, normalized via Composition Presentation)
             if (activeOutro != null && validOutroFile != null) {
                 onProgress(
                     AssemblyProgress(
@@ -356,13 +402,8 @@ class SceneVideoAssembler(private val context: Context) {
                     ),
                 )
                 val outroDims = readDisplayDimensions(validOutroFile)
-                val outroVideoEffects = mutableListOf<Effect>()
-                if (targetDims != null && outroDims != null && targetDims != outroDims) {
-                    outroVideoEffects += Presentation.createForWidthAndHeight(
-                        targetDims.first,
-                        targetDims.second,
-                        Presentation.LAYOUT_SCALE_TO_FIT,
-                    )
+                if (targetDims != null && outroDims != null && outroDims != targetDims) {
+                    hasDimensionMismatch = true
                 }
                 val outroDur = readDurationMs(validOutroFile)
                 clipSummaries += ClipAssemblySummary(
@@ -373,13 +414,9 @@ class SceneVideoAssembler(private val context: Context) {
                     keptFullClip = true,
                 )
                 timelineCursorMs += outroDur
-                val outroItemBuilder = EditedMediaItem.Builder(
+                items += EditedMediaItem.Builder(
                     MediaItem.Builder().setUri(Uri.fromFile(validOutroFile)).build(),
-                )
-                if (outroVideoEffects.isNotEmpty()) {
-                    outroItemBuilder.setEffects(Effects(emptyList(), outroVideoEffects))
-                }
-                items += outroItemBuilder.build()
+                ).build()
             }
 
             items
@@ -438,19 +475,80 @@ class SceneVideoAssembler(private val context: Context) {
 
         val compositionBuilder = Composition.Builder(sequences)
         val shouldBurnCaptions = burnCaptions && captionCues.isNotEmpty()
+        val shouldRenderHookTitle = hookTitle.isActive
+        var extractedSubjectMasks: com.uppergrades.videoprodpro.domain.SubjectMaskSequence? = null
+        if (shouldRenderHookTitle && hookTitle.placeBehindPerson) {
+            val firstShotFile = validClips.firstOrNull()?.file
+            if (firstShotFile != null) {
+                val firstShotTrimStart = clipSummaries
+                    .firstOrNull { !it.title.startsWith("Intro: ") }
+                    ?.trimmedStartMs ?: 0L
+                onProgress(
+                    AssemblyProgress(
+                        stage = "Separating subject for 3D depth hook…",
+                        progressFraction = 0.25f,
+                        clipIndex = 1,
+                        totalClips = totalOutputClips,
+                    ),
+                )
+                extractedSubjectMasks = SubjectMaskExtractor(context).extractForHookWindow(
+                    videoFile = firstShotFile,
+                    clipTrimStartMs = firstShotTrimStart,
+                    hookDurationMs = hookTitle.durationMs,
+                    onProgress = { frac ->
+                        onProgress(
+                            AssemblyProgress(
+                                stage = "Separating subject for 3D depth hook (${(frac * 100f).toInt()}%)…",
+                                progressFraction = 0.25f + frac * 0.08f,
+                                clipIndex = 1,
+                                totalClips = totalOutputClips,
+                            ),
+                        )
+                    },
+                )
+            }
+        }
+        val appliedBehindPerson = shouldRenderHookTitle &&
+            hookTitle.placeBehindPerson &&
+            extractedSubjectMasks != null &&
+            !extractedSubjectMasks.isEmpty
+
+        val compositionVideoEffects = mutableListOf<Effect>()
+        // Normalize output dimensions uniformly across all clips (handles front/rear camera
+        // switches, portrait/landscape mixes, intro/outro scaling, and even encoder bounds).
+        if (targetDims != null && (hasDimensionMismatch || totalOutputClips > 1 || shouldBurnCaptions || shouldRenderHookTitle || anyColorEffect)) {
+            compositionVideoEffects += Presentation.createForWidthAndHeight(
+                targetDims.first,
+                targetDims.second,
+                Presentation.LAYOUT_SCALE_TO_FIT,
+            )
+        }
+        val overlays = mutableListOf<TextureOverlay>()
+        if (shouldRenderHookTitle) {
+            overlays += HookTitleBitmapOverlay(
+                config = hookTitle,
+                startTimeMs = introDurationMs,
+                videoWidth = targetDims?.first ?: 1080,
+                videoHeight = targetDims?.second ?: 1920,
+                subjectMasks = extractedSubjectMasks,
+            )
+        }
         if (shouldBurnCaptions) {
-            val captionOverlay = TimedCaptionBitmapOverlay(
+            overlays += TimedCaptionBitmapOverlay(
                 cues = captionCues,
                 videoWidth = targetDims?.first ?: 1080,
                 videoHeight = targetDims?.second ?: 1920,
             )
-            compositionBuilder.setEffects(
-                Effects(emptyList(), listOf(OverlayEffect(listOf(captionOverlay)))),
-            )
         }
-        if (anyColorEffect || shouldBurnCaptions) {
-            compositionBuilder.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+        if (overlays.isNotEmpty()) {
+            compositionVideoEffects += OverlayEffect(overlays)
         }
+        if (compositionVideoEffects.isNotEmpty()) {
+            compositionBuilder.setEffects(Effects(emptyList(), compositionVideoEffects))
+        }
+        // Always normalize to SDR OpenGL for H.264 output so mixed HDR/SDR clips, LUTs,
+        // and caption overlays never fail Media3's ColorInfo checks across shot boundaries.
+        compositionBuilder.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
         val composition = compositionBuilder.build()
 
         outputFile.parentFile?.mkdirs()
@@ -490,6 +588,13 @@ class SceneVideoAssembler(private val context: Context) {
                                 exportException: ExportException,
                             ) {
                                 pollJob?.cancel()
+                                Log.e(
+                                    TAG,
+                                    "Transformer export failed (code=${exportException.errorCodeName}, " +
+                                        "clips=$totalOutputClips, targetDims=$targetDims, " +
+                                        "burnCaptions=$shouldBurnCaptions, colorEffect=$anyColorEffect)",
+                                    exportException,
+                                )
                                 if (cont.isActive) {
                                     cont.resumeWithException(exportException)
                                 }
@@ -548,6 +653,8 @@ class SceneVideoAssembler(private val context: Context) {
             matchedAudioLoudness = matchAudioLoudness,
             windFilterApplied = windFilterEnabled,
             burnedCaptions = shouldBurnCaptions,
+            hookTitleText = if (shouldRenderHookTitle) hookTitle.trimmedText else null,
+            hookTitleBehindPerson = appliedBehindPerson,
             srtFilePath = srtFile?.absolutePath,
             srtDisplayName = srtFile?.name,
             captionCount = captionCues.size,
@@ -587,6 +694,29 @@ class SceneVideoAssembler(private val context: Context) {
             null
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    companion object {
+        private const val TAG = "SceneVideoAssembler"
+
+        /**
+         * Returns even, H.264-encoder-safe output dimensions preserving orientation and capping
+         * the long edge at [maxLongEdge] (1920px) so GPU/MediaCodec surfaces stay reliable.
+         */
+        fun computeSafeOutputDimensions(
+            rawWidth: Int,
+            rawHeight: Int,
+            maxLongEdge: Int = 1920,
+        ): Pair<Int, Int> {
+            if (rawWidth <= 0 || rawHeight <= 0) return 1080 to 1920
+            val longEdge = maxOf(rawWidth, rawHeight)
+            val scale = if (longEdge > maxLongEdge) maxLongEdge.toFloat() / longEdge.toFloat() else 1f
+            val scaledW = (rawWidth * scale).toInt().coerceAtLeast(2)
+            val scaledH = (rawHeight * scale).toInt().coerceAtLeast(2)
+            val evenW = (scaledW and 1.inv()).coerceAtLeast(2)
+            val evenH = (scaledH and 1.inv()).coerceAtLeast(2)
+            return evenW to evenH
         }
     }
 }

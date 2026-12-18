@@ -351,6 +351,15 @@ class TeleprompterCameraController(private val context: Context) {
         return true
     }
 
+    fun setRecordingMuted(muted: Boolean) {
+        val recording = activeRecording ?: return
+        runCatching {
+            recording.mute(muted)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to set recording muted=$muted: ${err.localizedMessage}")
+        }
+    }
+
     fun stopRecording() {
         val recording = activeRecording ?: return
         if (isCurrentlyRecording) {

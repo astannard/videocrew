@@ -23,7 +23,6 @@ import com.uppergrades.videoprodpro.shared.WearCommand
 import com.uppergrades.videoprodpro.ui.scenes.SceneListScreen
 import com.uppergrades.videoprodpro.ui.scenes.SceneShotsScreen
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
-import com.uppergrades.videoprodpro.ui.script.SceneScriptScreen
 import com.uppergrades.videoprodpro.ui.settings.SettingsScreen
 import com.uppergrades.videoprodpro.ui.takes.SceneTakesScreen
 import com.uppergrades.videoprodpro.ui.teleprompter.TeleprompterScreen
@@ -55,13 +54,10 @@ private object Routes {
     const val SETTINGS = "settings"
     const val TAKES = "takes/{sceneId}"
     const val TELEPROMPTER = "teleprompter/{sceneId}"
-    const val SCRIPT_SCENE = "script/{sceneId}"
-    const val SCRIPT_ALL = "script_all"
 
     fun sceneShots(sceneId: String) = "scene_shots/$sceneId"
     fun takes(sceneId: String) = "takes/$sceneId"
     fun teleprompter(sceneId: String) = "teleprompter/$sceneId"
-    fun script(sceneId: String) = "script/$sceneId"
 }
 
 @Composable
@@ -174,16 +170,6 @@ private fun VideoProdProNavHost() {
                         launchSingleTop = true
                     }
                 },
-                onOpenSceneScript = { sceneId ->
-                    navController.navigate(Routes.script(sceneId)) {
-                        launchSingleTop = true
-                    }
-                },
-                onOpenAllScripts = {
-                    navController.navigate(Routes.SCRIPT_ALL) {
-                        launchSingleTop = true
-                    }
-                },
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) {
                         launchSingleTop = true
@@ -203,11 +189,6 @@ private fun VideoProdProNavHost() {
                 onBack = { navController.popBackStack() },
                 onFilmScene = ::navigateToTeleprompter,
                 onOpenSceneTakes = ::navigateToTakes,
-                onOpenSceneScript = { id ->
-                    navController.navigate(Routes.script(id)) {
-                        launchSingleTop = true
-                    }
-                },
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) {
                         launchSingleTop = true
@@ -222,40 +203,6 @@ private fun VideoProdProNavHost() {
             )
         }
 
-        composable(Routes.SCRIPT_ALL) {
-            SceneScriptScreen(
-                focusSceneId = null,
-                viewModel = scenesViewModel,
-                onBack = { navController.popBackStack() },
-                onFilmScene = ::navigateToTeleprompter,
-                onOpenSceneTakes = ::navigateToTakes,
-                onOpenSettings = {
-                    navController.navigate(Routes.SETTINGS) {
-                        launchSingleTop = true
-                    }
-                },
-            )
-        }
-
-        composable(
-            route = Routes.SCRIPT_SCENE,
-            arguments = listOf(navArgument("sceneId") { type = NavType.StringType }),
-        ) { backStackEntry ->
-            val sceneId = backStackEntry.arguments?.getString("sceneId") ?: return@composable
-            SceneScriptScreen(
-                focusSceneId = sceneId,
-                viewModel = scenesViewModel,
-                onBack = { navController.popBackStack() },
-                onFilmScene = ::navigateToTeleprompter,
-                onOpenSceneTakes = ::navigateToTakes,
-                onOpenSettings = {
-                    navController.navigate(Routes.SETTINGS) {
-                        launchSingleTop = true
-                    }
-                },
-            )
-        }
-
         composable(
             route = Routes.TAKES,
             arguments = listOf(navArgument("sceneId") { type = NavType.StringType }),
@@ -267,11 +214,6 @@ private fun VideoProdProNavHost() {
                 onBack = { navController.popBackStack() },
                 onFilmScene = ::navigateToTeleprompter,
                 onFilmNextScene = ::navigateToTeleprompter,
-                onOpenSceneScript = { id ->
-                    navController.navigate(Routes.script(id)) {
-                        launchSingleTop = true
-                    }
-                },
             )
         }
 

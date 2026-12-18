@@ -17,13 +17,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -51,12 +55,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
-import androidx.compose.material.icons.filled.Lock
-import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
+import com.uppergrades.videoprodpro.ui.takes.formatDuration
+import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
+import java.io.File
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,7 +73,6 @@ fun SceneShotsScreen(
     onBack: () -> Unit,
     onFilmScene: (String) -> Unit,
     onOpenSceneTakes: (String) -> Unit,
-    onOpenSceneScript: (String) -> Unit,
     onOpenSettings: () -> Unit = {},
 ) {
     val allScenes by viewModel.scenes.collectAsStateWithLifecycle()
@@ -104,20 +109,22 @@ fun SceneShotsScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
+            val allFilmedInTopBar = scriptGroup.filmedShotCount == scriptGroup.shots.size &&
+                scriptGroup.shots.isNotEmpty()
             TopAppBar(
                 title = {
                     Column {
                         Text(
                             text = scriptGroup.title,
+                            style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             text = "${scriptGroup.filmedShotCount} / ${scriptGroup.shots.size} shots filmed",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (scriptGroup.filmedShotCount == scriptGroup.shots.size && scriptGroup.shots.isNotEmpty()) {
+                            color = if (allFilmedInTopBar) {
                                 StudioTertiary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -134,7 +141,6 @@ fun SceneShotsScreen(
                     }
                 },
                 actions = {
-                    val anchorId = scriptGroup.shots.firstOrNull()?.id
                     if (scriptGroup.shots.isNotEmpty()) {
                         if (hasProAccess) {
                             IconButton(
@@ -180,15 +186,7 @@ fun SceneShotsScreen(
                             }
                         }
                     }
-                    if (anchorId != null) {
-                        IconButton(onClick = { onOpenSceneScript(anchorId) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = "Read shot-by-shot script",
-                            )
-                        }
-                    }
-                    if (scriptGroup.filmedShotCount > 0) {
+                    if (scriptGroup.filmedShotCount > 0 && !allFilmedInTopBar) {
                         IconButton(
                             onClick = {
                                 viewModel.openAssemblyOptions(
@@ -200,7 +198,7 @@ fun SceneShotsScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MovieCreation,
-                                contentDescription = "Assemble full scene video",
+                                contentDescription = "Assemble rough cut",
                                 tint = StudioTertiary,
                             )
                         }
@@ -236,6 +234,10 @@ fun SceneShotsScreen(
         val progress = scriptGroup.filmedShotCount.toFloat() / scriptGroup.shots.size.toFloat()
         val allFilmed = scriptGroup.filmedShotCount == scriptGroup.shots.size
         val nextShot = scriptGroup.nextFilmShot
+        val savedAssembledVideo = remember(scriptGroup.latestAssembledVideo) {
+            scriptGroup.latestAssembledVideo?.takeIf { File(it.filePath).exists() }
+        }
+        val groupSceneIds = remember(scriptGroup.shots) { scriptGroup.shots.map { it.id } }
 
         LazyColumn(
             modifier = Modifier
@@ -264,6 +266,16 @@ fun SceneShotsScreen(
                         val sceneVoiceId = scriptGroup.shots.firstNotNullOfOrNull { it.voiceId }
                         val sceneVoiceLabel = scriptGroup.shots.firstNotNullOfOrNull { it.voiceName }
                             ?: sceneVoiceId?.let { id -> scriptVoices.firstOrNull { it.id == id }?.name }
+                        if (!scriptGroup.topic.isNullOrBlank()) {
+                            Text(
+                                text = scriptGroup.topic,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Text(
                             text = "${scriptGroup.shots.size} shots • ~$durationLabel • ${scriptGroup.totalWords} words",
                             style = MaterialTheme.typography.bodySmall,
@@ -294,47 +306,127 @@ fun SceneShotsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             color = if (allFilmed) StudioTertiary else MaterialTheme.colorScheme.primary,
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    scriptGroup.shots.firstOrNull()?.id?.let(onOpenSceneScript)
-                                },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Read Script", maxLines = 1)
-                            }
-                            FilledTonalButton(
-                                onClick = {
-                                    viewModel.openAssemblyOptions(
-                                        sceneGroupTitle = scriptGroup.title,
-                                        scenesToAssemble = scriptGroup.shots,
-                                    )
-                                },
-                                enabled = scriptGroup.filmedShotCount > 0 &&
-                                    assemblyUiState !is SceneAssemblyUiState.InProgress,
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.MovieCreation,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Assemble", maxLines = 1)
-                            }
+                        val assembledLabel = savedAssembledVideo?.let { record ->
+                            val sizePart = formatAssembledFileSize(record.fileSizeBytes)
+                            val durPart = if (record.durationMs > 0L) formatDuration(record.durationMs) else ""
+                            val meta = listOf(durPart, sizePart).filter { it.isNotBlank() }.joinToString(" • ")
+                            if (meta.isNotBlank()) "View Assembled Video ($meta)" else "View Assembled Video"
                         }
-                        if (nextShot != null) {
+                        if (allFilmed) {
+                            if (savedAssembledVideo != null && !scriptGroup.hasNewerTakesThanAssembly) {
+                                Button(
+                                    onClick = {
+                                        viewModel.openSavedAssembledVideo(
+                                            sceneIds = groupSceneIds,
+                                            record = savedAssembledVideo,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = StudioTertiary,
+                                        contentColor = MaterialTheme.colorScheme.onTertiary,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = assembledLabel ?: "View Assembled Video",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.openAssemblyOptions(
+                                            sceneGroupTitle = scriptGroup.title,
+                                            scenesToAssemble = scriptGroup.shots,
+                                        )
+                                    },
+                                    enabled = assemblyUiState !is SceneAssemblyUiState.InProgress,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MovieCreation,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Re-assemble Video",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        viewModel.openAssemblyOptions(
+                                            sceneGroupTitle = scriptGroup.title,
+                                            scenesToAssemble = scriptGroup.shots,
+                                        )
+                                    },
+                                    enabled = assemblyUiState !is SceneAssemblyUiState.InProgress,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = StudioTertiary,
+                                        contentColor = MaterialTheme.colorScheme.onTertiary,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MovieCreation,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (savedAssembledVideo != null) {
+                                            "Re-assemble Video"
+                                        } else {
+                                            "Assemble Full Video"
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (savedAssembledVideo != null) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            viewModel.openSavedAssembledVideo(
+                                                sceneIds = groupSceneIds,
+                                                record = savedAssembledVideo,
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = assembledLabel ?: "View Assembled Video",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (nextShot != null) {
+                            val nextShotNumber = nextShot.shotNumber
+                                ?: (scriptGroup.shots.indexOf(nextShot).takeIf { it >= 0 }?.plus(1) ?: 1)
+                            val nextShotSubtitle = ScriptReaderFormatter.distinctShotLabel(
+                                sceneTitle = nextShot.title,
+                                parentSceneTitle = scriptGroup.title,
+                            )
                             Button(
                                 onClick = { onFilmScene(nextShot.id) },
                                 modifier = Modifier.fillMaxWidth(),
@@ -348,15 +440,116 @@ fun SceneShotsScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = if (scriptGroup.filmedShotCount == 0) {
-                                        "Start Filming — Shot 1"
-                                    } else if (!allFilmed) {
-                                        "Continue Filming — Shot ${nextShot.shotNumber ?: ""}: ${nextShot.title}"
+                                        "Start Filming — Shot $nextShotNumber"
+                                    } else if (nextShotSubtitle != null) {
+                                        "Continue Filming — Shot $nextShotNumber: $nextShotSubtitle"
                                     } else {
-                                        "Reshoot Shot 1"
+                                        "Continue Filming — Shot $nextShotNumber"
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                            if (scriptGroup.filmedShotCount > 0) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.openAssemblyOptions(
+                                            sceneGroupTitle = scriptGroup.title,
+                                            scenesToAssemble = scriptGroup.shots,
+                                        )
+                                    },
+                                    enabled = assemblyUiState !is SceneAssemblyUiState.InProgress,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MovieCreation,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = if (savedAssembledVideo != null) {
+                                            "Re-assemble Video (${scriptGroup.filmedShotCount}/${scriptGroup.shots.size} filmed)"
+                                        } else {
+                                            "Assemble Filmed Shots (${scriptGroup.filmedShotCount}/${scriptGroup.shots.size})"
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (savedAssembledVideo != null) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        viewModel.openSavedAssembledVideo(
+                                            sceneIds = groupSceneIds,
+                                            record = savedAssembledVideo,
+                                        )
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = assembledLabel ?: "View Assembled Video",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (savedAssembledVideo != null &&
+                            (savedAssembledVideo.isExportedToPhotos || scriptGroup.hasNewerTakesThanAssembly)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (savedAssembledVideo.isExportedToPhotos) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = StudioTertiary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Saved to Photos",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = StudioTertiary,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                                if (scriptGroup.hasNewerTakesThanAssembly) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            tint = DirectionStartAmber,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Newer takes filmed",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = DirectionStartAmber,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -387,9 +580,11 @@ fun SceneShotsScreen(
                     } else {
                         null
                     },
+                    parentSceneTitleToStrip = scriptGroup.title,
+                    hideTopic = true,
+                    quietFilmButton = true,
                     onFilm = { onFilmScene(shot.id) },
                     onOpenTakes = { onOpenSceneTakes(shot.id) },
-                    onReadScript = { onOpenSceneScript(shot.id) },
                     onEdit = {
                         editorStatusBanner = null
                         editingSceneId = shot.id
@@ -700,10 +895,7 @@ private fun SceneShotsScreenPreview() {
                     },
                     actions = {
                         IconButton(onClick = {}) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Read script")
-                        }
-                        IconButton(onClick = {}) {
-                            Icon(Icons.Default.MovieCreation, contentDescription = "Assemble", tint = StudioTertiary)
+                            Icon(Icons.Default.MovieCreation, contentDescription = "Assemble rough cut", tint = StudioTertiary)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
@@ -729,6 +921,12 @@ private fun SceneShotsScreenPreview() {
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
+                                text = "Creator Lighting Guide",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
                                 text = "3 shots • ~34s • 47 words",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -739,21 +937,6 @@ private fun SceneShotsScreenPreview() {
                                 modifier = Modifier.fillMaxWidth(),
                                 color = MaterialTheme.colorScheme.primary,
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedButton(onClick = {}, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.AutoMirrored.Filled.MenuBook, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Read Script")
-                                }
-                                FilledTonalButton(onClick = {}, modifier = Modifier.weight(1f)) {
-                                    Icon(Icons.Default.MovieCreation, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Assemble")
-                                }
-                            }
                             Button(
                                 onClick = {},
                                 modifier = Modifier.fillMaxWidth(),
@@ -772,9 +955,11 @@ private fun SceneShotsScreenPreview() {
                         settings = com.uppergrades.videoprodpro.data.TeleprompterSettings(),
                         index = index,
                         totalCount = shots.size,
+                        parentSceneTitleToStrip = "3 Lighting Tips for Solo Creators",
+                        hideTopic = true,
+                        quietFilmButton = true,
                         onFilm = {},
                         onOpenTakes = {},
-                        onReadScript = {},
                         onEdit = {},
                         onDelete = {},
                         onMoveUp = {},

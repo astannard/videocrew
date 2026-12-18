@@ -21,6 +21,55 @@ data class Take(
     val isExportedToPhotos: Boolean = false,
     val exportedMediaStoreUri: String? = null,
     val isFavorite: Boolean = false,
+    val walkInLeadInMs: Long = 0L,
+)
+
+@Serializable
+data class AssembledVideoRecord(
+    val filePath: String,
+    val displayName: String,
+    val sceneTitle: String,
+    val durationMs: Long,
+    val fileSizeBytes: Long = 0L,
+    val clipCount: Int = 0,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val isExportedToPhotos: Boolean = false,
+    val exportedMediaStoreUri: String? = null,
+    val srtFilePath: String? = null,
+    val srtDisplayName: String? = null,
+    val captionCount: Int = 0,
+)
+
+@Serializable
+data class SavedShotTrim(
+    val startMs: Long,
+    val endMs: Long,
+)
+
+@Serializable
+data class SavedAssemblySettings(
+    val autoCropSilence: Boolean = true,
+    val cutTightnessKey: String = TeleprompterSettings.DEFAULT_CUT_TIGHTNESS,
+    val skinRednessReduction: Float = 0f,
+    val warmth: Float = 0f,
+    val matchColorAcrossShots: Boolean = true,
+    val selectedIntroId: String? = null,
+    val selectedOutroId: String? = null,
+    val selectedMusicId: String? = null,
+    val musicVolume: Float = 0.25f,
+    val matchAudioLoudness: Boolean = true,
+    val windFilterEnabled: Boolean = false,
+    val burnCaptions: Boolean = false,
+    val hookTitleEnabled: Boolean = false,
+    val hookTitleText: String = "",
+    val hookTitleColorArgb: Long = 0xFFF5F2EBL,
+    val hookTitleStyleKey: String = "CINEMA_3D",
+    val hookTitlePositionKey: String = "UPPER",
+    val hookTitleDurationMs: Long = 3_000L,
+    val hookTitleFontSizeScale: Float = 1.0f,
+    val hookTitleBehindPerson: Boolean = false,
+    val excludedSceneIds: List<String> = emptyList(),
+    val customTrimsByTakeId: Map<String, SavedShotTrim> = emptyMap(),
 )
 
 @Serializable
@@ -81,6 +130,8 @@ data class Scene(
     val driveFileName: String? = null,
     val driveRelativePath: String? = null,
     val projectId: String? = null,
+    val assembledVideo: AssembledVideoRecord? = null,
+    val assemblySettings: SavedAssemblySettings? = null,
 ) {
     val resolvedProjectId: String
         get() = projectId?.takeIf { it.isNotBlank() } ?: VideoProject.DEFAULT_PROJECT_ID
@@ -101,6 +152,7 @@ data class TeleprompterSettings(
     val scrollSpeedPxPerSec: Float = 90f,
     val fontSizeSp: Float = 32f,
     val countdownSeconds: Int = 3,
+    val walkInHookSeconds: Float = 0f,
     val directionDisplaySeconds: Float = 3.0f,
     val overlayOpacity: Float = 0.45f,
     val mirrorFrontRecording: Boolean = true,
@@ -115,6 +167,8 @@ data class TeleprompterSettings(
     val defaultWindFilterEnabled: Boolean = false,
     val defaultMusicVolume: Float = 0.25f,
     val defaultBurnCaptions: Boolean = false,
+    val defaultHookTitleColorArgb: Long = 0xFFF5F2EBL,
+    val defaultHookTitleStyle: String = "CINEMA_3D",
     val defaultCutTightness: String = DEFAULT_CUT_TIGHTNESS,
     val aiEngineMode: String = DEFAULT_AI_ENGINE_MODE,
     val geminiApiKey: String = "",

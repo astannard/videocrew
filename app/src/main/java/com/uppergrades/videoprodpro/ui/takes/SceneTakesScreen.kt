@@ -29,11 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -88,6 +89,8 @@ import com.uppergrades.videoprodpro.data.Take
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
+import com.uppergrades.videoprodpro.ui.scenes.SceneAssemblyDialogs
+import com.uppergrades.videoprodpro.ui.scenes.SceneAssemblyUiState
 import com.uppergrades.videoprodpro.ui.scenes.SceneEditorDialog
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
 import com.uppergrades.videoprodpro.ui.components.Direction
@@ -112,7 +115,6 @@ fun SceneTakesScreen(
     onBack: () -> Unit,
     onFilmScene: (String) -> Unit,
     onFilmNextScene: (String) -> Unit = {},
-    onOpenSceneScript: (String) -> Unit = {},
 ) {
     val scenes by viewModel.scenes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -120,6 +122,7 @@ fun SceneTakesScreen(
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
     val showScriptingPaywall by viewModel.showScriptingPaywall.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
+    val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
     val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
 
     var activeSceneId by remember(sceneId) { mutableStateOf(sceneId) }
@@ -169,12 +172,6 @@ fun SceneTakesScreen(
                 },
                 actions = {
                     if (scene != null) {
-                        IconButton(onClick = { onOpenSceneScript(scene.id) }) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = "Read full scene script shot by shot",
-                            )
-                        }
                         IconButton(onClick = { showEditDialog = true }) {
                             Icon(Icons.Default.Edit, contentDescription = "Edit scene script")
                         }
@@ -206,12 +203,34 @@ fun SceneTakesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
+                val savedAssembledVideo = remember(scene.assembledVideo) {
+                    scene.assembledVideo?.takeIf { File(it.filePath).exists() }
+                }
                 SceneSummaryHeader(
                     scene = scene,
                     nextActionLabel = nextActionLabel,
                     nextSceneTitle = nextScene?.title,
+                    isAssembling = assemblyUiState is SceneAssemblyUiState.InProgress,
                     onFilm = { onFilmScene(scene.id) },
                     onNextScene = nextScene?.let { next -> { onFilmNextScene(next.id) } },
+                    onAssemble = if (scene.takes.isNotEmpty()) {
+                        {
+                            viewModel.openAssemblyOptions(
+                                sceneGroupTitle = scene.title,
+                                scenesToAssemble = listOf(scene),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onWatchAssembled = savedAssembledVideo?.let { record ->
+                        {
+                            viewModel.openSavedAssembledVideo(
+                                sceneIds = listOf(scene.id),
+                                record = record,
+                            )
+                        }
+                    },
                     onExportAll = { viewModel.exportAllTakesToPhotos(scene) },
                     onShareAll = {
                         viewModel.takeStorageManager.createMultiShareIntent(scene.takes)?.let { intent ->
@@ -416,6 +435,11 @@ fun SceneTakesScreen(
             onDismiss = viewModel::dismissScriptingPaywall,
         )
     }
+
+    SceneAssemblyDialogs(
+        assemblyUiState = assemblyUiState,
+        viewModel = viewModel,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -424,8 +448,11 @@ private fun SceneSummaryHeader(
     scene: Scene,
     nextActionLabel: String?,
     nextSceneTitle: String?,
+    isAssembling: Boolean = false,
     onFilm: () -> Unit,
     onNextScene: (() -> Unit)?,
+    onAssemble: (() -> Unit)? = null,
+    onWatchAssembled: (() -> Unit)? = null,
     onExportAll: () -> Unit,
     onShareAll: () -> Unit,
 ) {
@@ -519,6 +546,60 @@ private fun SceneSummaryHeader(
             }
 
             if (scene.takes.isNotEmpty()) {
+                if (onAssemble != null || onWatchAssembled != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (onAssemble != null) {
+                            Button(
+                                onClick = onAssemble,
+                                enabled = !isAssembling,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = StudioTertiary,
+                                    contentColor = MaterialTheme.colorScheme.onTertiary,
+                                ),
+                            ) {
+                                Icon(
+                                    Icons.Default.MovieCreation,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (onWatchAssembled != null) {
+                                        "Re-assemble"
+                                    } else {
+                                        "Polish & Assemble"
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        if (onWatchAssembled != null) {
+                            FilledTonalButton(
+                                onClick = onWatchAssembled,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Watch", maxLines = 1)
+                            }
+                        }
+                    }
+                    if (onWatchAssembled == null) {
+                        Text(
+                            text = "Add 3D hook title, behind-person text, captions, trim & color",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -804,7 +885,12 @@ private fun TakePlayerDialog(
                             PlayerView(ctx).apply {
                                 player = exoPlayer
                                 useController = true
+                                keepScreenOn = true
                             }
+                        },
+                        update = { view ->
+                            view.player = exoPlayer
+                            view.keepScreenOn = true
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -940,9 +1026,6 @@ private fun SceneTakesScreenPreview() {
                         }
                     },
                     actions = {
-                        IconButton(onClick = {}) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Script")
-                        }
                         IconButton(onClick = {}) {
                             Icon(Icons.Default.Edit, contentDescription = "Edit")
                         }

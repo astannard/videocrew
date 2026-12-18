@@ -36,7 +36,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -68,6 +67,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -76,6 +76,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Title
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
@@ -147,7 +148,14 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.compose.foundation.Image
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Title
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 import com.uppergrades.videoprodpro.BuildConfig
 import com.uppergrades.videoprodpro.R
 import com.uppergrades.videoprodpro.analytics.PaywallSource
@@ -168,6 +176,9 @@ import com.uppergrades.videoprodpro.domain.AiEngineUsed
 import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.AiTone
 import com.uppergrades.videoprodpro.domain.CutTightness
+import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitlePosition
+import com.uppergrades.videoprodpro.domain.HookTitleStyle
 import com.uppergrades.videoprodpro.domain.HookVariation
 import com.uppergrades.videoprodpro.domain.SceneListEntry
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
@@ -196,8 +207,6 @@ fun SceneListScreen(
     onFilmScene: (String) -> Unit,
     onOpenSceneTakes: (String) -> Unit,
     onOpenMultiShotScene: (String) -> Unit = {},
-    onOpenSceneScript: (String) -> Unit = {},
-    onOpenAllScripts: () -> Unit = {},
     onOpenSettings: () -> Unit,
 ) {
     val scenes by viewModel.scenes.collectAsStateWithLifecycle()
@@ -358,14 +367,6 @@ fun SceneListScreen(
                             imageVector = Icons.Default.Add,
                             contentDescription = "New scene",
                         )
-                    }
-                    if (activeProjectScenes.isNotEmpty()) {
-                        IconButton(onClick = onOpenAllScripts) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                contentDescription = "Read full script shot by shot",
-                            )
-                        }
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
@@ -626,17 +627,27 @@ fun SceneListScreen(
                     itemsIndexed(topLevelEntries, key = { _, entry -> entry.stableKey }) { entryIndex, entry ->
                         when (entry) {
                             is SceneListEntry.MultiShotScene -> {
+                                val savedAssembled = remember(entry.latestAssembledVideo) {
+                                    entry.latestAssembledVideo?.takeIf { File(it.filePath).exists() }
+                                }
                                 MultiShotSceneCard(
                                     entry = entry,
                                     settings = settings,
                                     isAssembling = assemblyUiState is SceneAssemblyUiState.InProgress,
                                     onOpenShots = { onOpenMultiShotScene(entry.firstShotId) },
-                                    onReadScript = { onOpenSceneScript(entry.firstShotId) },
                                     onAssemble = {
                                         viewModel.openAssemblyOptions(
                                             sceneGroupTitle = entry.title,
                                             scenesToAssemble = entry.shots,
                                         )
+                                    },
+                                    onWatchAssembled = savedAssembled?.let { record ->
+                                        {
+                                            viewModel.openSavedAssembledVideo(
+                                                sceneIds = entry.shots.map { it.id },
+                                                record = record,
+                                            )
+                                        }
                                     },
                                     onMoveToProject = if (canMoveBetweenProjects) {
                                         { moveTarget = entry.title to entry.shots.map { it.id } }
@@ -648,6 +659,9 @@ fun SceneListScreen(
                             }
                             is SceneListEntry.SingleScene -> {
                                 val scene = entry.scene
+                                val savedAssembled = remember(scene.assembledVideo) {
+                                    scene.assembledVideo?.takeIf { File(it.filePath).exists() }
+                                }
                                 SceneCard(
                                     scene = scene,
                                     settings = settings,
@@ -655,9 +669,27 @@ fun SceneListScreen(
                                     totalCount = topLevelEntries.size,
                                     canMoveUp = entry.flatIndex > 0,
                                     canMoveDown = entry.flatIndex < activeProjectScenes.lastIndex,
+                                    isAssembling = assemblyUiState is SceneAssemblyUiState.InProgress,
                                     onFilm = { onFilmScene(scene.id) },
                                     onOpenTakes = { onOpenSceneTakes(scene.id) },
-                                    onReadScript = { onOpenSceneScript(scene.id) },
+                                    onAssemble = if (scene.takes.isNotEmpty()) {
+                                        {
+                                            viewModel.openAssemblyOptions(
+                                                sceneGroupTitle = scene.title,
+                                                scenesToAssemble = listOf(scene),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onWatchAssembled = savedAssembled?.let { record ->
+                                        {
+                                            viewModel.openSavedAssembledVideo(
+                                                sceneIds = listOf(scene.id),
+                                                record = record,
+                                            )
+                                        }
+                                    },
                                     onEdit = {
                                         editorStatusBanner = null
                                         editingSceneId = scene.id
@@ -1156,6 +1188,14 @@ internal fun SceneAssemblyDialogs(
                 onToggleMatchAudioLoudness = { viewModel.toggleMatchAudioLoudness() },
                 onToggleWindFilter = { viewModel.toggleWindFilter() },
                 onToggleBurnCaptions = { viewModel.toggleBurnCaptions() },
+                onToggleHookTitle = { viewModel.toggleHookTitle() },
+                onUpdateHookTitleText = { viewModel.updateHookTitleText(it) },
+                onUpdateHookTitleColor = { viewModel.updateHookTitleColor(it) },
+                onUpdateHookTitleStyle = { viewModel.updateHookTitleStyle(it) },
+                onUpdateHookTitlePosition = { viewModel.updateHookTitlePosition(it) },
+                onUpdateHookTitleDuration = { viewModel.updateHookTitleDuration(it) },
+                onUpdateHookTitleFontSizeScale = { viewModel.updateHookTitleFontSizeScale(it) },
+                onToggleHookTitleBehindPerson = { viewModel.toggleHookTitleBehindPerson() },
                 onToggleShotIncluded = { viewModel.toggleShotIncluded(it) },
                 onToggleShotPreserveSilence = { viewModel.toggleShotPreserveSilence(it) },
                 onDismiss = { viewModel.dismissAssemblyOptions() },
@@ -1204,6 +1244,7 @@ internal fun SceneAssemblyDialogs(
         is SceneAssemblyUiState.Completed -> {
             AssembledVideoDialog(
                 result = state.result,
+                fileSizeBytes = state.fileSizeBytes,
                 isExportedToPhotos = state.isExportedToPhotos,
                 showMilestoneProNudge = state.showMilestoneProNudge && !hasStudioPolishPro,
                 onDismiss = { viewModel.dismissAssembledVideo() },
@@ -1228,6 +1269,11 @@ internal fun SceneAssemblyDialogs(
                         }
                     }
                 },
+                onDeleteVideo = if (state.sceneIds.isNotEmpty()) {
+                    { viewModel.deleteAssembledVideo(state.sceneIds) }
+                } else {
+                    null
+                },
                 onOpenProPaywall = {
                     viewModel.logAssemblyPaywallShown(PaywallSource.EXPORT_MILESTONE)
                     assemblyPaywallSource = PaywallSource.EXPORT_MILESTONE
@@ -1242,7 +1288,7 @@ internal fun SceneAssemblyDialogs(
         val (headline, subtitle) = when (activeSource) {
             PaywallSource.ASSEMBLY_EXPORT -> {
                 "Export with Studio Polish" to
-                    "Start your 7-day free trial of VideoCrew Pro to export with burned-in captions, color match, skin tone, audio polish, music, and branded intros & outros."
+                    "Start your 7-day free trial of VideoCrew Pro to export with 3D opening hook titles, burned-in captions, color match, skin tone, audio polish, music, and branded intros & outros."
             }
             PaywallSource.EXPORT_MILESTONE -> {
                 "Upgrade Your Studio Workflow" to
@@ -1284,6 +1330,13 @@ private fun ProPolishPill(label: String = "PRO") {
     }
 }
 
+private enum class AssemblyStudioTab(val label: String) {
+    HOOK("Hook"),
+    TRIM("Trim"),
+    AUDIO("Audio"),
+    LOOK("Look"),
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun AssembleOptionsDialog(
@@ -1314,6 +1367,14 @@ private fun AssembleOptionsDialog(
     onToggleMatchAudioLoudness: () -> Unit,
     onToggleWindFilter: () -> Unit,
     onToggleBurnCaptions: () -> Unit,
+    onToggleHookTitle: () -> Unit,
+    onUpdateHookTitleText: (String) -> Unit,
+    onUpdateHookTitleColor: (Long) -> Unit,
+    onUpdateHookTitleStyle: (HookTitleStyle) -> Unit,
+    onUpdateHookTitlePosition: (HookTitlePosition) -> Unit,
+    onUpdateHookTitleDuration: (Long) -> Unit,
+    onUpdateHookTitleFontSizeScale: (Float) -> Unit,
+    onToggleHookTitleBehindPerson: () -> Unit,
     onToggleShotIncluded: (String) -> Unit,
     onToggleShotPreserveSilence: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -1480,264 +1541,151 @@ private fun AssembleOptionsDialog(
                     }
                 }
 
-                // Live GPU Preview Box
+                // Live GPU Preview Box (adapts to portrait 9:16 vs landscape 16:9 with WYSIWYG hook title)
                 if (activePreviewPath != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .height(205.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.Black),
-                    ) {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    this.player = previewPlayer
-                                    useController = false
-                                }
-                            },
-                            update = { view -> view.player = previewPlayer },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                    val badgeText = when {
+                        previewIntro != null -> "Intro · ${previewIntro.name}"
+                        previewOutro != null -> "Outro · ${previewOutro.name}"
+                        else -> {
+                            val labelPrefix = previewShot?.shotNumber?.let { "Shot $it · " } ?: ""
+                            "$labelPrefix${previewShot?.title.orEmpty()}"
+                        }
+                    }
+                    AssemblyVideoPreviewStage(
+                        previewPlayer = previewPlayer,
+                        activePreviewPath = activePreviewPath,
+                        badgeText = badgeText,
+                        isPreviewingBrandedClip = isPreviewingBrandedClip,
+                        hasActiveColorTransform = hasActiveColorTransform,
+                        showOriginal = showOriginal,
+                        onToggleShowOriginal = { showOriginal = !showOriginal },
+                        isPlaying = isPlaying,
+                        onTogglePlaying = { isPlaying = !isPlaying },
+                        isMuted = isMuted,
+                        onToggleMuted = { isMuted = !isMuted },
+                        hookTitle = state.hookTitle,
+                        burnCaptions = state.burnCaptions,
+                        captionSpokenScript = previewShot?.spokenScript,
+                    )
+                }
 
-                        // Preview clip badge
+                // Compact 4-tab Studio Tool Strip right below the live video preview
+                var activeStudioTab by remember { mutableStateOf(AssemblyStudioTab.HOOK) }
+                val controlsScrollState = rememberScrollState()
+                LaunchedEffect(activeStudioTab) {
+                    controlsScrollState.scrollTo(0)
+                }
+                val hookTabActive = state.hookTitle.isActive || state.burnCaptions
+                val trimTabActive = state.autoCropSilence || state.shots.any { it.hasCustomTrim }
+                val audioTabActive = state.selectedMusicId != null || state.windFilterEnabled || state.matchAudioLoudness
+                val lookTabActive = state.skinRednessReduction > 0.01f ||
+                    abs(state.warmth) > 0.01f ||
+                    state.selectedIntroId != null ||
+                    state.selectedOutroId != null ||
+                    (state.matchColorAcrossShots && state.shots.size >= 2)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 8.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AssemblyStudioTab.entries.forEach { tab ->
+                        val isSelected = activeStudioTab == tab
+                        val isActive = when (tab) {
+                            AssemblyStudioTab.HOOK -> hookTabActive
+                            AssemblyStudioTab.TRIM -> trimTabActive
+                            AssemblyStudioTab.AUDIO -> audioTabActive
+                            AssemblyStudioTab.LOOK -> lookTabActive
+                        }
+                        val tabIcon = when (tab) {
+                            AssemblyStudioTab.HOOK -> Icons.Default.Title
+                            AssemblyStudioTab.TRIM -> Icons.Default.ContentCut
+                            AssemblyStudioTab.AUDIO -> Icons.Default.MusicNote
+                            AssemblyStudioTab.LOOK -> Icons.Default.Tune
+                        }
                         Surface(
-                            color = Color.Black.copy(alpha = 0.62f),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp),
-                        ) {
-                            val badgeText = when {
-                                previewIntro != null -> "Preview: Intro · ${previewIntro.name}"
-                                previewOutro != null -> "Preview: Outro · ${previewOutro.name}"
-                                else -> {
-                                    val labelPrefix = previewShot?.shotNumber?.let { "Shot $it · " } ?: ""
-                                    "Preview: $labelPrefix${previewShot?.title.orEmpty()}"
-                                }
-                            }
-                            Text(
-                                text = badgeText,
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-
-                        // Before / After compare toggle
-                        if (hasActiveColorTransform) {
-                            Surface(
-                                color = if (showOriginal) {
-                                    DirectionStartAmber.copy(alpha = 0.88f)
-                                } else {
-                                    StudioTertiary.copy(alpha = 0.88f)
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp)
-                                    .clickable { showOriginal = !showOriginal },
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Compare,
-                                        contentDescription = null,
-                                        tint = Color.Black,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = if (showOriginal) "Original" else "Graded",
-                                        color = Color.Black,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                        }
-
-                        // Live lower-third caption preview when Burned-in Captions is enabled
-                        if (!isPreviewingBrandedClip && state.burnCaptions && !previewShot?.spokenScript.isNullOrBlank()) {
-                            val sampleCaption = remember(previewShot?.spokenScript) {
-                                previewShot?.spokenScript
-                                    ?.trim()
-                                    ?.split(Regex("\\s+"))
-                                    ?.take(8)
-                                    ?.joinToString(" ")
-                                    .orEmpty()
-                            }
-                            if (sampleCaption.isNotBlank()) {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.72f),
-                                    shape = RoundedCornerShape(6.dp),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(start = 12.dp, end = 92.dp, bottom = 10.dp),
-                                ) {
-                                    Text(
-                                        text = sampleCaption,
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        // Play/Pause + Mute controls (freeze a frame to tune skin tone)
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.62f),
-                                shape = CircleShape,
-                            ) {
-                                IconButton(
-                                    onClick = { isPlaying = !isPlaying },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = if (isPlaying) "Pause preview" else "Play preview",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.62f),
-                                shape = CircleShape,
-                            ) {
-                                IconButton(
-                                    onClick = { isMuted = !isMuted },
-                                    modifier = Modifier.size(34.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (isMuted) {
-                                            Icons.AutoMirrored.Filled.VolumeOff
-                                        } else {
-                                            Icons.AutoMirrored.Filled.VolumeUp
-                                        },
-                                        contentDescription = if (isMuted) "Unmute preview" else "Mute preview",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Live Per-Shot Start/End Trim Nudge Bar (scrubs preview live as handles drag)
-                if (!isPreviewingBrandedClip && previewShot != null && previewShot.durationMs > 300L) {
-                    val totalDurF = previewShot.durationMs.toFloat()
-                    val startMs = if (state.autoCropSilence || previewShot.hasCustomTrim) {
-                        previewShot.effectiveTrimStartMs
-                    } else {
-                        0L
-                    }
-                    val endMs = if (state.autoCropSilence || previewShot.hasCustomTrim) {
-                        previewShot.effectiveTrimEndMs
-                    } else {
-                        previewShot.durationMs
-                    }
-                    val keptMs = (endMs - startMs).coerceAtLeast(0L)
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(top = 6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "Trim: %.1fs – %.1fs (%.1fs kept)%s",
-                                    startMs / 1000f,
-                                    endMs / 1000f,
-                                    keptMs / 1000f,
-                                    if (state.isAnalyzingTrims) " • detecting…" else "",
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (previewShot.hasCustomTrim) {
-                                    DirectionStartAmber
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            if (previewShot.hasCustomTrim) {
-                                Text(
-                                    text = "Reset Auto",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable {
-                                        onResetShotTrim(previewShot.sceneId)
-                                    },
-                                )
-                            }
-                        }
-                        RangeSlider(
-                            value = startMs.toFloat().coerceIn(0f, totalDurF)..endMs.toFloat().coerceIn(0f, totalDurF),
-                            onValueChange = { range ->
-                                val newStart = range.start.toLong()
-                                val newEnd = range.endInclusive.toLong()
-                                // Live scrub whichever handle moved so user can frame exact word/pose
-                                val seekTarget = if (abs(newStart - startMs) >= abs(newEnd - endMs)) {
-                                    newStart
-                                } else {
-                                    newEnd
-                                }
-                                previewPlayer.seekTo(seekTarget)
-                                onUpdateShotTrim(previewShot.sceneId, newStart, newEnd)
+                            onClick = { activeStudioTab = tab },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                             },
-                            valueRange = 0f..totalDurF,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(32.dp),
-                        )
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                },
+                            ),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = tabIcon,
+                                    contentDescription = null,
+                                    tint = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                )
+                                if (isActive) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(StudioTertiary),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Scrollable controls & shots list
+                // Scrollable controls for the selected Studio Tab
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .verticalScroll(controlsScrollState)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    // Color & Skin Tone Correction Card
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier
+                    if (activeStudioTab == AssemblyStudioTab.LOOK) {
+                        // Color & Skin Tone Correction Card
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1931,9 +1879,96 @@ private fun AssembleOptionsDialog(
                             }
                         }
                     }
+                    }
 
-                    // Global Auto-Crop Silence Toggle + Cut Tightness Presets
-                    Surface(
+                    if (activeStudioTab == AssemblyStudioTab.TRIM) {
+                        // Live Per-Shot Start/End Trim Nudge Bar (scrubs preview live as handles drag)
+                        if (!isPreviewingBrandedClip && previewShot != null && previewShot.durationMs > 300L) {
+                            val totalDurF = previewShot.durationMs.toFloat()
+                            val startMs = if (state.autoCropSilence || previewShot.hasCustomTrim) {
+                                previewShot.effectiveTrimStartMs
+                            } else {
+                                0L
+                            }
+                            val endMs = if (state.autoCropSilence || previewShot.hasCustomTrim) {
+                                previewShot.effectiveTrimEndMs
+                            } else {
+                                previewShot.durationMs
+                            }
+                            val keptMs = (endMs - startMs).coerceAtLeast(0L)
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "Trim: %.1fs – %.1fs (%.1fs kept)%s",
+                                                startMs / 1000f,
+                                                endMs / 1000f,
+                                                keptMs / 1000f,
+                                                if (state.isAnalyzingTrims) " • detecting…" else "",
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (previewShot.hasCustomTrim) {
+                                                DirectionStartAmber
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (previewShot.hasCustomTrim) {
+                                            Text(
+                                                text = "Reset Auto",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.clickable {
+                                                    onResetShotTrim(previewShot.sceneId)
+                                                },
+                                            )
+                                        }
+                                    }
+                                    RangeSlider(
+                                        value = startMs.toFloat().coerceIn(0f, totalDurF)..endMs.toFloat().coerceIn(0f, totalDurF),
+                                        onValueChange = { range ->
+                                            val newStart = range.start.toLong()
+                                            val newEnd = range.endInclusive.toLong()
+                                            val seekTarget = if (abs(newStart - startMs) >= abs(newEnd - endMs)) {
+                                                newStart
+                                            } else {
+                                                newEnd
+                                            }
+                                            previewPlayer.seekTo(seekTarget)
+                                            onUpdateShotTrim(previewShot.sceneId, newStart, newEnd)
+                                        },
+                                        valueRange = 0f..totalDurF,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(34.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Global Auto-Crop Silence Toggle + Cut Tightness Presets
+                        Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                         modifier = Modifier.fillMaxWidth(),
@@ -2001,9 +2036,11 @@ private fun AssembleOptionsDialog(
                             }
                         }
                     }
+                    }
 
-                    // Audio Polish & Background Music Card
-                    Surface(
+                    if (activeStudioTab == AssemblyStudioTab.AUDIO) {
+                        // Audio Polish & Background Music Card
+                        Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         border = BorderStroke(
@@ -2192,6 +2229,24 @@ private fun AssembleOptionsDialog(
                             }
                         }
                     }
+                    }
+
+                    if (activeStudioTab == AssemblyStudioTab.HOOK) {
+                        // Opening Hook Title Card (Pro Studio Polish)
+                        HookTitleControlsCard(
+                        config = state.hookTitle,
+                        hasStudioPolishPro = hasStudioPolishPro,
+                        hasWalkInLeadIn = state.shots.firstOrNull { it.included }?.walkInLeadInMs?.let { it > 0L } == true,
+                        onToggleEnabled = onToggleHookTitle,
+                        onUpdateText = onUpdateHookTitleText,
+                        onUpdateColor = onUpdateHookTitleColor,
+                        onUpdateStyle = onUpdateHookTitleStyle,
+                        onUpdatePosition = onUpdateHookTitlePosition,
+                        onUpdateDuration = onUpdateHookTitleDuration,
+                        onUpdateFontSizeScale = onUpdateHookTitleFontSizeScale,
+                        onToggleBehindPerson = onToggleHookTitleBehindPerson,
+                        proBadge = { ProPolishPill() },
+                    )
 
                     // Subtitles & Burned-In Captions Card
                     Surface(
@@ -2246,9 +2301,11 @@ private fun AssembleOptionsDialog(
                             )
                         }
                     }
+                    }
 
-                    // Intro Clip Picker Card (defaults to None; supports multiple saved intros)
-                    Surface(
+                    if (activeStudioTab == AssemblyStudioTab.LOOK) {
+                        // Intro Clip Picker Card (defaults to None; supports multiple saved intros)
+                        Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         border = BorderStroke(
@@ -2473,9 +2530,11 @@ private fun AssembleOptionsDialog(
                             )
                         }
                     }
+                    }
 
-                    // Shot Selection & Per-Shot Silence Control
-                    Text(
+                    if (activeStudioTab == AssemblyStudioTab.TRIM) {
+                        // Shot Selection & Per-Shot Silence Control
+                        Text(
                         text = "Shots (${includedCount}/${state.shots.size} included) • Tap a shot to preview & trim",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2587,6 +2646,7 @@ private fun AssembleOptionsDialog(
                                 }
                             }
                         }
+                    }
                     }
                 }
 
@@ -2819,8 +2879,8 @@ private fun MultiShotSceneCard(
     settings: TeleprompterSettings,
     isAssembling: Boolean,
     onOpenShots: () -> Unit,
-    onReadScript: () -> Unit,
     onAssemble: () -> Unit,
+    onWatchAssembled: (() -> Unit)? = null,
     onMoveToProject: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
@@ -2919,12 +2979,46 @@ private fun MultiShotSceneCard(
                 val mins = totalEstimatedSec / 60
                 val secs = totalEstimatedSec % 60
                 val durationLabel = if (mins > 0) "${mins}m ${secs}s" else "${secs}s"
-                Text(
-                    text = "$filmedCount / $totalShots shots filmed • ~$durationLabel • ${entry.totalWords} words",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (allFilmed) StudioTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Medium,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "$filmedCount / $totalShots shots filmed • ~$durationLabel • ${entry.totalWords} words",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (allFilmed) StudioTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (onWatchAssembled != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = StudioTertiary.copy(alpha = 0.16f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = StudioTertiary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "Assembled",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioTertiary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier.fillMaxWidth(),
@@ -2932,47 +3026,78 @@ private fun MultiShotSceneCard(
                 )
             }
 
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedButton(
-                    onClick = onReadScript,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Script", maxLines = 1)
+                    Button(
+                        onClick = onOpenShots,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ViewList,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Shots", maxLines = 1)
+                    }
+                    if (filmedCount > 0 && onWatchAssembled == null) {
+                        FilledTonalButton(
+                            onClick = onAssemble,
+                            enabled = !isAssembling,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MovieCreation,
+                                contentDescription = "Assemble scene video",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Assemble", maxLines = 1)
+                        }
+                    } else if (onWatchAssembled != null) {
+                        FilledTonalButton(
+                            onClick = onWatchAssembled,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Watch assembled video",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Watch", maxLines = 1)
+                        }
+                    }
                 }
-                Button(
-                    onClick = onOpenShots,
-                    modifier = Modifier.weight(1.15f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ViewList,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open Shots", maxLines = 1)
-                }
-                if (filmedCount > 0) {
-                    FilledTonalButton(
+                if (filmedCount > 0 && onWatchAssembled != null) {
+                    OutlinedButton(
                         onClick = onAssemble,
                         enabled = !isAssembling,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Default.MovieCreation,
-                            contentDescription = "Assemble scene video",
+                            contentDescription = "Re-assemble scene video",
+                            tint = StudioTertiary,
                             modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (entry.hasNewerTakesThanAssembly) {
+                                "Re-assemble with New Take"
+                            } else {
+                                "Re-assemble Video"
+                            },
+                            maxLines = 1,
                         )
                     }
                 }
@@ -2991,9 +3116,14 @@ internal fun SceneCard(
     canMoveDown: Boolean = index < totalCount - 1,
     canMergeWithPrevious: Boolean = false,
     onMergeWithPrevious: (() -> Unit)? = null,
+    parentSceneTitleToStrip: String? = null,
+    hideTopic: Boolean = false,
+    quietFilmButton: Boolean = false,
+    isAssembling: Boolean = false,
     onFilm: () -> Unit,
     onOpenTakes: () -> Unit,
-    onReadScript: () -> Unit,
+    onAssemble: (() -> Unit)? = null,
+    onWatchAssembled: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onMoveToProject: (() -> Unit)? = null,
     onDelete: () -> Unit,
@@ -3004,6 +3134,16 @@ internal fun SceneCard(
         settings.estimatedDurationSeconds(scene.wordCount, scene.targetWpmOverride)
     }
     var scriptExpanded by remember(scene.id) { mutableStateOf(false) }
+    var showCardMenu by remember(scene.id) { mutableStateOf(false) }
+
+    val displayTitle = remember(scene.title, parentSceneTitleToStrip) {
+        if (parentSceneTitleToStrip != null) {
+            ScriptReaderFormatter.distinctShotLabel(scene.title, parentSceneTitleToStrip)
+        } else {
+            scene.title.takeIf { it.isNotBlank() }
+        }
+    }
+    val visibleTopic = if (hideTopic) null else scene.topic?.takeIf { it.isNotBlank() }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -3018,108 +3158,174 @@ internal fun SceneCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (scene.shotNumber != null) {
-                        StudioTertiary.copy(alpha = 0.2f)
+                    color = if (scene.takes.isNotEmpty() && scene.shotNumber != null) {
+                        StudioTertiary.copy(alpha = 0.24f)
+                    } else if (scene.shotNumber != null) {
+                        StudioTertiary.copy(alpha = 0.16f)
                     } else {
                         MaterialTheme.colorScheme.primaryContainer
                     },
                 ) {
-                    Text(
-                        text = if (scene.shotNumber != null && scene.totalShotsInScene != null) {
-                            "SHOT ${scene.shotNumber}/${scene.totalShotsInScene}"
-                        } else {
-                            "#${index + 1}"
-                        },
+                    Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (scene.shotNumber != null) {
-                            StudioTertiary
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        },
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = scene.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    scene.topic?.let { topic ->
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (scene.takes.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Filmed",
+                                tint = StudioTertiary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
                         Text(
-                            text = topic,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            text = if (scene.shotNumber != null && scene.totalShotsInScene != null) {
+                                "SHOT ${scene.shotNumber}/${scene.totalShotsInScene}"
+                            } else {
+                                "#${index + 1}"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (scene.shotNumber != null) {
+                                StudioTertiary
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
                         )
                     }
                 }
-                if (canMoveUp) {
-                    IconButton(onClick = onMoveUp, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            Icons.Default.ArrowUpward,
-                            contentDescription = "Move scene up",
-                            modifier = Modifier.size(18.dp),
-                        )
+                if (displayTitle != null || visibleTopic != null) {
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (displayTitle != null) {
+                            Text(
+                                text = displayTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (visibleTopic != null) {
+                            Text(
+                                text = visibleTopic,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
-                if (canMoveDown) {
-                    IconButton(onClick = onMoveDown, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            Icons.Default.ArrowDownward,
-                            contentDescription = "Move scene down",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                IconButton(onClick = onReadScript, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.MenuBook,
-                        contentDescription = "Read script",
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                if (canMergeWithPrevious && onMergeWithPrevious != null) {
-                    IconButton(onClick = onMergeWithPrevious, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.MergeType,
-                            contentDescription = "Merge shot with previous",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                if (onMoveToProject != null) {
-                    IconButton(onClick = onMoveToProject, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            Icons.Default.Folder,
-                            contentDescription = "Move to project",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Default.Edit,
-                        contentDescription = "Edit scene",
+                        contentDescription = "Edit shot",
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Delete scene",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                    )
+                Box {
+                    IconButton(
+                        onClick = { showCardMenu = true },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "More shot options",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showCardMenu,
+                        onDismissRequest = { showCardMenu = false },
+                    ) {
+                        if (canMoveUp) {
+                            DropdownMenuItem(
+                                text = { Text("Move Up") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.ArrowUpward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showCardMenu = false
+                                    onMoveUp()
+                                },
+                            )
+                        }
+                        if (canMoveDown) {
+                            DropdownMenuItem(
+                                text = { Text("Move Down") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.ArrowDownward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showCardMenu = false
+                                    onMoveDown()
+                                },
+                            )
+                        }
+                        if (canMergeWithPrevious && onMergeWithPrevious != null) {
+                            DropdownMenuItem(
+                                text = { Text("Merge with Previous") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.MergeType,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showCardMenu = false
+                                    onMergeWithPrevious()
+                                },
+                            )
+                        }
+                        if (onMoveToProject != null) {
+                            DropdownMenuItem(
+                                text = { Text("Move to Project") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Folder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showCardMenu = false
+                                    onMoveToProject()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            onClick = {
+                                showCardMenu = false
+                                onDelete()
+                            },
+                        )
+                    }
                 }
             }
 
-            if (scene.wordCount > 0 || scene.targetFileName != null || scene.hasAutomatedZoom) {
+            if (scene.wordCount > 0 || scene.hasAutomatedZoom) {
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -3157,12 +3363,6 @@ internal fun SceneCard(
                                 )
                             }
                         }
-                    }
-                    scene.targetFileName?.let { fileName ->
-                        DirectionBadge(
-                            label = fileName,
-                            accentColor = MaterialTheme.colorScheme.secondary,
-                        )
                     }
                 }
             }
@@ -3209,7 +3409,7 @@ internal fun SceneCard(
                     text = scene.spokenScript.ifBlank { "(No spoken script text)" },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (scriptExpanded) Int.MAX_VALUE else 3,
+                    maxLines = if (scriptExpanded) Int.MAX_VALUE else 4,
                     overflow = TextOverflow.Ellipsis,
                     onTextLayout = { result ->
                         if (!scriptExpanded) {
@@ -3228,40 +3428,96 @@ internal fun SceneCard(
             }
 
             Spacer(Modifier.height(14.dp))
+            val filmLabel = if (scene.takes.isEmpty()) "Film" else "Retake"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FilledTonalButton(
-                    onClick = onOpenTakes,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Movie,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (scene.takes.isEmpty()) {
-                            "No Takes"
-                        } else {
-                            "${scene.takes.size} ${if (scene.takes.size == 1) "Take" else "Takes"}"
-                        },
-                    )
+                if (scene.takes.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = onOpenTakes,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Movie,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "${scene.takes.size} ${if (scene.takes.size == 1) "Take" else "Takes"}",
+                        )
+                    }
                 }
-                Button(
-                    onClick = onFilm,
-                    modifier = Modifier.weight(1f),
+                if (quietFilmButton) {
+                    OutlinedButton(
+                        onClick = onFilm,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(filmLabel)
+                    }
+                } else {
+                    Button(
+                        onClick = onFilm,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(filmLabel)
+                    }
+                }
+            }
+            if (onAssemble != null || onWatchAssembled != null) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Videocam,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text("Film")
+                    if (onAssemble != null) {
+                        OutlinedButton(
+                            onClick = onAssemble,
+                            enabled = !isAssembling,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MovieCreation,
+                                contentDescription = null,
+                                tint = StudioTertiary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (onWatchAssembled != null) "Re-assemble" else "Polish & Assemble",
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (onWatchAssembled != null) {
+                        FilledTonalButton(
+                            onClick = onWatchAssembled,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Watch", maxLines = 1)
+                        }
+                    }
                 }
             }
         }
@@ -4058,6 +4314,11 @@ fun SceneEditorDialog(
                         }
                     }
 
+                    Text(
+                        text = "Quick filming cues (tap to insert)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -4066,34 +4327,37 @@ fun SceneEditorDialog(
                             onClick = {
                                 setScriptText("<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script")
                             },
-                            label = { Text("+ <dir>") },
+                            label = { Text("+ Stage Note") },
                         )
                         AssistChip(
                             onClick = {
                                 insertAtCaret("\n<punch-in to=\"1.5x\" />\n")
                             },
-                            label = { Text("+ <punch-in />") },
+                            label = { Text("+ Auto Zoom 1.5x") },
                         )
                         AssistChip(
                             onClick = {
                                 insertAtCaret("\n<look-off dir=\"left\" />\n")
                             },
-                            label = { Text("+ <look-off />") },
+                            label = { Text("+ Look Left") },
                         )
                         AssistChip(
                             onClick = {
                                 insertAtCaret("\n<hold sec=\"0.5\" end=\"true\" />")
                             },
-                            label = { Text("+ <hold />") },
+                            label = { Text("+ End Pause 0.5s") },
                         )
                     }
                     OutlinedTextField(
                         value = scriptField,
                         onValueChange = { scriptField = it },
-                        label = { Text("Script & Direction Markup") },
+                        label = { Text("Spoken Script & Filming Cues") },
+                        supportingText = {
+                            Text("Words inside <tags> show as filming cues and aren't read aloud.")
+                        },
                         placeholder = {
                             Text(
-                                "[START: Look left]\nYour spoken script here...\n[END: Look right]",
+                                "Type what you'll say on camera...\nTap a cue above to add a stage note, auto-zoom, or pause.",
                             )
                         },
                         minLines = 7,
@@ -5527,19 +5791,37 @@ fun MarkupGuideDialog(onDismiss: () -> Unit) {
     )
 }
 
+internal fun formatAssembledFileSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return "${kb.roundToInt().coerceAtLeast(1)} KB"
+    val mb = kb / 1024.0
+    return if (mb < 100.0) {
+        String.format(Locale.US, "%.1f MB", mb)
+    } else {
+        "${mb.roundToInt()} MB"
+    }
+}
+
 @Composable
 private fun AssembledVideoDialog(
     result: AssembledVideoResult,
+    fileSizeBytes: Long = 0L,
     isExportedToPhotos: Boolean,
     showMilestoneProNudge: Boolean = false,
     onDismiss: () -> Unit,
     onExportToPhotos: () -> Unit,
     onShare: () -> Unit,
     onShareSrt: (() -> Unit)? = null,
+    onDeleteVideo: (() -> Unit)? = null,
     onOpenProPaywall: () -> Unit = {},
     onDismissMilestoneNudge: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    val resolvedSizeBytes = remember(result.filePath, fileSizeBytes) {
+        if (fileSizeBytes > 0L) fileSizeBytes else File(result.filePath).length().coerceAtLeast(0L)
+    }
     val player = remember(result.filePath) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(Uri.fromFile(File(result.filePath))))
@@ -5579,6 +5861,7 @@ private fun AssembledVideoDialog(
                         val subtitleParts = buildList {
                             add("${result.clipCount} ${if (result.clipCount == 1) "clip" else "clips"}")
                             add(formatDuration(result.totalDurationMs))
+                            formatAssembledFileSize(resolvedSizeBytes).takeIf { it.isNotBlank() }?.let { add(it) }
                             if (result.trimmedSilenceMs > 0L) {
                                 add("${String.format(Locale.US, "%.1fs", result.trimmedSilenceMs / 1000f)} cropped")
                             }
@@ -5587,6 +5870,9 @@ private fun AssembledVideoDialog(
                             if (result.matchedAudioLoudness) add("Audio balanced")
                             if (result.windFilterApplied) add("Wind 85 Hz")
                             if (result.burnedCaptions) add("Burned captions")
+                            if (!result.hookTitleText.isNullOrBlank()) {
+                                add(if (result.hookTitleBehindPerson) "3D depth hook" else "Hook title")
+                            }
                             result.introName?.let { add("Intro: $it") }
                             result.outroName?.let { add("Outro: $it") }
                             result.musicName?.let { add("Music: $it") }
@@ -5598,6 +5884,15 @@ private fun AssembledVideoDialog(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (onDeleteVideo != null) {
+                        IconButton(onClick = { showDeleteConfirm = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete assembled video",
+                                tint = Color(0xFFFF6B6B),
+                            )
+                        }
                     }
                     IconButton(onClick = onDismiss) {
                         Icon(
@@ -5619,9 +5914,13 @@ private fun AssembledVideoDialog(
                             PlayerView(ctx).apply {
                                 this.player = player
                                 useController = true
+                                keepScreenOn = true
                             }
                         },
-                        update = { view -> view.player = player },
+                        update = { view ->
+                            view.player = player
+                            view.keepScreenOn = true
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -5836,6 +6135,39 @@ private fun AssembledVideoDialog(
             }
         }
     }
+
+    if (showDeleteConfirm && onDeleteVideo != null) {
+        val sizeSuffix = formatAssembledFileSize(resolvedSizeBytes)
+            .takeIf { it.isNotBlank() }
+            ?.let { " ($it)" }
+            .orEmpty()
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete Assembled Video?") },
+            text = {
+                Text(
+                    "This deletes the local assembled video$sizeSuffix from VideoCrew to free up space. " +
+                        "Your filmed shot takes stay intact, and any copy saved to Photos will not be affected.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        player.pause()
+                        onDeleteVideo()
+                    },
+                ) {
+                    Text("Delete Video", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
 private val PreviewSampleVpml = """
@@ -6019,9 +6351,6 @@ private fun ScenesHubPreview() {
                             Icon(Icons.Default.Add, contentDescription = "New scene")
                         }
                         IconButton(onClick = {}) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Script")
-                        }
-                        IconButton(onClick = {}) {
                             Icon(Icons.Default.Settings, contentDescription = "Settings")
                         }
                         IconButton(onClick = {}) {
@@ -6043,7 +6372,6 @@ private fun ScenesHubPreview() {
                     settings = TeleprompterSettings(),
                     isAssembling = false,
                     onOpenShots = {},
-                    onReadScript = {},
                     onAssemble = {},
                     onDelete = {},
                 )
@@ -6056,7 +6384,6 @@ private fun ScenesHubPreview() {
                     canMoveDown = false,
                     onFilm = {},
                     onOpenTakes = {},
-                    onReadScript = {},
                     onEdit = {},
                     onDelete = {},
                     onMoveUp = {},
