@@ -1,6 +1,11 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -177,6 +182,7 @@ import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.AiTone
 import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
@@ -1149,6 +1155,33 @@ internal fun SceneAssemblyDialogs(
     val outros by viewModel.outros.collectAsStateWithLifecycle()
     val musicTracks by viewModel.musicTracks.collectAsStateWithLifecycle()
     var assemblyPaywallSource by remember { mutableStateOf<PaywallSource?>(null) }
+    var pendingStripProForExport by remember { mutableStateOf<Boolean?>(null) }
+    var hasPromptedNotificationPermission by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        val stripPro = pendingStripProForExport ?: return@rememberLauncherForActivityResult
+        pendingStripProForExport = null
+        viewModel.confirmAssemblyFromOptions(stripProPolishForFreeExport = stripPro)
+    }
+
+    fun triggerAssemblyWithBackgroundNotificationCheck(stripProPolishForFreeExport: Boolean) {
+        val needsNotificationPrompt = !hasPromptedNotificationPermission &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needsNotificationPrompt) {
+            hasPromptedNotificationPermission = true
+            pendingStripProForExport = stripProPolishForFreeExport
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.confirmAssemblyFromOptions(
+                stripProPolishForFreeExport = stripProPolishForFreeExport,
+            )
+        }
+    }
 
     LaunchedEffect(hasStudioPolishPro) {
         if (hasStudioPolishPro && assemblyPaywallSource != null) {
@@ -1197,14 +1230,17 @@ internal fun SceneAssemblyDialogs(
                 onUpdateHookTitleDuration = { viewModel.updateHookTitleDuration(it) },
                 onUpdateHookTitleFontSizeScale = { viewModel.updateHookTitleFontSizeScale(it) },
                 onToggleHookTitleBehindPerson = { viewModel.toggleHookTitleBehindPerson() },
+                onToggleHookTitleCastSubjectShadow = { viewModel.toggleHookTitleCastSubjectShadow() },
                 onToggleHookTitleMatchRoomLighting = { viewModel.toggleHookTitleMatchRoomLighting() },
+                onUpdateHookTitleEntranceTransition = { viewModel.updateHookTitleEntranceTransition(it) },
                 onUpdateHookTitleExitTransition = { viewModel.updateHookTitleExitTransition(it) },
+                onToggleHookTitleDropMotionBlur = { viewModel.toggleHookTitleDropMotionBlur() },
                 onToggleShotIncluded = { viewModel.toggleShotIncluded(it) },
                 onToggleShotPreserveSilence = { viewModel.toggleShotPreserveSilence(it) },
                 onDismiss = { viewModel.dismissAssemblyOptions() },
-                onConfirm = { viewModel.confirmAssemblyFromOptions() },
+                onConfirm = { triggerAssemblyWithBackgroundNotificationCheck(stripProPolishForFreeExport = false) },
                 onConfirmFreeStandardCut = {
-                    viewModel.confirmAssemblyFromOptions(stripProPolishForFreeExport = true)
+                    triggerAssemblyWithBackgroundNotificationCheck(stripProPolishForFreeExport = true)
                 },
                 onDismissProExportPrompt = { viewModel.dismissProPolishExportPrompt() },
                 onStartProTrialFromExport = {
@@ -1215,16 +1251,38 @@ internal fun SceneAssemblyDialogs(
             )
         }
         is SceneAssemblyUiState.InProgress -> {
+            // Keep screen awake while actively watching, while still allowing manual lock/backgrounding
+            DisposableEffect(context) {
+                val window = (context as? Activity)?.window
+                window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                onDispose {
+                    window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+            val percent = (state.progressFraction.coerceIn(0f, 1f) * 100f).toInt()
             AlertDialog(
                 onDismissRequest = {},
                 title = { Text("Assembling Video") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = state.sceneTitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = state.sceneTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "$percent%",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         LinearProgressIndicator(
                             progress = { state.progressFraction.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(),
@@ -1233,6 +1291,11 @@ internal fun SceneAssemblyDialogs(
                             text = state.stage,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Safe to lock your phone or switch apps — VideoCrew keeps assembling in the background and notifies you when ready.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         )
                     }
                 },
@@ -1378,8 +1441,11 @@ private fun AssembleOptionsDialog(
     onUpdateHookTitleDuration: (Long) -> Unit,
     onUpdateHookTitleFontSizeScale: (Float) -> Unit,
     onToggleHookTitleBehindPerson: () -> Unit,
+    onToggleHookTitleCastSubjectShadow: () -> Unit,
     onToggleHookTitleMatchRoomLighting: () -> Unit,
+    onUpdateHookTitleEntranceTransition: (HookTitleEntranceTransition) -> Unit,
     onUpdateHookTitleExitTransition: (HookTitleExitTransition) -> Unit,
+    onToggleHookTitleDropMotionBlur: () -> Unit,
     onToggleShotIncluded: (String) -> Unit,
     onToggleShotPreserveSilence: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -1398,6 +1464,7 @@ private fun AssembleOptionsDialog(
     val selectedIntro = remember(intros, state.selectedIntroId) {
         intros.firstOrNull { it.id == state.selectedIntroId }
     }
+    var entrancePreviewReplayToken by remember { mutableStateOf(0) }
     var exitPreviewReplayToken by remember { mutableStateOf(0) }
     val previewIntro = remember(intros, state.previewIntroId) {
         intros.firstOrNull { it.id == state.previewIntroId }
@@ -1570,6 +1637,7 @@ private fun AssembleOptionsDialog(
                         isMuted = isMuted,
                         onToggleMuted = { isMuted = !isMuted },
                         hookTitle = state.hookTitle,
+                        entrancePreviewReplayToken = entrancePreviewReplayToken,
                         exitPreviewReplayToken = exitPreviewReplayToken,
                         burnCaptions = state.burnCaptions,
                         captionSpokenScript = previewShot?.spokenScript,
@@ -2252,9 +2320,13 @@ private fun AssembleOptionsDialog(
                         onUpdateDuration = onUpdateHookTitleDuration,
                         onUpdateFontSizeScale = onUpdateHookTitleFontSizeScale,
                         onToggleBehindPerson = onToggleHookTitleBehindPerson,
+                        onToggleCastSubjectShadow = onToggleHookTitleCastSubjectShadow,
                         onToggleMatchRoomLighting = onToggleHookTitleMatchRoomLighting,
+                        onUpdateEntranceTransition = onUpdateHookTitleEntranceTransition,
+                        onPreviewEntranceTransition = { entrancePreviewReplayToken += 1 },
                         onUpdateExitTransition = onUpdateHookTitleExitTransition,
                         onPreviewExitTransition = { exitPreviewReplayToken += 1 },
+                        onToggleDropMotionBlur = onToggleHookTitleDropMotionBlur,
                         proBadge = { ProPolishPill() },
                     )
 

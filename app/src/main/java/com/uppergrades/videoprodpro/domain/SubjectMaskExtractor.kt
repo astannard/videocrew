@@ -301,8 +301,43 @@ object SubjectMaskMath {
     }
 
     /**
+     * Optional directional cast-shadow configuration that projects a soft shadow from the
+     * foreground person's silhouette onto the 3D title letters behind them.
+     */
+    data class SubjectCastShadowConfig(
+        val offsetU: Float,
+        val offsetV: Float,
+        val blurRadiusU: Float = 0.018f,
+        val blurRadiusV: Float = 0.014f,
+        val maxDarken: Float = 0.56f,
+        val shadowFloorArgb: Int = 0xFF141820.toInt(),
+    ) {
+        companion object {
+            fun fromRoomLighting(lighting: RoomLightingProfile?): SubjectCastShadowConfig {
+                if (lighting == null) {
+                    return SubjectCastShadowConfig(
+                        offsetU = 0.012f,
+                        offsetV = 0.016f,
+                        shadowFloorArgb = 0xFF141820.toInt(),
+                    )
+                }
+                val strength = lighting.keyLightStrength.coerceIn(0.20f, 1f)
+                val offU = (-lighting.keyLightX * 0.028f * strength).coerceIn(-0.032f, 0.032f)
+                val offV = (-lighting.keyLightY * 0.022f * strength + 0.008f).coerceIn(-0.014f, 0.028f)
+                return SubjectCastShadowConfig(
+                    offsetU = offU,
+                    offsetV = offV,
+                    shadowFloorArgb = lighting.shadowFloorArgb,
+                )
+            }
+        }
+    }
+
+    /**
      * Zero-shader `DST_OUT` cutout: erases title ARGB pixels wherever [mask] reports foreground
-     * subject pixels, letting the real video pixels of the person show cleanly in front of the 3D text.
+     * subject pixels, letting the real video pixels of the person show cleanly in front of the
+     * 3D text. When [shadowConfig] is supplied, also casts a soft directional shadow from the
+     * person's head/shoulders onto the visible title letters behind them.
      */
     fun applySubjectCutoutToTitlePixels(
         basePixels: IntArray,
@@ -311,6 +346,7 @@ object SubjectMaskMath {
         overlayHeight: Int,
         mask: SubjectMaskFrame,
         overlayRect: NormalizedOverlayRect,
+        shadowConfig: SubjectCastShadowConfig? = null,
     ) {
         val count = overlayWidth * overlayHeight
         if (overlayWidth <= 0 || overlayHeight <= 0 || basePixels.size < count || outPixels.size < count) {
@@ -320,6 +356,18 @@ object SubjectMaskMath {
         val spanV = overlayRect.bottom - overlayRect.top
         val invW = 1f / overlayWidth.toFloat()
         val invH = 1f / overlayHeight.toFloat()
+
+        val hasShadow = shadowConfig != null && shadowConfig.maxDarken > 0.01f
+        val shOffU = shadowConfig?.offsetU ?: 0f
+        val shOffV = shadowConfig?.offsetV ?: 0f
+        val shBlurU = shadowConfig?.blurRadiusU ?: 0.018f
+        val shBlurV = shadowConfig?.blurRadiusV ?: 0.014f
+        val shMaxDarken = shadowConfig?.maxDarken?.coerceIn(0f, 0.85f) ?: 0f
+        val shFloorR = if (shadowConfig != null) (shadowConfig.shadowFloorArgb ushr 16) and 0xFF else 20
+        val shFloorG = if (shadowConfig != null) (shadowConfig.shadowFloorArgb ushr 8) and 0xFF else 24
+        val shFloorB = if (shadowConfig != null) shadowConfig.shadowFloorArgb and 0xFF else 32
+        val aoRadU = shBlurU * 0.55f
+        val aoRadV = shBlurV * 0.55f
 
         for (y in 0 until overlayHeight) {
             val v = overlayRect.top + (y + 0.5f) * invH * spanV
@@ -334,13 +382,48 @@ object SubjectMaskMath {
                 }
                 val u = overlayRect.left + (x + 0.5f) * invW * spanU
                 val occlusion = mask.sampleBilinearNormalized(u, v)
-                if (occlusion <= 0.004f) {
-                    outPixels[idx] = pixel
-                } else if (occlusion >= 0.996f) {
+                if (occlusion >= 0.996f) {
                     outPixels[idx] = pixel and 0x00FFFFFF
+                    continue
+                }
+                val newAlpha = if (occlusion <= 0.004f) {
+                    baseAlpha
                 } else {
-                    val newAlpha = (baseAlpha * (1f - occlusion)).roundToInt().coerceIn(0, 255)
+                    (baseAlpha * (1f - occlusion)).roundToInt().coerceIn(0, 255)
+                }
+
+                if (!hasShadow) {
                     outPixels[idx] = (newAlpha shl 24) or (pixel and 0x00FFFFFF)
+                } else {
+                    // Directional cast shadow: sample mask shifted back toward the key light
+                    val su = u - shOffU
+                    val sv = v - shOffV
+                    val dirShadow = mask.sampleBilinearNormalized(su, sv) * 0.32f +
+                        mask.sampleBilinearNormalized(su - shBlurU, sv) * 0.17f +
+                        mask.sampleBilinearNormalized(su + shBlurU, sv) * 0.17f +
+                        mask.sampleBilinearNormalized(su, sv - shBlurV) * 0.17f +
+                        mask.sampleBilinearNormalized(su, sv + shBlurV) * 0.17f
+
+                    // Subtle contact ambient occlusion immediately hugging the silhouette rim
+                    val aoShadow = (
+                        mask.sampleBilinearNormalized(u - aoRadU, v) +
+                            mask.sampleBilinearNormalized(u + aoRadU, v) +
+                            mask.sampleBilinearNormalized(u, v - aoRadV) +
+                            mask.sampleBilinearNormalized(u, v + aoRadV)
+                        ) * 0.25f
+
+                    val shadowFactor = ((dirShadow * 0.78f + aoShadow * 0.30f).coerceIn(0f, 1f)) * shMaxDarken
+                    if (shadowFactor <= 0.01f) {
+                        outPixels[idx] = (newAlpha shl 24) or (pixel and 0x00FFFFFF)
+                    } else {
+                        val r = (pixel ushr 16) and 0xFF
+                        val g = (pixel ushr 8) and 0xFF
+                        val b = pixel and 0xFF
+                        val outR = (r + (shFloorR - r) * shadowFactor).roundToInt().coerceIn(0, 255)
+                        val outG = (g + (shFloorG - g) * shadowFactor).roundToInt().coerceIn(0, 255)
+                        val outB = (b + (shFloorB - b) * shadowFactor).roundToInt().coerceIn(0, 255)
+                        outPixels[idx] = (newAlpha shl 24) or (outR shl 16) or (outG shl 8) or outB
+                    }
                 }
             }
         }

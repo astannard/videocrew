@@ -27,7 +27,9 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -62,6 +64,18 @@ enum class HookTitlePosition(val key: String, val label: String, val ndcAnchorY:
     }
 }
 
+enum class HookTitleEntranceTransition(val key: String, val label: String) {
+    SOFT_FADE("SOFT_FADE", "Soft Fade"),
+    WALL_SNAP("WALL_SNAP", "3D Wall Snap"),
+    WORD_POP("WORD_POP", "Word Pop"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): HookTitleEntranceTransition =
+            entries.firstOrNull { it.key.equals(key?.trim(), ignoreCase = true) } ?: SOFT_FADE
+    }
+}
+
 enum class HookTitleExitTransition(val key: String, val label: String) {
     FADE("FADE", "Soft Fade"),
     UNSTICK_DROP("UNSTICK_DROP", "Peel & Drop"),
@@ -87,7 +101,10 @@ data class HookTitleConfig(
     val durationMs: Long = DEFAULT_DURATION_MS,
     val fontSizeScale: Float = DEFAULT_FONT_SIZE_SCALE,
     val placeBehindPerson: Boolean = false,
+    val castSubjectShadow: Boolean = true,
+    val entranceTransition: HookTitleEntranceTransition = HookTitleEntranceTransition.SOFT_FADE,
     val exitTransition: HookTitleExitTransition = HookTitleExitTransition.FADE,
+    val dropMotionBlur: Boolean = true,
     val matchRoomLighting: Boolean = true,
 ) {
     val trimmedText: String
@@ -147,6 +164,7 @@ data class HookTitleFrameState(
     val alpha: Float,
     val scale: Float,
     val anchorYOffset: Float,
+    val enterProgress: Float = 1f,
     val exitProgress: Float = 0f,
 ) {
     companion object {
@@ -155,6 +173,7 @@ data class HookTitleFrameState(
             alpha = 0f,
             scale = 1f,
             anchorYOffset = 0f,
+            enterProgress = 0f,
             exitProgress = 0f,
         )
     }
@@ -349,11 +368,170 @@ object HookTitleDropPhysics {
 }
 
 /**
- * Pure animation timeline for the opening hook title (entrance pop-in, subtle hold drift, and
- * either soft exit fade or physical solid-letter "Peel & Drop").
+ * Pure-JVM 3D physical pose for a single solid letter during volumetric entrance animations
+ * (`WALL_SNAP` and `WORD_POP`).
+ */
+data class GlyphEntrancePose(
+    val visible: Boolean,
+    val landed: Boolean,
+    val alpha: Float,
+    val scale: Float,
+    val offsetXNorm: Float,
+    val offsetYNorm: Float,
+    val pitchXDeg: Float,
+    val yawYDeg: Float,
+    val rollZDeg: Float,
+    val shadowSeparation: Float,
+    val frontDarken: Float,
+    val topLightBoost: Float,
+)
+
+/**
+ * Pure-JVM physics engine for tactile volumetric 3D entrance animations:
+ * - [HookTitleEntranceTransition.WALL_SNAP]: letters swing onto the wall magnetically one-by-one
+ *   with a subtle damped physical settle.
+ * - [HookTitleEntranceTransition.WORD_POP]: whole words punch onto the room wall in reading order
+ *   with crisp 3D depth settle.
+ */
+object HookTitleEntrancePhysics {
+    fun entranceDurationMs(
+        hookDurationMs: Long,
+        transition: HookTitleEntranceTransition,
+    ): Long {
+        val clamped = hookDurationMs.coerceIn(
+            HookTitleConfig.MIN_DURATION_MS,
+            HookTitleConfig.MAX_DURATION_MS,
+        )
+        val raw = when (transition) {
+            HookTitleEntranceTransition.SOFT_FADE -> 380L
+            HookTitleEntranceTransition.WALL_SNAP -> 680L
+            HookTitleEntranceTransition.WORD_POP -> 760L
+        }
+        return raw.coerceAtMost((clamped * 0.44f).roundToInt().toLong().coerceAtLeast(320L))
+    }
+
+    fun evaluateGlyph(
+        timing: GlyphDropTiming,
+        wordIndex: Int,
+        wordCount: Int,
+        entranceProgress: Float,
+        transition: HookTitleEntranceTransition,
+    ): GlyphEntrancePose {
+        val clamped = entranceProgress.coerceIn(0f, 1f)
+        if (clamped >= 1f || transition == HookTitleEntranceTransition.SOFT_FADE) {
+            return GlyphEntrancePose(
+                visible = true,
+                landed = true,
+                alpha = 1f,
+                scale = 1f,
+                offsetXNorm = 0f,
+                offsetYNorm = 0f,
+                pitchXDeg = 0f,
+                yawYDeg = 0f,
+                rollZDeg = 0f,
+                shadowSeparation = 0f,
+                frontDarken = 0f,
+                topLightBoost = 0f,
+            )
+        }
+
+        return when (transition) {
+            HookTitleEntranceTransition.WALL_SNAP -> {
+                // Organic per-letter stagger across the first 42% of entrance window
+                val startFrac = (timing.startFraction * 0.88f).coerceIn(0f, 0.42f)
+                val span = (1f - startFrac).coerceIn(0.45f, 0.68f)
+                if (clamped <= startFrac) {
+                    return hiddenEntrancePose()
+                }
+                val u = ((clamped - startFrac) / span).coerceIn(0f, 1f)
+                // Crisp damped spring: swings cleanly up against wall and settles with tiny weight
+                val decay = (1f - u).pow(2.4f)
+                val spring = 1f - decay * cos(u * PI * 1.35).toFloat()
+                val remaining = (1f - spring).coerceIn(-0.14f, 1f)
+                val alpha = (u / 0.28f).coerceIn(0f, 1f)
+                val pitchX = -54f * remaining
+                val yawY = timing.yawDir * 11f * remaining
+                val rollZ = timing.cornerSign * 9f * remaining
+                val offsetY = 0.026f * remaining.coerceAtLeast(0f)
+                val shadowSep = (1.55f * (1f - u).pow(1.6f)).coerceAtLeast(0f)
+                val tiltFrac = (abs(pitchX) / 60f).coerceIn(0f, 1f)
+                GlyphEntrancePose(
+                    visible = true,
+                    landed = u >= 0.995f,
+                    alpha = alpha,
+                    scale = 1f + 0.04f * remaining.coerceAtLeast(0f),
+                    offsetXNorm = 0f,
+                    offsetYNorm = offsetY,
+                    pitchXDeg = pitchX,
+                    yawYDeg = yawY,
+                    rollZDeg = rollZ,
+                    shadowSeparation = shadowSep,
+                    frontDarken = tiltFrac * 0.18f,
+                    topLightBoost = tiltFrac * 0.36f,
+                )
+            }
+            HookTitleEntranceTransition.WORD_POP -> {
+                val safeWords = wordCount.coerceAtLeast(1)
+                val startFrac = if (safeWords == 1) {
+                    0f
+                } else {
+                    (wordIndex.coerceIn(0, safeWords - 1).toFloat() / (safeWords - 1).toFloat()) * 0.48f
+                }
+                val span = (1f - startFrac).coerceIn(0.42f, 0.65f)
+                if (clamped <= startFrac) {
+                    return hiddenEntrancePose()
+                }
+                val u = ((clamped - startFrac) / span).coerceIn(0f, 1f)
+                // Tactile elastic pop onto the wall (0.74 -> 1.05 -> 1.00)
+                val decay = (1f - u).pow(2.6f)
+                val spring = 1f - decay * cos(u * PI * 1.45).toFloat()
+                val remaining = (1f - spring).coerceIn(-0.16f, 1f)
+                val alpha = (u / 0.24f).coerceIn(0f, 1f)
+                val scale = (0.74f + 0.26f * spring).coerceIn(0.70f, 1.08f)
+                val pitchX = -30f * remaining
+                val offsetY = 0.022f * remaining
+                val shadowSep = (1.35f * (1f - u).pow(1.7f)).coerceAtLeast(0f)
+                val tiltFrac = (abs(pitchX) / 50f).coerceIn(0f, 1f)
+                GlyphEntrancePose(
+                    visible = true,
+                    landed = u >= 0.995f,
+                    alpha = alpha,
+                    scale = scale,
+                    offsetXNorm = 0f,
+                    offsetYNorm = offsetY,
+                    pitchXDeg = pitchX,
+                    yawYDeg = 0f,
+                    rollZDeg = 0f,
+                    shadowSeparation = shadowSep,
+                    frontDarken = tiltFrac * 0.14f,
+                    topLightBoost = tiltFrac * 0.28f,
+                )
+            }
+            HookTitleEntranceTransition.SOFT_FADE -> hiddenEntrancePose()
+        }
+    }
+
+    private fun hiddenEntrancePose() = GlyphEntrancePose(
+        visible = false,
+        landed = false,
+        alpha = 0f,
+        scale = 0.85f,
+        offsetXNorm = 0f,
+        offsetYNorm = 0f,
+        pitchXDeg = -54f,
+        yawYDeg = 0f,
+        rollZDeg = 0f,
+        shadowSeparation = 1.6f,
+        frontDarken = 0.18f,
+        topLightBoost = 0.35f,
+    )
+}
+
+/**
+ * Pure animation timeline for the opening hook title (entrance pop-in or volumetric 3D snap,
+ * subtle hold drift, and either soft exit fade or physical solid-letter "Peel & Drop").
  */
 object HookTitleAnimator {
-    private const val ENTER_DURATION_MS = 380L
     private const val EXIT_DURATION_MS = 450L
 
     fun evaluate(
@@ -361,6 +539,7 @@ object HookTitleAnimator {
         startTimeMs: Long,
         durationMs: Long,
         exitTransition: HookTitleExitTransition = HookTitleExitTransition.FADE,
+        entranceTransition: HookTitleEntranceTransition = HookTitleEntranceTransition.SOFT_FADE,
     ): HookTitleFrameState {
         val clampedDuration = durationMs.coerceIn(
             HookTitleConfig.MIN_DURATION_MS,
@@ -371,24 +550,43 @@ object HookTitleAnimator {
             return HookTitleFrameState.HIDDEN
         }
 
-        val enterEnd = ENTER_DURATION_MS.coerceAtMost(clampedDuration / 3L)
+        val enterEnd = HookTitleEntrancePhysics.entranceDurationMs(clampedDuration, entranceTransition)
         val exitDuration = when (exitTransition) {
             HookTitleExitTransition.FADE -> EXIT_DURATION_MS
             HookTitleExitTransition.UNSTICK_DROP -> HookTitleDropPhysics.exitDurationMs(clampedDuration)
         }
         val exitStart = (clampedDuration - exitDuration).coerceAtLeast(enterEnd)
+        val usesVolumetricPipeline = exitTransition == HookTitleExitTransition.UNSTICK_DROP ||
+            entranceTransition != HookTitleEntranceTransition.SOFT_FADE
 
         return when {
             elapsed < enterEnd -> {
                 val t = (elapsed.toFloat() / enterEnd.coerceAtLeast(1L)).coerceIn(0f, 1f)
-                val eased = 1f - (1f - t).pow(3)
-                HookTitleFrameState(
-                    visible = true,
-                    alpha = eased,
-                    scale = 0.90f + 0.10f * eased,
-                    anchorYOffset = (1f - eased) * -0.035f,
-                    exitProgress = 0f,
-                )
+                when (entranceTransition) {
+                    HookTitleEntranceTransition.SOFT_FADE -> {
+                        val eased = 1f - (1f - t).pow(3)
+                        HookTitleFrameState(
+                            visible = true,
+                            alpha = eased,
+                            scale = 0.90f + 0.10f * eased,
+                            anchorYOffset = (1f - eased) * -0.035f,
+                            enterProgress = t,
+                            exitProgress = 0f,
+                        )
+                    }
+                    HookTitleEntranceTransition.WALL_SNAP,
+                    HookTitleEntranceTransition.WORD_POP,
+                    -> {
+                        HookTitleFrameState(
+                            visible = true,
+                            alpha = 1f,
+                            scale = 1f,
+                            anchorYOffset = 0f,
+                            enterProgress = t,
+                            exitProgress = 0f,
+                        )
+                    }
+                }
             }
             elapsed > exitStart -> {
                 val exitSpan = (clampedDuration - exitStart).coerceAtLeast(1L)
@@ -396,11 +594,13 @@ object HookTitleAnimator {
                 when (exitTransition) {
                     HookTitleExitTransition.FADE -> {
                         val eased = t * t * (3f - 2f * t)
+                        val baseHoldEndScale = if (usesVolumetricPipeline) 1.0f else 1.025f
                         HookTitleFrameState(
                             visible = true,
                             alpha = (1f - eased).coerceIn(0f, 1f),
-                            scale = 1.025f + 0.025f * eased,
+                            scale = baseHoldEndScale + 0.025f * eased,
                             anchorYOffset = 0.01f * eased,
+                            enterProgress = 1f,
                             exitProgress = t,
                         )
                     }
@@ -411,6 +611,7 @@ object HookTitleAnimator {
                             alpha = 1f,
                             scale = 1f,
                             anchorYOffset = 0f,
+                            enterProgress = 1f,
                             exitProgress = t,
                         )
                     }
@@ -419,7 +620,7 @@ object HookTitleAnimator {
             else -> {
                 val holdSpan = (exitStart - enterEnd).coerceAtLeast(1L)
                 val holdProgress = ((elapsed - enterEnd).toFloat() / holdSpan).coerceIn(0f, 1f)
-                val holdScale = if (exitTransition == HookTitleExitTransition.UNSTICK_DROP) {
+                val holdScale = if (usesVolumetricPipeline) {
                     1.0f
                 } else {
                     1.0f + 0.025f * holdProgress
@@ -429,6 +630,7 @@ object HookTitleAnimator {
                     alpha = 1f,
                     scale = holdScale,
                     anchorYOffset = 0f,
+                    enterProgress = 1f,
                     exitProgress = 0f,
                 )
             }
@@ -456,6 +658,14 @@ class HookTitleBitmapOverlay(
     private val activeRoomLighting: RoomLightingProfile?
         get() = if (config.matchRoomLighting) roomLighting else null
 
+    private val activeSubjectShadowConfig: SubjectMaskMath.SubjectCastShadowConfig? by lazy {
+        if (config.placeBehindPerson && config.castSubjectShadow) {
+            SubjectMaskMath.SubjectCastShadowConfig.fromRoomLighting(activeRoomLighting)
+        } else {
+            null
+        }
+    }
+
     private val frameWidth = videoWidth.coerceAtLeast(480)
     private val frameHeight = videoHeight.coerceAtLeast(480)
     private var emptyBitmap: Bitmap? = null
@@ -468,7 +678,7 @@ class HookTitleBitmapOverlay(
     private var lastMaskFrameIndex: Int = -2
     private var lastActiveMaskedBitmap: Bitmap? = null
 
-    // Volumetric solid-letter Peel & Drop scene + capped-resolution double buffer
+    // Volumetric solid-letter scene + capped-resolution double buffer (used by Peel & Drop & 3D entrances)
     private var volumetricScene: HookTitleVolumetricDropScene? = null
     private var dropBitmapA: Bitmap? = null
     private var dropBitmapB: Bitmap? = null
@@ -493,6 +703,9 @@ class HookTitleBitmapOverlay(
         .setOverlayFrameAnchor(0f, 0f)
         .build()
 
+    private fun isVolumetricEntrancePhase(frame: HookTitleFrameState): Boolean =
+        config.entranceTransition != HookTitleEntranceTransition.SOFT_FADE && frame.enterProgress < 1f
+
     private fun isVolumetricDropPhase(frame: HookTitleFrameState): Boolean =
         config.exitTransition == HookTitleExitTransition.UNSTICK_DROP && frame.exitProgress > 0f
 
@@ -504,17 +717,28 @@ class HookTitleBitmapOverlay(
             startTimeMs = startTimeMs,
             durationMs = config.durationMs,
             exitTransition = config.exitTransition,
+            entranceTransition = config.entranceTransition,
         )
         if (!frame.visible) return ensureEmptyBitmap()
 
-        // Volumetric solid-letter "Peel & Drop" exit phase (full-frame tumbling 3D letters)
-        if (isVolumetricDropPhase(frame)) {
+        // Volumetric solid-letter entrance (3D Wall Snap / Word Pop) OR Peel & Drop exit phase
+        val inVolumetricEntrance = isVolumetricEntrancePhase(frame)
+        val inVolumetricDrop = isVolumetricDropPhase(frame)
+        if (inVolumetricEntrance || inVolumetricDrop) {
             val scene = ensureVolumetricScene()
             val (dropW, dropH) = dropCanvasDims
             val targetBitmap = obtainNextDropBuffer(dropW, dropH)
             targetBitmap.eraseColor(Color.TRANSPARENT)
             val canvas = Canvas(targetBitmap)
-            scene.drawDropFrame(canvas, frame.exitProgress)
+            if (inVolumetricEntrance) {
+                scene.drawEntranceFrame(
+                    canvas = canvas,
+                    entranceProgress = frame.enterProgress,
+                    transition = config.entranceTransition,
+                )
+            } else {
+                scene.drawDropFrame(canvas, frame.exitProgress)
+            }
 
             val masks = subjectMasks
             if (config.placeBehindPerson && masks != null && !masks.isEmpty) {
@@ -534,6 +758,7 @@ class HookTitleBitmapOverlay(
                         overlayHeight = dropH,
                         mask = maskFrame,
                         overlayRect = FULL_FRAME_RECT,
+                        shadowConfig = activeSubjectShadowConfig,
                     )
                     targetBitmap.setPixels(outBuf, 0, dropW, 0, 0, dropW, dropH)
                 }
@@ -585,6 +810,7 @@ class HookTitleBitmapOverlay(
             overlayHeight = bmpH,
             mask = maskFrame,
             overlayRect = overlayRect,
+            shadowConfig = activeSubjectShadowConfig,
         )
 
         // Alternate between two pre-allocated buffers so Media3 BitmapOverlay sees a new Bitmap
@@ -604,10 +830,11 @@ class HookTitleBitmapOverlay(
             startTimeMs = startTimeMs,
             durationMs = config.durationMs,
             exitTransition = config.exitTransition,
+            entranceTransition = config.entranceTransition,
         )
         if (!frame.visible) return hiddenSettings
 
-        if (isVolumetricDropPhase(frame)) {
+        if (isVolumetricEntrancePhase(frame) || isVolumetricDropPhase(frame)) {
             val (dropW, dropH) = dropCanvasDims
             val scaleX = frameWidth.toFloat() / dropW.toFloat()
             val scaleY = frameHeight.toFloat() / dropH.toFloat()
@@ -721,9 +948,11 @@ class HookTitleBitmapOverlay(
     private fun ensureTitleBitmap(): Bitmap {
         val current = titleBitmap
         if (current != null && !current.isRecycled) return current
-        return if (config.exitTransition == HookTitleExitTransition.UNSTICK_DROP) {
+        val usesVolumetricPipeline = config.exitTransition == HookTitleExitTransition.UNSTICK_DROP ||
+            config.entranceTransition != HookTitleEntranceTransition.SOFT_FADE
+        return if (usesVolumetricPipeline) {
             // Render the resting frame using the exact same volumetric solid-glyph geometry
-            // so the handoff at exitStart has a literal 0-pixel seam.
+            // so handoffs at entrance end & exit start have a literal 0-pixel seam.
             HookTitleRenderer.renderVolumetricRestingBitmap(
                 config = config,
                 videoWidth = frameWidth,
@@ -1447,12 +1676,14 @@ class HookTitleVolumetricDropScene private constructor(
     private val cardRect: RectF?,
     private val cardCornerRadius: Float,
     private val glyphs: List<SolidGlyph>,
+    private val wordCount: Int,
     private val roomLighting: RoomLightingProfile?,
 ) {
     private data class SolidGlyph(
         val glyphIndex: Int,
         val lineIndex: Int,
         val charIndexInLine: Int,
+        val wordIndex: Int,
         val path: Path,
         val boundsTop: Float,
         val boundsBottom: Float,
@@ -1465,6 +1696,7 @@ class HookTitleVolumetricDropScene private constructor(
     private val camera = Camera()
     private val matrix = Matrix()
     private val slicePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ghostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val frontPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val creasePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -1508,6 +1740,111 @@ class HookTitleVolumetricDropScene private constructor(
         return bmp
     }
 
+    private fun drawCinemaCard(canvas: Canvas, cardAlphaFactor: Float) {
+        val rect = cardRect ?: return
+        if (cardAlphaFactor <= 0.01f) return
+        val baseBgAlpha = if (isDarkText) 215 else 188
+        val cardShadowBase = roomLighting?.shadowFloorArgb ?: Color.BLACK
+        val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isDarkText) {
+                val c = if (roomLighting != null) {
+                    HookTitleRenderer.blendToward(Color.rgb(245, 242, 235), roomLighting.keyTintArgb, 0.14f)
+                } else {
+                    Color.rgb(245, 242, 235)
+                }
+                Color.argb((baseBgAlpha * cardAlphaFactor).roundToInt(), Color.red(c), Color.green(c), Color.blue(c))
+            } else {
+                val c = if (roomLighting != null) {
+                    HookTitleRenderer.blendToward(Color.rgb(12, 16, 24), roomLighting.shadowFloorArgb, 0.45f)
+                } else {
+                    Color.rgb(12, 16, 24)
+                }
+                Color.argb((baseBgAlpha * cardAlphaFactor).roundToInt(), Color.red(c), Color.green(c), Color.blue(c))
+            }
+            setShadowLayer(
+                textSizePx * 0.24f,
+                0f,
+                textSizePx * 0.10f,
+                Color.argb(
+                    (150 * cardAlphaFactor).roundToInt(),
+                    Color.red(cardShadowBase),
+                    Color.green(cardShadowBase),
+                    Color.blue(cardShadowBase),
+                ),
+            )
+        }
+        val borderAlpha = ((if (isDarkText) 90 else 72) * cardAlphaFactor).roundToInt()
+        val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = (textSizePx * 0.03f).coerceAtLeast(1.5f)
+            color = if (isDarkText) {
+                Color.argb(borderAlpha, 20, 23, 29)
+            } else {
+                Color.argb(borderAlpha, 255, 255, 255)
+            }
+        }
+        canvas.drawRoundRect(rect, cardCornerRadius, cardCornerRadius, cardBgPaint)
+        canvas.drawRoundRect(rect, cardCornerRadius, cardCornerRadius, cardBorderPaint)
+    }
+
+    /**
+     * Renders volumetric 3D entrance transitions ([HookTitleEntranceTransition.WALL_SNAP] and
+     * [HookTitleEntranceTransition.WORD_POP]) at normalized [entranceProgress] (`0f..1f`).
+     */
+    fun drawEntranceFrame(
+        canvas: Canvas,
+        entranceProgress: Float,
+        transition: HookTitleEntranceTransition,
+        applyOpticalWrap: Boolean = true,
+    ) {
+        val clamped = entranceProgress.coerceIn(0f, 1f)
+        drawCinemaCard(canvas, (clamped / 0.35f).coerceIn(0f, 1f))
+
+        for (glyph in restingGlyphOrder) {
+            val pose = HookTitleEntrancePhysics.evaluateGlyph(
+                timing = glyph.timing,
+                wordIndex = glyph.wordIndex,
+                wordCount = wordCount,
+                entranceProgress = clamped,
+                transition = transition,
+            )
+            if (!pose.visible || pose.alpha <= 0.01f) continue
+            val compatPose = GlyphDropPose(
+                visible = true,
+                detached = !pose.landed,
+                localProgress = clamped,
+                offsetXNorm = pose.offsetXNorm,
+                offsetYNorm = pose.offsetYNorm,
+                pitchXDeg = pose.pitchXDeg,
+                yawYDeg = pose.yawYDeg,
+                rollZDeg = pose.rollZDeg,
+                shadowSeparation = pose.shadowSeparation,
+                frontDarken = pose.frontDarken,
+                topLightBoost = pose.topLightBoost,
+            )
+            drawSolidGlyph(
+                canvas = canvas,
+                glyph = glyph,
+                pose = compatPose,
+                alphaScale = pose.alpha,
+                uniformScale = pose.scale,
+            )
+        }
+
+        if (applyOpticalWrap && roomLighting != null) {
+            HookTitleRenderer.applyRoomOpticalIntegration(
+                bitmap = null,
+                canvas = canvas,
+                bitmapOriginXInFrame = 0f,
+                bitmapOriginYInFrame = 0f,
+                frameWidth = canvasWidth,
+                frameHeight = canvasHeight,
+                lighting = roomLighting,
+                applyGrain = false,
+            )
+        }
+    }
+
     /**
      * Renders all solid 3D letters at normalized [exitProgress] (`0f` = fully glued, `1f` = all
      * letters fallen out of frame) into full-frame [canvasWidth] × [canvasHeight] [canvas].
@@ -1518,55 +1855,7 @@ class HookTitleVolumetricDropScene private constructor(
         applyOpticalWrap: Boolean = true,
     ) {
         val clampedExit = exitProgress.coerceIn(0f, 1f)
-
-        // For Cinema Card style, gently fade the frosted backing card as letters begin peeling off
-        if (cardRect != null) {
-            val cardAlphaFactor = (1f - (clampedExit / 0.36f)).coerceIn(0f, 1f)
-            if (cardAlphaFactor > 0.01f) {
-                val baseBgAlpha = if (isDarkText) 215 else 188
-                val cardShadowBase = roomLighting?.shadowFloorArgb ?: Color.BLACK
-                val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (isDarkText) {
-                        val c = if (roomLighting != null) {
-                            HookTitleRenderer.blendToward(Color.rgb(245, 242, 235), roomLighting.keyTintArgb, 0.14f)
-                        } else {
-                            Color.rgb(245, 242, 235)
-                        }
-                        Color.argb((baseBgAlpha * cardAlphaFactor).roundToInt(), Color.red(c), Color.green(c), Color.blue(c))
-                    } else {
-                        val c = if (roomLighting != null) {
-                            HookTitleRenderer.blendToward(Color.rgb(12, 16, 24), roomLighting.shadowFloorArgb, 0.45f)
-                        } else {
-                            Color.rgb(12, 16, 24)
-                        }
-                        Color.argb((baseBgAlpha * cardAlphaFactor).roundToInt(), Color.red(c), Color.green(c), Color.blue(c))
-                    }
-                    setShadowLayer(
-                        textSizePx * 0.24f,
-                        0f,
-                        textSizePx * 0.10f,
-                        Color.argb(
-                            (150 * cardAlphaFactor).roundToInt(),
-                            Color.red(cardShadowBase),
-                            Color.green(cardShadowBase),
-                            Color.blue(cardShadowBase),
-                        ),
-                    )
-                }
-                val borderAlpha = ((if (isDarkText) 90 else 72) * cardAlphaFactor).roundToInt()
-                val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = (textSizePx * 0.03f).coerceAtLeast(1.5f)
-                    color = if (isDarkText) {
-                        Color.argb(borderAlpha, 20, 23, 29)
-                    } else {
-                        Color.argb(borderAlpha, 255, 255, 255)
-                    }
-                }
-                canvas.drawRoundRect(cardRect, cardCornerRadius, cardCornerRadius, cardBgPaint)
-                canvas.drawRoundRect(cardRect, cardCornerRadius, cardCornerRadius, cardBorderPaint)
-            }
-        }
+        drawCinemaCard(canvas, (1f - (clampedExit / 0.36f)).coerceIn(0f, 1f))
 
         // Evaluate poses once; render still-glued letters first, then detaching/falling letters
         // sorted by forward tip angle so closer letters naturally overlap letters behind them.
@@ -1586,7 +1875,31 @@ class HookTitleVolumetricDropScene private constructor(
         }
         if (detaching.isNotEmpty()) {
             detaching.sortBy { abs(it.second.pitchXDeg) }
+            val enableMotionBlur = config.dropMotionBlur
             for ((glyph, pose) in detaching) {
+                if (enableMotionBlur && pose.localProgress > 0.24f) {
+                    val shutterDt = 0.024f
+                    val tOld = (clampedExit - shutterDt).coerceAtLeast(glyph.timing.startFraction)
+                    val oldPose = HookTitleDropPhysics.evaluateGlyph(
+                        timing = glyph.timing,
+                        exitProgress = tOld,
+                        startYNorm = glyph.startYNorm,
+                    )
+                    val dxPx = (pose.offsetXNorm - oldPose.offsetXNorm) * canvasWidth.toFloat()
+                    val dyPx = (pose.offsetYNorm - oldPose.offsetYNorm) * canvasHeight.toFloat()
+                    val speedPx = hypot(dxPx.toDouble(), dyPx.toDouble()).toFloat()
+                    if (speedPx >= 6f) {
+                        val intensity = ((speedPx - 6f) / 28f).coerceIn(0.25f, 1f)
+                        val tMid = (clampedExit - shutterDt * 0.5f).coerceAtLeast(glyph.timing.startFraction)
+                        val midPose = HookTitleDropPhysics.evaluateGlyph(
+                            timing = glyph.timing,
+                            exitProgress = tMid,
+                            startYNorm = glyph.startYNorm,
+                        )
+                        drawSolidGlyphMotionGhost(canvas, glyph, oldPose, 0.16f * intensity)
+                        drawSolidGlyphMotionGhost(canvas, glyph, midPose, 0.28f * intensity)
+                    }
+                }
                 drawSolidGlyph(canvas, glyph, pose)
             }
         }
@@ -1606,10 +1919,52 @@ class HookTitleVolumetricDropScene private constructor(
         }
     }
 
+    /** Fast 3-slice 180°-shutter motion-blur ghost drawn behind fast-falling solid 3D letters. */
+    private fun drawSolidGlyphMotionGhost(
+        canvas: Canvas,
+        glyph: SolidGlyph,
+        pose: GlyphDropPose,
+        ghostAlpha: Float,
+    ) {
+        val alphaByte = (ghostAlpha * 255f).roundToInt().coerceIn(0, 120)
+        if (alphaByte <= 2) return
+        val pivotX = glyph.restingPivotX + pose.offsetXNorm * canvasWidth.toFloat()
+        val pivotY = glyph.restingPivotY + pose.offsetYNorm * canvasHeight.toFloat()
+        val totalYaw = baseYawDeg + pose.yawYDeg
+        val totalPitch = basePitchDeg + pose.pitchXDeg
+        val totalRoll = pose.rollZDeg
+
+        val sideColor = HookTitleRenderer.scaleRgbCool(fillColorInt, 0.42f)
+        val ghostSlices = arrayOf(
+            solidDepthPx to Color.argb((alphaByte * 0.65f).roundToInt(), Color.red(sideColor), Color.green(sideColor), Color.blue(sideColor)),
+            (solidDepthPx * 0.5f) to Color.argb((alphaByte * 0.80f).roundToInt(), Color.red(sideColor), Color.green(sideColor), Color.blue(sideColor)),
+            0f to Color.argb(alphaByte, Color.red(fillColorInt), Color.green(fillColorInt), Color.blue(fillColorInt)),
+        )
+        for ((zDepth, color) in ghostSlices) {
+            camera.save()
+            camera.setLocation(0f, 0f, camZUnits)
+            camera.rotateY(totalYaw)
+            camera.rotateX(totalPitch)
+            camera.rotateZ(totalRoll)
+            camera.translate(0f, 0f, zDepth)
+            camera.getMatrix(matrix)
+            camera.restore()
+            matrix.postTranslate(pivotX, pivotY)
+
+            ghostPaint.color = color
+            canvas.save()
+            canvas.concat(matrix)
+            canvas.drawPath(glyph.path, ghostPaint)
+            canvas.restore()
+        }
+    }
+
     private fun drawSolidGlyph(
         canvas: Canvas,
         glyph: SolidGlyph,
         pose: GlyphDropPose,
+        alphaScale: Float = 1f,
+        uniformScale: Float = 1f,
     ) {
         val lighting = roomLighting
         val pivotX = glyph.restingPivotX + pose.offsetXNorm * canvasWidth.toFloat()
@@ -1617,6 +1972,21 @@ class HookTitleVolumetricDropScene private constructor(
         val totalYaw = baseYawDeg + pose.yawYDeg
         val totalPitch = basePitchDeg + pose.pitchXDeg
         val totalRoll = pose.rollZDeg
+
+        // Keep multi-slice 3D extrusion visually solid while fading opacity in during entrances
+        val needsLayerAlpha = alphaScale < 0.99f
+        val layerSaveCount = if (needsLayerAlpha) {
+            val pad = (textSizePx * 1.6f + solidDepthPx * 2f).coerceAtLeast(80f)
+            canvas.saveLayerAlpha(
+                pivotX - pad,
+                pivotY - pad,
+                pivotX + pad,
+                pivotY + pad,
+                (alphaScale * 255f).roundToInt().coerceIn(0, 255),
+            )
+        } else {
+            -1
+        }
 
         fun drawProjectedPath(
             paint: Paint,
@@ -1632,6 +2002,9 @@ class HookTitleVolumetricDropScene private constructor(
             camera.translate(0f, 0f, zDepthPx)
             camera.getMatrix(matrix)
             camera.restore()
+            if (abs(uniformScale - 1f) > 0.002f) {
+                matrix.preScale(uniformScale, uniformScale)
+            }
             matrix.postTranslate(pivotX + extraDx, pivotY + extraDy)
 
             canvas.save()
@@ -1826,6 +2199,9 @@ class HookTitleVolumetricDropScene private constructor(
             }
         }
         drawProjectedPath(paint = frontPaint, zDepthPx = 0f)
+        if (layerSaveCount >= 0) {
+            canvas.restoreToCount(layerSaveCount)
+        }
     }
 
     companion object {
@@ -1943,31 +2319,47 @@ class HookTitleVolumetricDropScene private constructor(
             val textOriginY = tightOriginY + (tightBmpH - textBlockHeight) * 0.5f -
                 (if (isCinema3D) cinemaExtrusionPx * 0.06f else 0f)
 
-            // Collect all non-whitespace glyph descriptors in reading order
+            // Collect all non-whitespace glyph descriptors in reading order, grouped by word index
             data class RawGlyph(
                 val lineIndex: Int,
                 val charIndexInLine: Int,
+                val wordIndex: Int,
                 val charIndex: Int,
                 val xLeft: Float,
                 val baselineY: Float,
             )
             val rawGlyphs = ArrayList<RawGlyph>(displayText.length)
+            var currentWordIdx = 0
+            var inWord = false
             for (lineIdx in 0 until layout.lineCount) {
                 val start = layout.getLineStart(lineIdx)
                 val end = layout.getLineEnd(lineIdx)
                 val baseline = textOriginY + layout.getLineBaseline(lineIdx).toFloat()
+                if (inWord) {
+                    currentWordIdx++
+                    inWord = false
+                }
                 for (c in start until end) {
-                    if (displayText[c].isWhitespace()) continue
+                    if (displayText[c].isWhitespace()) {
+                        if (inWord) {
+                            currentWordIdx++
+                            inWord = false
+                        }
+                        continue
+                    }
+                    inWord = true
                     val xLeft = textOriginX + layout.getPrimaryHorizontal(c)
                     rawGlyphs += RawGlyph(
                         lineIndex = lineIdx,
                         charIndexInLine = c - start,
+                        wordIndex = currentWordIdx,
                         charIndex = c,
                         xLeft = xLeft,
                         baselineY = baseline,
                     )
                 }
             }
+            val totalWordCount = (rawGlyphs.maxOfOrNull { it.wordIndex }?.plus(1) ?: 1).coerceAtLeast(1)
 
             val schedule = HookTitleDropPhysics.buildSchedule(displayText, rawGlyphs.size)
             val tempBounds = RectF()
@@ -1991,6 +2383,7 @@ class HookTitleVolumetricDropScene private constructor(
                     glyphIndex = idx,
                     lineIndex = raw.lineIndex,
                     charIndexInLine = raw.charIndexInLine,
+                    wordIndex = raw.wordIndex,
                     path = path,
                     boundsTop = tempBounds.top - localPivotY,
                     boundsBottom = tempBounds.bottom - localPivotY,
@@ -2057,6 +2450,7 @@ class HookTitleVolumetricDropScene private constructor(
                 cardRect = cardRect,
                 cardCornerRadius = textSizePx * 0.30f,
                 glyphs = solidGlyphs,
+                wordCount = totalWordCount,
                 roomLighting = roomLighting,
             )
         }

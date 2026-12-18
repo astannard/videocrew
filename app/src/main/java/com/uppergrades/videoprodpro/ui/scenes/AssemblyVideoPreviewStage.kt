@@ -62,6 +62,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.HookTitleDropPhysics
+import com.uppergrades.videoprodpro.domain.HookTitleEntrancePhysics
+import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleRenderer
 import com.uppergrades.videoprodpro.domain.RoomLightingAnalyzer
@@ -97,6 +99,7 @@ internal fun AssemblyVideoPreviewStage(
     isMuted: Boolean,
     onToggleMuted: () -> Unit,
     hookTitle: HookTitleConfig,
+    entrancePreviewReplayToken: Int = 0,
     exitPreviewReplayToken: Int = 0,
     burnCaptions: Boolean,
     captionSpokenScript: String?,
@@ -158,6 +161,7 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.style,
         hookTitle.position,
         hookTitle.fontSizeScale,
+        hookTitle.entranceTransition,
         hookTitle.exitTransition,
         hookTitle.matchRoomLighting,
         roomLighting,
@@ -166,7 +170,9 @@ internal fun AssemblyVideoPreviewStage(
         val prev = renderedHookBitmap
         if (!isPreviewingBrandedClip && hookTitle.isActive) {
             val fresh = withContext(Dispatchers.Default) {
-                if (hookTitle.exitTransition == HookTitleExitTransition.UNSTICK_DROP) {
+                val usesVolumetric = hookTitle.exitTransition == HookTitleExitTransition.UNSTICK_DROP ||
+                    hookTitle.entranceTransition != HookTitleEntranceTransition.SOFT_FADE
+                if (usesVolumetric) {
                     HookTitleRenderer.renderVolumetricRestingBitmap(
                         config = hookTitle,
                         videoWidth = refDims.first,
@@ -191,8 +197,80 @@ internal fun AssemblyVideoPreviewStage(
         }
     }
 
-    // Live volumetric solid-letter "Peel & Drop" preview whenever selected or replayed
+    // Live volumetric 3D animation preview (entrance: 3D Wall Snap / Word Pop, or exit: Peel & Drop)
+    var activeEntranceFrameBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var activeDropFrameBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(
+        entrancePreviewReplayToken,
+        isPreviewingBrandedClip,
+        hookTitle.enabled,
+        hookTitle.trimmedText,
+        hookTitle.textColorArgb,
+        hookTitle.style,
+        hookTitle.position,
+        hookTitle.fontSizeScale,
+        hookTitle.entranceTransition,
+        hookTitle.matchRoomLighting,
+        hookTitle.durationMs,
+        roomLighting,
+        refDims,
+    ) {
+        if (entrancePreviewReplayToken <= 0 ||
+            isPreviewingBrandedClip ||
+            !hookTitle.isActive ||
+            hookTitle.entranceTransition == HookTitleEntranceTransition.SOFT_FADE
+        ) {
+            activeEntranceFrameBitmap = null
+            return@LaunchedEffect
+        }
+        activeDropFrameBitmap = null
+        val longest = maxOf(refDims.first, refDims.second).coerceAtLeast(1)
+        val previewScale = (640f / longest.toFloat()).coerceAtMost(1f)
+        val animW = (refDims.first * previewScale).roundToInt().coerceAtLeast(240)
+        val animH = (refDims.second * previewScale).roundToInt().coerceAtLeast(240)
+        val scene = withContext(Dispatchers.Default) {
+            HookTitleRenderer.createVolumetricDropScene(
+                config = hookTitle,
+                canvasWidth = animW,
+                canvasHeight = animH,
+                roomLighting = roomLighting,
+            )
+        }
+        val enterDurationMs = HookTitleEntrancePhysics.entranceDurationMs(
+            hookDurationMs = hookTitle.durationMs,
+            transition = hookTitle.entranceTransition,
+        )
+        val bufA = Bitmap.createBitmap(animW, animH, Bitmap.Config.ARGB_8888)
+        val bufB = Bitmap.createBitmap(animW, animH, Bitmap.Config.ARGB_8888)
+        var useA = true
+        try {
+            val startNanos = System.nanoTime()
+            while (true) {
+                val elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L
+                val progress = (elapsedMs.toFloat() / enterDurationMs.toFloat()).coerceIn(0f, 1f)
+                val target = if (useA) bufA else bufB
+                useA = !useA
+                withContext(Dispatchers.Default) {
+                    target.eraseColor(AndroidColor.TRANSPARENT)
+                    scene.drawEntranceFrame(
+                        canvas = AndroidCanvas(target),
+                        entranceProgress = progress,
+                        transition = hookTitle.entranceTransition,
+                    )
+                }
+                activeEntranceFrameBitmap = target
+                if (progress >= 1f) break
+                delay(33L)
+            }
+            delay(220L)
+        } finally {
+            activeEntranceFrameBitmap = null
+            if (!bufA.isRecycled) bufA.recycle()
+            if (!bufB.isRecycled) bufB.recycle()
+        }
+    }
+
     LaunchedEffect(
         exitPreviewReplayToken,
         isPreviewingBrandedClip,
@@ -203,6 +281,7 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.position,
         hookTitle.fontSizeScale,
         hookTitle.exitTransition,
+        hookTitle.dropMotionBlur,
         hookTitle.matchRoomLighting,
         hookTitle.durationMs,
         roomLighting,
@@ -216,6 +295,7 @@ internal fun AssemblyVideoPreviewStage(
             activeDropFrameBitmap = null
             return@LaunchedEffect
         }
+        activeEntranceFrameBitmap = null
         val longest = maxOf(refDims.first, refDims.second).coerceAtLeast(1)
         val previewScale = (640f / longest.toFloat()).coerceAtMost(1f)
         val dropW = (refDims.first * previewScale).roundToInt().coerceAtLeast(240)
@@ -328,13 +408,13 @@ internal fun AssemblyVideoPreviewStage(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Pixel-exact WYSIWYG Opening Hook Title overlay (or live Peel & Drop animation)
-                val dropBmp = activeDropFrameBitmap
+                // Pixel-exact WYSIWYG Opening Hook Title overlay (or live 3D entrance / Peel & Drop animation)
+                val animBmp = activeEntranceFrameBitmap ?: activeDropFrameBitmap
                 val hookBmp = renderedHookBitmap
-                if (!isPreviewingBrandedClip && hookTitle.isActive && dropBmp != null && !dropBmp.isRecycled) {
+                if (!isPreviewingBrandedClip && hookTitle.isActive && animBmp != null && !animBmp.isRecycled) {
                     Image(
-                        bitmap = dropBmp.asImageBitmap(),
-                        contentDescription = "Opening hook title Peel & Drop preview",
+                        bitmap = animBmp.asImageBitmap(),
+                        contentDescription = "Opening hook title 3D animation preview",
                         contentScale = ContentScale.FillBounds,
                         modifier = Modifier.fillMaxSize(),
                     )

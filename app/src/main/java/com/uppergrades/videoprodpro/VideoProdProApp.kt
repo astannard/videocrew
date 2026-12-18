@@ -7,6 +7,7 @@ import com.uppergrades.videoprodpro.billing.EntitlementRepository
 import com.uppergrades.videoprodpro.billing.PlayBillingManager
 import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.camera.SceneVideoAssembler
+import com.uppergrades.videoprodpro.camera.VideoAssemblyCoordinator
 import com.uppergrades.videoprodpro.data.IntroRepository
 import com.uppergrades.videoprodpro.data.MusicRepository
 import com.uppergrades.videoprodpro.data.OutroRepository
@@ -47,6 +48,12 @@ class AppContainer(application: Application) {
     val managedAiTransport: ManagedAiTransport = HttpManagedAiTransport(managedAiAuthProvider)
     val takeStorageManager = TakeStorageManager(application)
     val sceneVideoAssembler = SceneVideoAssembler(application)
+    val videoAssemblyCoordinator = VideoAssemblyCoordinator(
+        application = application,
+        sceneVideoAssembler = sceneVideoAssembler,
+        sceneRepository = sceneRepository,
+        preferencesRepository = preferencesRepository,
+    )
     val phoneWearSyncManager = PhoneWearSyncManager(application)
     val transitionCatalog: TransitionCatalog by lazy {
         TransitionCatalog.loadFromAssets(application)

@@ -138,7 +138,10 @@ class HookTitleOverlayTest {
             hookTitleDurationMs = 8_000L,
             hookTitleFontSizeScale = 2.0f,
             hookTitleBehindPerson = true,
+            hookTitleCastSubjectShadow = false,
+            hookTitleEntranceTransitionKey = HookTitleEntranceTransition.WALL_SNAP.key,
             hookTitleExitTransitionKey = HookTitleExitTransition.UNSTICK_DROP.key,
+            hookTitleDropMotionBlur = false,
             hookTitleMatchRoomLighting = false,
             excludedSceneIds = listOf("s2"),
             customTrimsByTakeId = mapOf(
@@ -159,7 +162,13 @@ class HookTitleOverlayTest {
     @Test
     fun `exit transition defaults to Soft Fade and round-trips Peel and Drop key`() {
         assertThat(HookTitleConfig().exitTransition).isEqualTo(HookTitleExitTransition.FADE)
+        assertThat(HookTitleConfig().entranceTransition).isEqualTo(HookTitleEntranceTransition.SOFT_FADE)
+        assertThat(HookTitleConfig().dropMotionBlur).isTrue()
+        assertThat(HookTitleConfig().castSubjectShadow).isTrue()
         assertThat(HookTitleConfig().matchRoomLighting).isTrue()
+        assertThat(HookTitleEntranceTransition.fromKey(null)).isEqualTo(HookTitleEntranceTransition.SOFT_FADE)
+        assertThat(HookTitleEntranceTransition.fromKey("WALL_SNAP")).isEqualTo(HookTitleEntranceTransition.WALL_SNAP)
+        assertThat(HookTitleEntranceTransition.fromKey("WORD_POP")).isEqualTo(HookTitleEntranceTransition.WORD_POP)
         assertThat(HookTitleExitTransition.fromKey(null)).isEqualTo(HookTitleExitTransition.FADE)
         assertThat(HookTitleExitTransition.fromKey("unknown")).isEqualTo(HookTitleExitTransition.FADE)
         assertThat(HookTitleExitTransition.fromKey("UNSTICK_DROP"))
@@ -316,5 +325,107 @@ class HookTitleOverlayTest {
         assertThat(dropMid.alpha).isEqualTo(1f) // never fades out during Peel & Drop
         assertThat(dropMid.exitProgress).isGreaterThan(0.5f)
         assertThat(dropMid.exitProgress).isLessThan(1.0f)
+    }
+
+    @Test
+    fun `entrance physics lands WALL_SNAP and staggers WORD_POP in reading order`() {
+        val schedule = HookTitleDropPhysics.buildSchedule("BIG NEWS", glyphCount = 7)
+        assertThat(schedule).hasSize(7)
+
+        // WALL_SNAP: every glyph finishes fully landed at entranceProgress = 1.0
+        for (timing in schedule) {
+            val end = HookTitleEntrancePhysics.evaluateGlyph(
+                timing = timing,
+                wordIndex = 0,
+                wordCount = 2,
+                entranceProgress = 1.0f,
+                transition = HookTitleEntranceTransition.WALL_SNAP,
+            )
+            assertThat(end.visible).isTrue()
+            assertThat(end.landed).isTrue()
+            assertThat(end.alpha).isEqualTo(1f)
+            assertThat(end.pitchXDeg).isEqualTo(0f)
+        }
+
+        // WORD_POP: word 0 appears immediately while word 1 waits for its cue
+        val earlyWord0 = HookTitleEntrancePhysics.evaluateGlyph(
+            timing = schedule[0],
+            wordIndex = 0,
+            wordCount = 2,
+            entranceProgress = 0.25f,
+            transition = HookTitleEntranceTransition.WORD_POP,
+        )
+        val earlyWord1 = HookTitleEntrancePhysics.evaluateGlyph(
+            timing = schedule[3],
+            wordIndex = 1,
+            wordCount = 2,
+            entranceProgress = 0.25f,
+            transition = HookTitleEntranceTransition.WORD_POP,
+        )
+        assertThat(earlyWord0.visible).isTrue()
+        assertThat(earlyWord0.alpha).isGreaterThan(0.5f)
+        assertThat(earlyWord1.visible).isFalse()
+
+        // Animator reports enterProgress < 1 during WALL_SNAP and steady 1.0 hold scale afterward
+        val enterFrame = HookTitleAnimator.evaluate(
+            presentationTimeMs = 200L,
+            startTimeMs = 0L,
+            durationMs = 4_000L,
+            entranceTransition = HookTitleEntranceTransition.WALL_SNAP,
+        )
+        assertThat(enterFrame.visible).isTrue()
+        assertThat(enterFrame.enterProgress).isGreaterThan(0f)
+        assertThat(enterFrame.enterProgress).isLessThan(1f)
+        assertThat(enterFrame.scale).isEqualTo(1f)
+    }
+
+    @Test
+    fun `SubjectMaskMath casts directional shadow from foreground silhouette onto behind-person title pixels`() {
+        val w = 100
+        val h = 100
+        // Solid white title across the full test region
+        val basePixels = IntArray(w * h) { packRgb(240, 240, 240) }
+        val outPixels = IntArray(w * h)
+        // Person occupies x in [30..50], y in [20..80]
+        val maskBytes = ByteArray(w * h)
+        for (y in 20..80) {
+            for (x in 30..50) {
+                maskBytes[y * w + x] = 255.toByte()
+            }
+        }
+        val mask = SubjectMaskFrame(w, h, maskBytes)
+        // Key light from the left -> shadow casts rightward (+offsetU) onto x in [51..56]
+        val shadowConfig = SubjectMaskMath.SubjectCastShadowConfig(
+            offsetU = 0.04f,
+            offsetV = 0.0f,
+            blurRadiusU = 0.015f,
+            blurRadiusV = 0.015f,
+            maxDarken = 0.55f,
+            shadowFloorArgb = packRgb(20, 20, 24),
+        )
+
+        SubjectMaskMath.applySubjectCutoutToTitlePixels(
+            basePixels = basePixels,
+            outPixels = outPixels,
+            overlayWidth = w,
+            overlayHeight = h,
+            mask = mask,
+            overlayRect = NormalizedOverlayRect(0f, 0f, 1f, 1f),
+            shadowConfig = shadowConfig,
+        )
+
+        // Inside person silhouette -> erased transparent
+        val insidePersonAlpha = (outPixels[50 * w + 40] ushr 24) and 0xFF
+        assertThat(insidePersonAlpha).isEqualTo(0)
+
+        // Just right of person (shadow side) -> visible AND darkened noticeably
+        val shadowSidePx = outPixels[50 * w + 53]
+        assertThat((shadowSidePx ushr 24) and 0xFF).isEqualTo(255)
+        val shadowSideR = (shadowSidePx ushr 16) and 0xFF
+        assertThat(shadowSideR).isLessThan(190)
+
+        // Far right (well outside person & shadow) -> untouched bright white
+        val farPx = outPixels[50 * w + 88]
+        assertThat((farPx ushr 16) and 0xFF).isEqualTo(240)
     }
 }

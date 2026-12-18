@@ -18,7 +18,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Replay
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
@@ -69,9 +72,13 @@ internal fun HookTitleControlsCard(
     onUpdateDuration: (Long) -> Unit,
     onUpdateFontSizeScale: (Float) -> Unit = {},
     onToggleBehindPerson: () -> Unit = {},
+    onToggleCastSubjectShadow: () -> Unit = {},
     onToggleMatchRoomLighting: () -> Unit = {},
+    onUpdateEntranceTransition: (HookTitleEntranceTransition) -> Unit = {},
+    onPreviewEntranceTransition: () -> Unit = {},
     onUpdateExitTransition: (HookTitleExitTransition) -> Unit = {},
     onPreviewExitTransition: () -> Unit = {},
+    onToggleDropMotionBlur: () -> Unit = {},
     proBadge: (@Composable () -> Unit)? = null,
 ) {
     var showCustomColorDialog by remember { mutableStateOf(false) }
@@ -352,6 +359,69 @@ internal fun HookTitleControlsCard(
                     }
                 }
 
+                // Entrance animation selector (Soft Fade default, or physical 3D Wall Snap / Word Pop)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Entrance animation",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        if (config.entranceTransition != HookTitleEntranceTransition.SOFT_FADE && config.isActive) {
+                            TextButton(
+                                onClick = onPreviewEntranceTransition,
+                                modifier = Modifier.height(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Replay,
+                                    contentDescription = "Replay entrance animation preview",
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = " Replay",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        HookTitleEntranceTransition.entries.forEach { transition ->
+                            FilterChip(
+                                selected = config.entranceTransition == transition,
+                                onClick = {
+                                    onUpdateEntranceTransition(transition)
+                                    if (transition != HookTitleEntranceTransition.SOFT_FADE) {
+                                        onPreviewEntranceTransition()
+                                    }
+                                },
+                                label = { Text(transition.label, style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                    if (config.entranceTransition == HookTitleEntranceTransition.WALL_SNAP) {
+                        Text(
+                            text = "Solid 3D letters swing magnetically onto the room wall with a subtle weight settle.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (config.entranceTransition == HookTitleEntranceTransition.WORD_POP) {
+                        Text(
+                            text = "Words punch onto the wall one by one in reading order with crisp 3D depth.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
                 // Exit animation selector (Soft Fade default, or solid 3D Peel & Drop)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
@@ -406,6 +476,56 @@ internal fun HookTitleControlsCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (config.dropMotionBlur) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.BlurOn,
+                                    contentDescription = null,
+                                    tint = if (config.dropMotionBlur) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Cinematic motion blur",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Adds subtle 180° shutter streaks as heavy letters accelerate downward.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = config.dropMotionBlur,
+                                    onCheckedChange = { onToggleDropMotionBlur() },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -423,39 +543,77 @@ internal fun HookTitleControlsCard(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Layers,
-                            contentDescription = null,
-                            tint = if (config.placeBehindPerson) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Place behind person (3D depth)",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Layers,
+                                contentDescription = null,
+                                tint = if (config.placeBehindPerson) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(18.dp),
                             )
-                            Text(
-                                text = "Masks you in front of the hook title during export — ideal when walking into frame.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Place behind person (3D depth)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Masks you in front of the hook title during export — ideal when walking into frame.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = config.placeBehindPerson,
+                                onCheckedChange = { onToggleBehindPerson() },
                             )
                         }
-                        Switch(
-                            checked = config.placeBehindPerson,
-                            onCheckedChange = { onToggleBehindPerson() },
-                        )
+                        if (config.placeBehindPerson) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 18.dp, end = 10.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Contrast,
+                                    contentDescription = null,
+                                    tint = if (config.castSubjectShadow) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Cast shadow onto letters",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Projects a soft directional shadow from your silhouette onto the 3D text behind you.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = config.castSubjectShadow,
+                                    onCheckedChange = { onToggleCastSubjectShadow() },
+                                )
+                            }
+                        }
                     }
                 }
 

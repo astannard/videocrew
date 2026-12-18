@@ -19,6 +19,8 @@ import com.uppergrades.videoprodpro.billing.ShotEditAllowance
 import com.uppergrades.videoprodpro.billing.TrialTimeSavedEstimator
 import com.uppergrades.videoprodpro.camera.AssembledVideoResult
 import com.uppergrades.videoprodpro.camera.AssemblyInputClip
+import com.uppergrades.videoprodpro.camera.BackgroundAssemblyState
+import com.uppergrades.videoprodpro.camera.VideoAssemblyRequest
 import com.uppergrades.videoprodpro.data.AssembledVideoRecord
 import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
 import com.uppergrades.videoprodpro.data.IntroClip
@@ -47,6 +49,7 @@ import com.uppergrades.videoprodpro.domain.DriveFolder
 import com.uppergrades.videoprodpro.domain.DriveScriptCandidate
 import com.uppergrades.videoprodpro.domain.DriveSyncItemStatus
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
@@ -267,6 +270,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val analytics = container.proTrialAnalytics
     private val transitionCatalog = container.transitionCatalog
     private val sceneVideoAssembler = container.sceneVideoAssembler
+    private val videoAssemblyCoordinator = container.videoAssemblyCoordinator
     private val aiScriptService = AiScriptService(container.managedAiTransport)
     private val googleDriveAuthProvider = container.googleDriveAuthProvider
     private val googleDriveScriptImporter = container.googleDriveScriptImporter
@@ -364,12 +368,55 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
 
     private var cachedDriveAccessToken: String? = null
     private var driveSyncJob: Job? = null
-    private var assemblyJob: Job? = null
     private var aiStudioJob: Job? = null
     private var shotColorAnalysisJob: Job? = null
     private var shotTrimAnalysisJob: Job? = null
     private var cachedShotColorProfiles: Map<String, ShotColorProfile> = emptyMap()
     private var cachedShotAudioEnvelopes: Map<String, ClipAudioEnvelope> = emptyMap()
+
+    init {
+        viewModelScope.launch {
+            videoAssemblyCoordinator.state.collect { bgState ->
+                when (bgState) {
+                    is BackgroundAssemblyState.Running -> {
+                        _assemblyUiState.value = SceneAssemblyUiState.InProgress(
+                            sceneTitle = bgState.sceneTitle,
+                            stage = bgState.stage,
+                            progressFraction = bgState.progressFraction,
+                        )
+                    }
+                    is BackgroundAssemblyState.Completed -> {
+                        val existing = _assemblyUiState.value as? SceneAssemblyUiState.Completed
+                        val sameFile = existing?.result?.filePath == bgState.result.filePath
+                        _assemblyUiState.value = SceneAssemblyUiState.Completed(
+                            result = bgState.result,
+                            sceneIds = bgState.sceneIds,
+                            fileSizeBytes = bgState.fileSizeBytes,
+                            isExportedToPhotos = if (sameFile) existing.isExportedToPhotos else false,
+                            exportedMediaStoreUri = if (sameFile) existing.exportedMediaStoreUri else null,
+                            showMilestoneProNudge = bgState.showMilestoneProNudge,
+                            completedExportNumber = bgState.completedExportNumber,
+                        )
+                    }
+                    is BackgroundAssemblyState.Failed -> {
+                        if (_assemblyUiState.value is SceneAssemblyUiState.InProgress) {
+                            _assemblyUiState.value = SceneAssemblyUiState.Idle
+                        }
+                        _messages.tryEmit(bgState.message)
+                        videoAssemblyCoordinator.acknowledgeTerminalState()
+                    }
+                    BackgroundAssemblyState.Cancelled -> {
+                        if (_assemblyUiState.value is SceneAssemblyUiState.InProgress) {
+                            _assemblyUiState.value = SceneAssemblyUiState.Idle
+                        }
+                        _messages.tryEmit("Video assembly cancelled")
+                        videoAssemblyCoordinator.acknowledgeTerminalState()
+                    }
+                    BackgroundAssemblyState.Idle -> Unit
+                }
+            }
+        }
+    }
 
     fun importZipUri(uri: Uri) {
         viewModelScope.launch {
@@ -722,7 +769,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     HookTitleConfig.MAX_FONT_SIZE_SCALE,
                 ),
                 placeBehindPerson = saved.hookTitleBehindPerson,
+                castSubjectShadow = saved.hookTitleCastSubjectShadow,
+                entranceTransition = HookTitleEntranceTransition.fromKey(saved.hookTitleEntranceTransitionKey),
                 exitTransition = HookTitleExitTransition.fromKey(saved.hookTitleExitTransitionKey),
+                dropMotionBlur = saved.hookTitleDropMotionBlur,
                 matchRoomLighting = saved.hookTitleMatchRoomLighting,
             )
         } else {
@@ -1139,10 +1189,35 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun toggleHookTitleCastSubjectShadow() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                castSubjectShadow = !current.hookTitle.castSubjectShadow,
+            ),
+        )
+    }
+
+    fun updateHookTitleEntranceTransition(entranceTransition: HookTitleEntranceTransition) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(entranceTransition = entranceTransition),
+        )
+    }
+
     fun updateHookTitleExitTransition(exitTransition: HookTitleExitTransition) {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
         _assemblyUiState.value = current.copy(
             hookTitle = current.hookTitle.copy(exitTransition = exitTransition),
+        )
+    }
+
+    fun toggleHookTitleDropMotionBlur() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                dropMotionBlur = !current.hookTitle.dropMotionBlur,
+            ),
         )
     }
 
@@ -1234,7 +1309,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             hookTitleDurationMs = state.hookTitle.durationMs,
             hookTitleFontSizeScale = state.hookTitle.fontSizeScale,
             hookTitleBehindPerson = state.hookTitle.placeBehindPerson,
+            hookTitleCastSubjectShadow = state.hookTitle.castSubjectShadow,
+            hookTitleEntranceTransitionKey = state.hookTitle.entranceTransition.key,
             hookTitleExitTransitionKey = state.hookTitle.exitTransition.key,
+            hookTitleDropMotionBlur = state.hookTitle.dropMotionBlur,
             hookTitleMatchRoomLighting = state.hookTitle.matchRoomLighting,
             excludedSceneIds = state.shots.filterNot { it.included }.map { it.sceneId },
             customTrimsByTakeId = trimsByTakeId,
@@ -1469,98 +1547,28 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         exportSrt: Boolean = true,
     ) {
         val outputFile = takeStorageManager.createAssembledOutputFile(sceneGroupTitle)
-        val totalClips = clips.size +
-            (if (introClip != null) 1 else 0) +
-            (if (outroClip != null) 1 else 0)
-        _assemblyUiState.value = SceneAssemblyUiState.InProgress(
-            sceneTitle = sceneGroupTitle,
-            stage = "Preparing $totalClips ${if (totalClips == 1) "clip" else "clips"}…",
-            progressFraction = 0.02f,
+        videoAssemblyCoordinator.startAssembly(
+            VideoAssemblyRequest(
+                sceneGroupTitle = sceneGroupTitle,
+                sceneIds = sceneIds,
+                clips = clips,
+                outputFile = outputFile,
+                autoCropSilence = autoCropSilence,
+                cutTightness = cutTightness,
+                colorGrade = colorGrade,
+                matchColorAcrossShots = matchColorAcrossShots,
+                introClip = introClip,
+                outroClip = outroClip,
+                musicTrack = musicTrack,
+                musicVolume = musicVolume,
+                matchAudioLoudness = matchAudioLoudness,
+                windFilterEnabled = windFilterEnabled,
+                burnCaptions = burnCaptions,
+                hookTitle = hookTitle,
+                exportSrt = exportSrt,
+                hasStudioPolishPro = hasStudioPolishProNow(),
+            ),
         )
-
-        assemblyJob?.cancel()
-        assemblyJob = viewModelScope.launch {
-            try {
-                val result = sceneVideoAssembler.assembleScene(
-                    sceneTitle = sceneGroupTitle,
-                    clips = clips,
-                    outputFile = outputFile,
-                    autoCropSilence = autoCropSilence,
-                    cutTightness = cutTightness,
-                    colorGrade = colorGrade,
-                    matchColorAcrossShots = matchColorAcrossShots,
-                    introClip = introClip,
-                    outroClip = outroClip,
-                    musicTrack = musicTrack,
-                    musicVolume = musicVolume,
-                    matchAudioLoudness = matchAudioLoudness,
-                    windFilterEnabled = windFilterEnabled,
-                    burnCaptions = burnCaptions,
-                    hookTitle = hookTitle,
-                    exportSrt = exportSrt,
-                    onProgress = { p ->
-                        _assemblyUiState.value = SceneAssemblyUiState.InProgress(
-                            sceneTitle = sceneGroupTitle,
-                            stage = p.stage,
-                            progressFraction = p.progressFraction,
-                        )
-                    },
-                )
-                val fileSizeBytes = File(result.filePath).length().coerceAtLeast(0L)
-                if (sceneIds.isNotEmpty()) {
-                    sceneRepository.saveAssembledVideo(
-                        sceneIds = sceneIds,
-                        record = AssembledVideoRecord(
-                            filePath = result.filePath,
-                            displayName = result.displayName,
-                            sceneTitle = result.sceneTitle,
-                            durationMs = result.totalDurationMs,
-                            fileSizeBytes = fileSizeBytes,
-                            clipCount = result.clipCount,
-                            createdAtEpochMs = System.currentTimeMillis(),
-                            isExportedToPhotos = false,
-                            exportedMediaStoreUri = null,
-                            srtFilePath = result.srtFilePath,
-                            srtDisplayName = result.srtDisplayName,
-                            captionCount = result.captionCount,
-                        ),
-                    )
-                }
-                val exportCount = preferencesRepository.incrementCompletedAssembledExportsCount()
-                val currentSettings = preferencesRepository.getSettings()
-                val showMilestoneNudge = ProTrialPolicy.shouldShowExportMilestoneNudge(
-                    completedExportsCount = exportCount,
-                    nudgeDismissed = currentSettings.exportMilestoneNudgeDismissed,
-                    hasStudioPolishPro = hasStudioPolishProNow(),
-                )
-                _assemblyUiState.value = SceneAssemblyUiState.Completed(
-                    result = result,
-                    sceneIds = sceneIds,
-                    fileSizeBytes = fileSizeBytes,
-                    showMilestoneProNudge = showMilestoneNudge,
-                    completedExportNumber = exportCount,
-                )
-            } catch (_: CancellationException) {
-                _assemblyUiState.value = SceneAssemblyUiState.Idle
-                _messages.tryEmit("Video assembly cancelled")
-            } catch (e: Exception) {
-                Log.e("ScenesViewModel", "Scene video assembly failed", e)
-                _assemblyUiState.value = SceneAssemblyUiState.Idle
-                val rootCause = generateSequence<Throwable>(e.cause) { it.cause }
-                    .lastOrNull()
-                    ?.localizedMessage
-                    ?.takeIf { it.isNotBlank() && it != e.localizedMessage }
-                val detail = buildString {
-                    append(e.localizedMessage ?: "Unknown error")
-                    if (rootCause != null) {
-                        append(" (")
-                        append(rootCause)
-                        append(")")
-                    }
-                }
-                _messages.tryEmit("Assembly failed: $detail")
-            }
-        }
     }
 
     fun openSavedAssembledVideo(
@@ -1616,8 +1624,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelAssembly() {
-        assemblyJob?.cancel()
-        assemblyJob = null
+        videoAssemblyCoordinator.cancelAssembly()
         _assemblyUiState.value = SceneAssemblyUiState.Idle
     }
 
@@ -1647,6 +1654,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissAssembledVideo() {
+        videoAssemblyCoordinator.acknowledgeTerminalState()
         _assemblyUiState.value = SceneAssemblyUiState.Idle
     }
 
