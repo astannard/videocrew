@@ -43,6 +43,7 @@ import com.uppergrades.videoprodpro.domain.AiTone
 import com.uppergrades.videoprodpro.domain.ClipAudioEnvelope
 import com.uppergrades.videoprodpro.domain.ClipSilenceTrimmer
 import com.uppergrades.videoprodpro.domain.CutTightness
+import com.uppergrades.videoprodpro.domain.DetectedHorizontalLine
 import com.uppergrades.videoprodpro.domain.DriveApiException
 import com.uppergrades.videoprodpro.domain.DriveAuthResult
 import com.uppergrades.videoprodpro.domain.DriveFolder
@@ -51,8 +52,13 @@ import com.uppergrades.videoprodpro.domain.DriveSyncItemStatus
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
+import com.uppergrades.videoprodpro.domain.HookTitleExitTrigger
+import com.uppergrades.videoprodpro.domain.HookTitleLayoutMode
+import com.uppergrades.videoprodpro.domain.HookTitleLookPreset
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
+import com.uppergrades.videoprodpro.domain.HorizonLineDetector
+import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.domain.HookVariation
 import com.uppergrades.videoprodpro.domain.ManagedAiQuotaExceededException
 import com.uppergrades.videoprodpro.domain.ScriptMarkupParser
@@ -60,10 +66,13 @@ import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.ShotColorMatcher
 import com.uppergrades.videoprodpro.domain.ShotColorProfile
 import com.uppergrades.videoprodpro.domain.ShotSplitMergeHelper
+import com.uppergrades.videoprodpro.domain.SubjectMaskExtractor
 import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
 import com.uppergrades.videoprodpro.domain.TransitionVarietyReport
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
 import com.uppergrades.videoprodpro.domain.VpmlShotEditor
+import com.uppergrades.videoprodpro.domain.WalkOutDirection
+import com.uppergrades.videoprodpro.domain.WalkOutMath
 import com.uppergrades.videoprodpro.domain.ZipScriptImporter
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -139,6 +148,11 @@ sealed interface SceneAssemblyUiState {
         val windFilterEnabled: Boolean = false,
         val burnCaptions: Boolean = false,
         val hookTitle: HookTitleConfig = HookTitleConfig(),
+        val detectedHorizonLines: List<DetectedHorizontalLine> = emptyList(),
+        val isDetectingHorizonLines: Boolean = false,
+        val detectedWalkOutMs: Long? = null,
+        val walkOutDirection: WalkOutDirection = WalkOutDirection.NONE,
+        val isDetectingWalkOut: Boolean = false,
         val showProPolishExportPrompt: Boolean = false,
     ) : SceneAssemblyUiState {
         val proPolishSummary: com.uppergrades.videoprodpro.billing.AssemblyProPolishSummary
@@ -351,6 +365,9 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private val _assemblyUiState = MutableStateFlow<SceneAssemblyUiState>(SceneAssemblyUiState.Idle)
     val assemblyUiState: StateFlow<SceneAssemblyUiState> = _assemblyUiState.asStateFlow()
 
+    private val _isAssemblyMinimized = MutableStateFlow(false)
+    val isAssemblyMinimized: StateFlow<Boolean> = _isAssemblyMinimized.asStateFlow()
+
     private val _aiStudioState = MutableStateFlow(AiStudioUiState())
     val aiStudioState: StateFlow<AiStudioUiState> = _aiStudioState.asStateFlow()
 
@@ -371,6 +388,8 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private var aiStudioJob: Job? = null
     private var shotColorAnalysisJob: Job? = null
     private var shotTrimAnalysisJob: Job? = null
+    private var horizonDetectionJob: Job? = null
+    private var walkOutDetectionJob: Job? = null
     private var cachedShotColorProfiles: Map<String, ShotColorProfile> = emptyMap()
     private var cachedShotAudioEnvelopes: Map<String, ClipAudioEnvelope> = emptyMap()
 
@@ -399,6 +418,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     is BackgroundAssemblyState.Failed -> {
+                        _isAssemblyMinimized.value = false
                         if (_assemblyUiState.value is SceneAssemblyUiState.InProgress) {
                             _assemblyUiState.value = SceneAssemblyUiState.Idle
                         }
@@ -406,6 +426,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                         videoAssemblyCoordinator.acknowledgeTerminalState()
                     }
                     BackgroundAssemblyState.Cancelled -> {
+                        _isAssemblyMinimized.value = false
                         if (_assemblyUiState.value is SceneAssemblyUiState.InProgress) {
                             _assemblyUiState.value = SceneAssemblyUiState.Idle
                         }
@@ -670,6 +691,20 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         return validTakes.firstOrNull { it.isFavorite } ?: validTakes.firstOrNull()
     }
 
+    fun openAssemblyOptionsForSceneId(sceneId: String) {
+        val allScenes = scenes.value
+        if (allScenes.isEmpty()) return
+        val group = ScriptReaderFormatter.resolveSceneGroup(allScenes, sceneId)
+        val targetScenes = group.shots.ifEmpty {
+            listOfNotNull(allScenes.firstOrNull { it.id == sceneId })
+        }
+        if (targetScenes.isEmpty()) return
+        openAssemblyOptions(
+            sceneGroupTitle = group.title,
+            scenesToAssemble = targetScenes,
+        )
+    }
+
     fun openAssemblyOptions(
         sceneGroupTitle: String,
         scenesToAssemble: List<Scene>,
@@ -751,19 +786,34 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             null
         }
+        val sceneDefaultHookText = scenesToAssemble.firstNotNullOfOrNull { shot ->
+            shot.defaultHookText?.trim()?.takeIf { it.isNotEmpty() }
+        }
         val restoredHookTitle = if (saved != null) {
             HookTitleConfig(
                 enabled = saved.hookTitleEnabled,
                 text = saved.hookTitleText
-                    .ifBlank { sceneGroupTitle.trim() }
+                    .ifBlank { sceneDefaultHookText ?: sceneGroupTitle.trim() }
                     .take(HookTitleConfig.MAX_CHARS),
                 textColorArgb = saved.hookTitleColorArgb,
                 style = HookTitleStyle.fromKey(saved.hookTitleStyleKey),
+                layoutMode = HookTitleLayoutMode.fromKey(saved.hookTitleLayoutModeKey),
                 position = HookTitlePosition.fromKey(saved.hookTitlePositionKey),
+                horizonLineYFraction = saved.hookTitleHorizonYFraction?.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_Y_FRACTION,
+                    HookTitleConfig.MAX_HORIZON_Y_FRACTION,
+                ),
+                horizonLineTiltDeg = saved.hookTitleHorizonTiltDeg.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_TILT_DEG,
+                    HookTitleConfig.MAX_HORIZON_TILT_DEG,
+                ),
+                clipBehindHorizonLine = saved.hookTitleClipBehindHorizon,
                 durationMs = saved.hookTitleDurationMs.coerceIn(
                     HookTitleConfig.MIN_DURATION_MS,
                     HookTitleConfig.MAX_DURATION_MS,
                 ),
+                exitTrigger = HookTitleExitTrigger.fromKey(saved.hookTitleExitTriggerKey),
+                walkOutTriggerMs = saved.hookTitleWalkOutTriggerMs,
                 fontSizeScale = saved.hookTitleFontSizeScale.coerceIn(
                     HookTitleConfig.MIN_FONT_SIZE_SCALE,
                     HookTitleConfig.MAX_FONT_SIZE_SCALE,
@@ -777,8 +827,8 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             )
         } else {
             HookTitleConfig(
-                enabled = false,
-                text = sceneGroupTitle.trim().take(HookTitleConfig.MAX_CHARS),
+                enabled = !sceneDefaultHookText.isNullOrBlank(),
+                text = (sceneDefaultHookText ?: sceneGroupTitle.trim()).take(HookTitleConfig.MAX_CHARS),
                 textColorArgb = currentSettings.defaultHookTitleColorArgb,
                 style = HookTitleStyle.fromKey(currentSettings.defaultHookTitleStyle),
                 position = HookTitlePosition.UPPER,
@@ -787,6 +837,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
         cachedShotColorProfiles = emptyMap()
         cachedShotAudioEnvelopes = emptyMap()
+        horizonDetectionJob?.cancel()
+        horizonDetectionJob = null
+        walkOutDetectionJob?.cancel()
+        walkOutDetectionJob = null
         _assemblyUiState.value = SceneAssemblyUiState.Configuring(
             sceneTitle = sceneGroupTitle,
             shots = options,
@@ -816,6 +870,13 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             hookTitle = restoredHookTitle,
             showProPolishExportPrompt = false,
         )
+
+        if (restoredHookTitle.isHorizonAligned) {
+            detectHorizonLinesForFirstShot(autoSnap = restoredHookTitle.horizonLineYFraction == null)
+        }
+        if (restoredHookTitle.usesWalkOutExit) {
+            detectWalkOutForFirstShot(autoApplyTrigger = restoredHookTitle.walkOutTriggerMs == null)
+        }
 
         shotColorAnalysisJob?.cancel()
         if (shouldAnalyzeColors) {
@@ -855,6 +916,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     shots = latest.shots,
                     envelopes = envelopesBySceneId,
                     cutTightness = latest.cutTightness,
+                    protectFirstShotTail = latest.hookTitle.usesWalkOutExit,
                 ),
                 isAnalyzingTrims = false,
             )
@@ -865,23 +927,32 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         shots: List<AssemblyShotOption>,
         envelopes: Map<String, ClipAudioEnvelope>,
         cutTightness: CutTightness,
-    ): List<AssemblyShotOption> = shots.map { shot ->
-        val envelope = envelopes[shot.sceneId]
-        if (envelope != null && envelope.totalDurationMs > 0L) {
-            val detected = ClipSilenceTrimmer.computeTrimRange(
-                envelope = envelope,
-                startHoldSeconds = shot.startHoldSeconds,
-                endHoldSeconds = shot.endHoldSeconds,
-                cutTightness = cutTightness,
-            )
-            val protectedStartMs = if (shot.walkInLeadInMs > 0L) 0L else detected.startMs
-            shot.copy(
-                durationMs = detected.totalDurationMs,
-                autoTrimStartMs = protectedStartMs,
-                autoTrimEndMs = detected.endMs,
-            )
-        } else {
-            shot
+        protectFirstShotTail: Boolean = false,
+    ): List<AssemblyShotOption> {
+        val firstIncludedSceneId = shots.firstOrNull { it.included }?.sceneId ?: shots.firstOrNull()?.sceneId
+        return shots.map { shot ->
+            val envelope = envelopes[shot.sceneId]
+            if (envelope != null && envelope.totalDurationMs > 0L) {
+                val detected = ClipSilenceTrimmer.computeTrimRange(
+                    envelope = envelope,
+                    startHoldSeconds = shot.startHoldSeconds,
+                    endHoldSeconds = shot.endHoldSeconds,
+                    cutTightness = cutTightness,
+                )
+                val protectedStartMs = if (shot.walkInLeadInMs > 0L) 0L else detected.startMs
+                val protectedEndMs = if (protectFirstShotTail && shot.sceneId == firstIncludedSceneId) {
+                    detected.totalDurationMs
+                } else {
+                    detected.endMs
+                }
+                shot.copy(
+                    durationMs = detected.totalDurationMs,
+                    autoTrimStartMs = protectedStartMs,
+                    autoTrimEndMs = protectedEndMs,
+                )
+            } else {
+                shot
+            }
         }
     }
 
@@ -898,6 +969,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 shots = current.shots,
                 envelopes = cachedShotAudioEnvelopes,
                 cutTightness = tightness,
+                protectFirstShotTail = current.hookTitle.usesWalkOutExit,
             )
         } else {
             current.shots
@@ -1149,22 +1221,234 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun updateHookTitleLayoutMode(layoutMode: HookTitleLayoutMode) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(layoutMode = layoutMode),
+        )
+    }
+
     fun updateHookTitlePosition(position: HookTitlePosition) {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
         _assemblyUiState.value = current.copy(
             hookTitle = current.hookTitle.copy(position = position),
         )
+        if (position == HookTitlePosition.HORIZON) {
+            if (current.detectedHorizonLines.isEmpty()) {
+                detectHorizonLinesForFirstShot(autoSnap = current.hookTitle.horizonLineYFraction == null)
+            } else if (current.hookTitle.horizonLineYFraction == null) {
+                val first = current.detectedHorizonLines.first()
+                _assemblyUiState.value = (_assemblyUiState.value as? SceneAssemblyUiState.Configuring)?.copy(
+                    hookTitle = current.hookTitle.copy(
+                        position = position,
+                        horizonLineYFraction = first.yFraction,
+                        horizonLineTiltDeg = first.tiltDeg,
+                    ),
+                ) ?: return
+            }
+        }
+    }
+
+    fun selectDetectedHorizonLine(candidate: DetectedHorizontalLine) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                position = HookTitlePosition.HORIZON,
+                horizonLineYFraction = candidate.yFraction.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_Y_FRACTION,
+                    HookTitleConfig.MAX_HORIZON_Y_FRACTION,
+                ),
+                horizonLineTiltDeg = candidate.tiltDeg.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_TILT_DEG,
+                    HookTitleConfig.MAX_HORIZON_TILT_DEG,
+                ),
+            ),
+        )
+    }
+
+    fun updateHookTitleHorizonY(yFraction: Float) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                position = HookTitlePosition.HORIZON,
+                horizonLineYFraction = yFraction.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_Y_FRACTION,
+                    HookTitleConfig.MAX_HORIZON_Y_FRACTION,
+                ),
+            ),
+        )
+    }
+
+    fun updateHookTitleHorizonTilt(tiltDeg: Float) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val snapped = if (kotlin.math.abs(tiltDeg) < 0.2f) 0f else tiltDeg
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                position = HookTitlePosition.HORIZON,
+                horizonLineTiltDeg = snapped.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_TILT_DEG,
+                    HookTitleConfig.MAX_HORIZON_TILT_DEG,
+                ),
+            ),
+        )
+    }
+
+    fun toggleHookTitleClipBehindHorizon() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                clipBehindHorizonLine = !current.hookTitle.clipBehindHorizonLine,
+            ),
+        )
     }
 
     fun updateHookTitleDuration(durationMs: Long) {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val wasWalkOut = current.hookTitle.usesWalkOutExit
+        val updatedShots = if (wasWalkOut && cachedShotAudioEnvelopes.isNotEmpty()) {
+            applyCutTightnessToShots(
+                shots = current.shots,
+                envelopes = cachedShotAudioEnvelopes,
+                cutTightness = current.cutTightness,
+                protectFirstShotTail = false,
+            )
+        } else {
+            current.shots
+        }
         _assemblyUiState.value = current.copy(
+            shots = updatedShots,
             hookTitle = current.hookTitle.copy(
+                exitTrigger = HookTitleExitTrigger.FIXED_TIMER,
                 durationMs = durationMs.coerceIn(
                     HookTitleConfig.MIN_DURATION_MS,
                     HookTitleConfig.MAX_DURATION_MS,
                 ),
             ),
+        )
+    }
+
+    fun selectHookTitleWalkOutExit() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val nextExitTransition = if (current.hookTitle.exitTransition == HookTitleExitTransition.FADE) {
+            HookTitleExitTransition.UNSTICK_DROP
+        } else {
+            current.hookTitle.exitTransition
+        }
+        val updatedShots = if (cachedShotAudioEnvelopes.isNotEmpty()) {
+            applyCutTightnessToShots(
+                shots = current.shots,
+                envelopes = cachedShotAudioEnvelopes,
+                cutTightness = current.cutTightness,
+                protectFirstShotTail = true,
+            )
+        } else {
+            current.shots
+        }
+        _assemblyUiState.value = current.copy(
+            shots = updatedShots,
+            hookTitle = current.hookTitle.copy(
+                exitTrigger = HookTitleExitTrigger.ON_WALK_OUT,
+                exitTransition = nextExitTransition,
+            ),
+        )
+        if (current.detectedWalkOutMs == null && !current.isDetectingWalkOut) {
+            detectWalkOutForFirstShot(autoApplyTrigger = current.hookTitle.walkOutTriggerMs == null)
+        }
+    }
+
+    fun updateHookTitleWalkOutTriggerMs(triggerMs: Long) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val firstShot = current.shots.firstOrNull { it.included } ?: current.shots.firstOrNull()
+        val maxTrigger = (firstShot?.durationMs?.minus(300L) ?: HookTitleConfig.MAX_WALK_OUT_DURATION_MS)
+            .coerceAtLeast(1_500L)
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                exitTrigger = HookTitleExitTrigger.ON_WALK_OUT,
+                walkOutTriggerMs = triggerMs.coerceIn(1_000L, maxTrigger),
+            ),
+        )
+    }
+
+    private fun detectHorizonLinesForFirstShot(autoSnap: Boolean) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val firstShot = current.shots.firstOrNull { it.included } ?: current.shots.firstOrNull() ?: return
+        horizonDetectionJob?.cancel()
+        _assemblyUiState.value = current.copy(isDetectingHorizonLines = true)
+        horizonDetectionJob = viewModelScope.launch {
+            val file = File(firstShot.filePath)
+            val sampleMs = firstShot.effectiveTrimStartMs.coerceAtLeast(0L)
+            val candidates = withContext(Dispatchers.Default) {
+                val mask = SubjectMaskExtractor(getApplication()).extractSinglePreviewMask(
+                    videoFile = file,
+                    timeMs = sampleMs,
+                )
+                HorizonLineDetector.detectFromVideo(
+                    videoFile = file,
+                    sampleTimeMs = sampleMs,
+                    personMask = mask,
+                )
+            }
+            val latest = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return@launch
+            val autoApplied = autoSnap && latest.hookTitle.horizonLineYFraction == null
+            val firstCandidate = candidates.firstOrNull()
+            val snappedY = if (autoApplied) {
+                firstCandidate?.yFraction ?: HookTitleConfig.DEFAULT_HORIZON_Y_FRACTION
+            } else {
+                latest.hookTitle.horizonLineYFraction
+            }
+            val snappedTilt = if (autoApplied && firstCandidate != null) {
+                firstCandidate.tiltDeg
+            } else {
+                latest.hookTitle.horizonLineTiltDeg
+            }
+            _assemblyUiState.value = latest.copy(
+                detectedHorizonLines = candidates,
+                isDetectingHorizonLines = false,
+                hookTitle = latest.hookTitle.copy(
+                    horizonLineYFraction = snappedY,
+                    horizonLineTiltDeg = snappedTilt,
+                ),
+            )
+        }
+    }
+
+    private fun detectWalkOutForFirstShot(autoApplyTrigger: Boolean) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val firstShot = current.shots.firstOrNull { it.included } ?: current.shots.firstOrNull() ?: return
+        walkOutDetectionJob?.cancel()
+        _assemblyUiState.value = current.copy(isDetectingWalkOut = true)
+        walkOutDetectionJob = viewModelScope.launch {
+            val file = File(firstShot.filePath)
+            val startMs = firstShot.effectiveTrimStartMs.coerceAtLeast(0L)
+            val result = withContext(Dispatchers.Default) {
+                SubjectMaskExtractor(getApplication()).detectWalkOut(
+                    videoFile = file,
+                    clipTrimStartMs = startMs,
+                    clipTrimEndMs = null,
+                )
+            }
+            val latest = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return@launch
+            val fallbackMs = WalkOutMath.resolveFallbackTriggerMs(
+                clipDurationMs = result.clipDurationMs.takeIf { it > 0L } ?: firstShot.durationMs,
+            )
+            val resolvedTrigger = if (autoApplyTrigger && latest.hookTitle.walkOutTriggerMs == null) {
+                result.walkOutStartMs ?: fallbackMs
+            } else {
+                latest.hookTitle.walkOutTriggerMs
+            }
+            _assemblyUiState.value = latest.copy(
+                detectedWalkOutMs = result.walkOutStartMs,
+                walkOutDirection = result.direction,
+                isDetectingWalkOut = false,
+                hookTitle = latest.hookTitle.copy(walkOutTriggerMs = resolvedTrigger),
+            )
+        }
+    }
+
+    fun applyHookTitlePreset(preset: HookTitleLookPreset) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = preset.applyTo(current.hookTitle),
         )
     }
 
@@ -1314,6 +1598,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             hookTitleExitTransitionKey = state.hookTitle.exitTransition.key,
             hookTitleDropMotionBlur = state.hookTitle.dropMotionBlur,
             hookTitleMatchRoomLighting = state.hookTitle.matchRoomLighting,
+            hookTitleLayoutModeKey = state.hookTitle.layoutMode.key,
+            hookTitleHorizonYFraction = state.hookTitle.horizonLineYFraction,
+            hookTitleHorizonTiltDeg = state.hookTitle.horizonLineTiltDeg,
+            hookTitleClipBehindHorizon = state.hookTitle.clipBehindHorizonLine,
+            hookTitleExitTriggerKey = state.hookTitle.exitTrigger.key,
+            hookTitleWalkOutTriggerMs = state.hookTitle.walkOutTriggerMs,
             excludedSceneIds = state.shots.filterNot { it.included }.map { it.sceneId },
             customTrimsByTakeId = trimsByTakeId,
         )
@@ -1324,6 +1614,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         shotColorAnalysisJob = null
         shotTrimAnalysisJob?.cancel()
         shotTrimAnalysisJob = null
+        horizonDetectionJob?.cancel()
+        horizonDetectionJob = null
+        walkOutDetectionJob?.cancel()
+        walkOutDetectionJob = null
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring
         if (current != null) {
             val sceneIds = current.shots.map { it.sceneId }
@@ -1381,6 +1675,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         shotColorAnalysisJob = null
         shotTrimAnalysisJob?.cancel()
         shotTrimAnalysisJob = null
+        horizonDetectionJob?.cancel()
+        horizonDetectionJob = null
+        walkOutDetectionJob?.cancel()
+        walkOutDetectionJob = null
 
         val sceneIds = current.shots.map { it.sceneId }
         val flagsBySceneId = current.shots.associate { it.sceneId to it.preserveSilence }
@@ -1427,7 +1725,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val shouldMatchColors = applyProPolish && current.matchColorAcrossShots && selectedShots.size >= 2
-        val clips = selectedShots.map { shot ->
+        val clips = selectedShots.mapIndexed { shotIdx, shot ->
             AssemblyInputClip(
                 file = File(shot.filePath),
                 title = shot.title,
@@ -1436,6 +1734,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 endHoldSeconds = shot.endHoldSeconds,
                 preserveSilence = shot.preserveSilence,
                 walkInLeadInMs = shot.walkInLeadInMs,
+                protectTrailingWalkOut = shotIdx == 0 &&
+                    applyProPolish &&
+                    current.hookTitle.isActive &&
+                    current.hookTitle.usesWalkOutExit,
                 explicitTrimStartMs = shot.customTrimStartMs,
                 explicitTrimEndMs = shot.customTrimEndMs,
                 shotColorCorrection = if (shouldMatchColors) {
@@ -1546,6 +1848,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         hookTitle: HookTitleConfig = HookTitleConfig(),
         exportSrt: Boolean = true,
     ) {
+        _isAssemblyMinimized.value = false
         val outputFile = takeStorageManager.createAssembledOutputFile(sceneGroupTitle)
         videoAssemblyCoordinator.startAssembly(
             VideoAssemblyRequest(
@@ -1571,6 +1874,45 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun minimizeAssembly() {
+        if (_assemblyUiState.value is SceneAssemblyUiState.InProgress ||
+            _assemblyUiState.value is SceneAssemblyUiState.Completed
+        ) {
+            _isAssemblyMinimized.value = true
+        }
+    }
+
+    fun expandAssembly() {
+        _isAssemblyMinimized.value = false
+    }
+
+    fun reopenAssemblyFromCompleted(
+        sceneTitle: String,
+        sceneIds: List<String>,
+    ) {
+        val allScenes = scenes.value
+        val idSet = sceneIds.toSet()
+        val matchedScenes = if (idSet.isNotEmpty()) {
+            allScenes.filter { it.id in idSet }
+        } else {
+            emptyList()
+        }
+        val targetScenes = matchedScenes.ifEmpty {
+            allScenes.filter { it.parentSceneTitle == sceneTitle || it.title == sceneTitle }
+        }
+        if (targetScenes.isEmpty()) {
+            _messages.tryEmit("Original shots are no longer available to re-assemble")
+            return
+        }
+        videoAssemblyCoordinator.acknowledgeTerminalState()
+        _isAssemblyMinimized.value = false
+        _assemblyUiState.value = SceneAssemblyUiState.Idle
+        openAssemblyOptions(
+            sceneGroupTitle = sceneTitle,
+            scenesToAssemble = targetScenes,
+        )
+    }
+
     fun openSavedAssembledVideo(
         sceneIds: List<String>,
         record: AssembledVideoRecord,
@@ -1584,6 +1926,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val srtPath = record.srtFilePath?.takeIf { File(it).exists() }
+        _isAssemblyMinimized.value = false
         _assemblyUiState.value = SceneAssemblyUiState.Completed(
             result = AssembledVideoResult(
                 filePath = record.filePath,
@@ -1611,6 +1954,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             val wasExported = (current as? SceneAssemblyUiState.Completed)?.isExportedToPhotos == true
             sceneRepository.deleteAssembledVideo(sceneIds)
             if (current is SceneAssemblyUiState.Completed) {
+                _isAssemblyMinimized.value = false
                 _assemblyUiState.value = SceneAssemblyUiState.Idle
             }
             _messages.tryEmit(
@@ -1624,6 +1968,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelAssembly() {
+        _isAssemblyMinimized.value = false
         videoAssemblyCoordinator.cancelAssembly()
         _assemblyUiState.value = SceneAssemblyUiState.Idle
     }
@@ -1654,6 +1999,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissAssembledVideo() {
+        _isAssemblyMinimized.value = false
         videoAssemblyCoordinator.acknowledgeTerminalState()
         _assemblyUiState.value = SceneAssemblyUiState.Idle
     }

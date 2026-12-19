@@ -170,6 +170,7 @@ Strict craft rules:
 
     private const val COMPACT_VPML_EXAMPLE = """---
 title: Focus Tip
+hook_title: STOP LOSING 10 MINUTES
 camera: front
 ---
 <shot id="1" title="Hook" zoom="1.0x">
@@ -186,6 +187,7 @@ camera: front
 
     private const val CLOUD_VPML_EXAMPLE = """---
 title: Why Exposure Locks Save Your Shoots
+hook_title: STOP FLICKERING VIDEO
 camera: front
 ---
 <shot id="1" title="Hook" zoom="1.0x">
@@ -244,7 +246,7 @@ camera: front
                     appendLine("## Pacing & Structure")
                     appendLine("- Output ONLY raw VPML (no markdown code fences, no intro or outro commentary).")
                     val voiceFmHint = request.voiceId?.takeIf { it.isNotBlank() }?.let { ", `voice: $it`" }.orEmpty()
-                    appendLine("- Start with YAML frontmatter containing a sharp, natural `title:`$voiceFmHint, and `camera: front`.")
+                    appendLine("- Start with YAML frontmatter containing a sharp, natural `title:`, a punchy 2–5 word (max 38 chars) on-screen opening `hook_title:` for Shot 1$voiceFmHint, and `camera: front`.")
                     appendLine("- Write $shotCount sequential `<shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\">` blocks.")
                     appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, fitting ${safeDuration}s at $safeWpm WPM).")
                     appendLine("- Story arc: Shot 1 = compelling specific hook paired with an intentional visual opening move (such as walking into camera, stepping into frame, or raising the subject into view) inside `<dir when=\"start\" ...>`; middle shots = crisp, concrete points with real examples/insights; final shot = memorable takeaway or natural CTA.")
@@ -270,7 +272,7 @@ camera: front
                     appendLine("You write spoken teleprompter scripts in VPML v1.1 for solo mobile video creators.")
                     appendLine("## Rules")
                     appendLine("- Output ONLY raw VPML (no markdown fences, no commentary).")
-                    appendLine("- Start with YAML frontmatter (title, camera: front).")
+                    appendLine("- Start with YAML frontmatter (title, a punchy 2-5 word on-screen hook_title, camera: front).")
                     appendLine("- Write $shotCount sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks.")
                     appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, ${safeDuration}s at $safeWpm WPM).")
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
@@ -294,6 +296,7 @@ camera: front
                 appendLine("## Rules")
                 appendLine("- Preserve the speaker's exact voice, meaning, and wording — only break into visual beats.")
                 appendLine("- Output ONLY raw VPML (no markdown fences or explanation).")
+                appendLine("- Include YAML frontmatter with `title:`, a punchy 2-5 word on-screen `hook_title:` for Shot 1, and `camera: front`.")
                 appendLine("- Split into sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks of ~${wordsPerShot} words each, breaking at natural thought boundaries.")
                 appendLine("- Add concise <dir when=\"start\" tone=\"${request.tone.directionTone}\"> cues (opening Shot 1 with a strong hook and an intentional visual move such as walking into camera or stepping into frame) and <hold sec=\"0.6\" end=\"true\" /> on the last shot.")
                 if (forCloud) {
@@ -479,10 +482,14 @@ object VpmlShotEditor {
         val defaultCamera = if (firstShot.initialCameraFront == false) "back" else "front"
         val resolvedVoiceId = voiceId?.takeIf { it.isNotBlank() }
             ?: shots.firstNotNullOfOrNull { it.voiceId?.takeIf { id -> id.isNotBlank() } }
+        val resolvedHookText = shots.firstNotNullOfOrNull {
+            it.defaultHookText?.trim()?.takeIf { text -> text.isNotEmpty() }
+        }
 
         return buildString {
             appendLine("---")
             appendLine("title: $cleanTitle")
+            resolvedHookText?.let { appendLine("hook_title: $it") }
             firstShot.topic?.takeIf { it.isNotBlank() }?.let { appendLine("topic: $it") }
             resolvedVoiceId?.let { appendLine("voice: $it") }
             appendLine("camera: $defaultCamera")
@@ -641,6 +648,93 @@ object VpmlSanitizer {
         return fallback.trim().ifBlank { "AI Generated Scene" }
     }
 
+    private val frontmatterBlockRegex = Regex("""^(\s*---\s*\r?\n)([\s\S]*?)(\r?\n---\s*(?:\r?\n|$))""")
+
+    /**
+     * Distills a short, punchy on-screen opening hook title (2–5 words, <= 38 chars) when an AI
+     * engine or offline director does not already supply an explicit `hook_title:` in frontmatter.
+     */
+    fun deriveDefaultHookTitle(
+        title: String,
+        shot1SpokenScript: String? = null,
+    ): String {
+        val cleanTitle = title
+            .replace(Regex("""^(?:scene|video|episode|part)\s*\d*\s*[:\-–—]\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""[\r\n]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .trim('"', '\'', '.', '!', '?')
+
+        fun compactWords(source: String, maxChars: Int = 36, maxWords: Int = 5): String {
+            val words = source.split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (words.isEmpty()) return ""
+            val sb = StringBuilder()
+            var count = 0
+            for (word in words) {
+                if (count >= maxWords) break
+                val nextLen = if (sb.isEmpty()) word.length else sb.length + 1 + word.length
+                if (nextLen > maxChars) break
+                if (sb.isNotEmpty()) sb.append(' ')
+                sb.append(word)
+                count++
+            }
+            return sb.toString().trim().trimEnd(',', ';', ':', '-')
+        }
+
+        val candidateFromTitle = compactWords(cleanTitle)
+        if (candidateFromTitle.length >= 4 &&
+            !candidateFromTitle.equals("Untitled Scene", ignoreCase = true) &&
+            !candidateFromTitle.equals("AI Generated Scene", ignoreCase = true) &&
+            !candidateFromTitle.equals("AI Script", ignoreCase = true) &&
+            !candidateFromTitle.equals("Creator Video", ignoreCase = true)
+        ) {
+            return candidateFromTitle.uppercase(Locale.US).take(HookTitleConfig.MAX_CHARS)
+        }
+
+        val firstClause = shot1SpokenScript
+            ?.replace(Regex("""[\r\n]+"""), " ")
+            ?.split(Regex("""[.!?—–]+"""))
+            ?.firstOrNull { it.isNotBlank() }
+            ?.trim()
+            .orEmpty()
+        val candidateFromShot = compactWords(firstClause)
+        if (candidateFromShot.isNotBlank()) {
+            return candidateFromShot.uppercase(Locale.US).take(HookTitleConfig.MAX_CHARS)
+        }
+        return "WATCH THIS FIRST"
+    }
+
+    /**
+     * Ensures a VPML script contains a clean `hook_title:` entry in its YAML frontmatter so every
+     * AI-scripted scene arrives in Assembly Studio with a ready-to-use default hook title.
+     */
+    fun ensureDefaultHookTitle(
+        vpml: String,
+        fallbackTitle: String,
+    ): String {
+        val shots = ScriptMarkupParser.parseMultiShot(vpml, fallbackSceneTitle = fallbackTitle)
+        val existingHook = shots.firstOrNull()?.parsedScript?.defaultHookText
+            ?: ScriptMarkupParser.parse(vpml).defaultHookText
+        if (!existingHook.isNullOrBlank()) return vpml
+
+        val resolvedTitle = extractTitle(vpml, fallbackTitle)
+        val shot1Spoken = shots.firstOrNull()?.parsedScript?.spokenScript
+            ?: ScriptMarkupParser.parse(vpml).spokenScript
+        val hookText = deriveDefaultHookTitle(resolvedTitle, shot1Spoken)
+        if (hookText.isBlank()) return vpml
+
+        val fmMatch = frontmatterBlockRegex.find(vpml)
+        return if (fmMatch != null) {
+            val open = fmMatch.groupValues[1]
+            val body = fmMatch.groupValues[2].trimEnd()
+            val close = fmMatch.groupValues[3]
+            val updatedFm = "$open$body\nhook_title: $hookText$close"
+            vpml.replaceRange(fmMatch.range, updatedFm)
+        } else {
+            "---\ntitle: $resolvedTitle\nhook_title: $hookText\ncamera: front\n---\n$vpml"
+        }
+    }
+
     fun ensureMultiShotVpml(
         rawOutput: String,
         fallbackTitle: String,
@@ -648,15 +742,18 @@ object VpmlSanitizer {
     ): String {
         val cleaned = cleanResponse(rawOutput)
         val shots = ScriptMarkupParser.parseMultiShot(cleaned, fallbackSceneTitle = fallbackTitle)
-        if (shots.isNotEmpty()) return cleaned
+        if (shots.isNotEmpty()) {
+            return ensureDefaultHookTitle(cleaned, fallbackTitle)
+        }
         // Model returned plain text without <shot> tags — auto-direct it cleanly so VPML always works.
-        return OfflineVpmlDirector.autoDirectIntoShots(
+        val directed = OfflineVpmlDirector.autoDirectIntoShots(
             title = fallbackTitle,
             rawScript = cleaned,
             tone = request.tone,
             targetWpm = request.targetWpm,
             targetSecondsPerCut = request.targetSecondsPerCut,
         )
+        return ensureDefaultHookTitle(directed, fallbackTitle)
     }
 }
 
@@ -1455,9 +1552,17 @@ object OfflineVpmlDirector {
         // Cycle 3 zoom presets (1.0x -> 1.5x -> 1.3x) so shot 1=1.0x, shot 2=1.5x and R8 never ping-pongs
         val zoomCycle = listOf("1.0x", "1.5x", "1.3x")
 
+        val defaultHookText = VpmlSanitizer.deriveDefaultHookTitle(
+            title = title,
+            shot1SpokenScript = shots.firstOrNull()?.second,
+        )
+
         val rawVpml = buildString {
             appendLine("---")
             appendLine("title: $title")
+            if (defaultHookText.isNotBlank()) {
+                appendLine("hook_title: $defaultHookText")
+            }
             appendLine("output: $safeSlug.mp4")
             appendLine("camera: front")
             appendLine("---")

@@ -9,10 +9,13 @@ import com.google.mlkit.vision.segmentation.Segmentation
 import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions
 import java.io.File
 import java.nio.ByteOrder
+import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.tasks.await
@@ -104,12 +107,26 @@ data class NormalizedOverlayRect(
  * Pure-JVM image masking math used by the zero-shader Behind-Person 3D Depth Cutout.
  */
 object SubjectMaskMath {
-    const val DEFAULT_EDGE_LOW = 0.22f
-    const val DEFAULT_EDGE_HIGH = 0.52f
+    const val DEFAULT_EDGE_LOW = 0.20f
+    const val DEFAULT_EDGE_HIGH = 0.48f
     const val DEFAULT_TEMPORAL_WEIGHT = 0.68f
     const val DEFAULT_ATTACK_WEIGHT = 0.85f
     const val DEFAULT_DECAY_WEIGHT = 0.62f
     const val MIN_PERSON_COVERAGE_FRACTION = 0.012f
+
+    /** Returns `true` when [confidence] contains fewer than [minCoverageFraction] strong person pixels. */
+    fun isEmptyRoom(
+        confidence: FloatArray,
+        strongThreshold: Float = 0.45f,
+        minCoverageFraction: Float = MIN_PERSON_COVERAGE_FRACTION,
+    ): Boolean {
+        if (confidence.isEmpty()) return true
+        var strongPixels = 0
+        for (v in confidence) {
+            if (v >= strongThreshold) strongPixels++
+        }
+        return (strongPixels.toFloat() / confidence.size.toFloat()) < minCoverageFraction
+    }
 
     /**
      * Suppresses tiny noise specks on empty-room frames (curtains/walls/lamps before the speaker
@@ -207,56 +224,339 @@ object SubjectMaskMath {
     }
 
     /**
-     * Heals small backlit confidence dips inside the person's head/shoulders (e.g. ceiling lamp
-     * flare) without bleeding into empty background walls or curtains.
+     * Color-safe joint-bilateral RGB edge refinement for uncertain foreground boundaries.
+     *
+     * Snaps sleeve/shirt pixels that match adjacent solid foreground colors cleanly into solid
+     * foreground, and suppresses dark/contrasting wall halos cleanly to `0f`—while NEVER eroding
+     * a bright white sleeve into background when the wall behind it happens to be a similar bright
+     * cream/off-white color.
      */
-    fun fillBacklitForegroundHoles(
+    fun refineMaskWithRgbEdges(
         confidence: FloatArray,
+        rgbPixels: IntArray?,
         width: Int,
         height: Int,
-        neighborThreshold: Float = 0.40f,
+        radius: Int = 2,
+        colorSigma: Float = 26f,
     ): FloatArray {
-        if (width < 3 || height < 3 || confidence.size < width * height) {
+        val total = width * height
+        if (rgbPixels == null || width < 3 || height < 3 ||
+            confidence.size < total || rgbPixels.size < total
+        ) {
             return confidence
         }
         val out = confidence.copyOf()
-        for (y in 1 until height - 1) {
+        val invTwoSigmaSq = 1f / (2f * colorSigma * colorSigma)
+        val safeRadius = radius.coerceIn(1, 3)
+
+        for (y in 0 until height) {
             val row = y * width
-            val rowAbove = row - width
-            val rowBelow = row + width
-            for (x in 1 until width - 1) {
+            val yMin = (y - safeRadius).coerceAtLeast(0)
+            val yMax = (y + safeRadius).coerceAtMost(height - 1)
+            for (x in 0 until width) {
                 val idx = row + x
-                val center = confidence[idx]
-                if (center >= 0.75f) continue
-                var strongCount = 0
-                var sum = 0f
-                val n0 = confidence[rowAbove + x - 1]
-                val n1 = confidence[rowAbove + x]
-                val n2 = confidence[rowAbove + x + 1]
-                val n3 = confidence[row + x - 1]
-                val n4 = confidence[row + x + 1]
-                val n5 = confidence[rowBelow + x - 1]
-                val n6 = confidence[rowBelow + x]
-                val n7 = confidence[rowBelow + x + 1]
-                if (n0 >= neighborThreshold) { strongCount++; sum += n0 }
-                if (n1 >= neighborThreshold) { strongCount++; sum += n1 }
-                if (n2 >= neighborThreshold) { strongCount++; sum += n2 }
-                if (n3 >= neighborThreshold) { strongCount++; sum += n3 }
-                if (n4 >= neighborThreshold) { strongCount++; sum += n4 }
-                if (n5 >= neighborThreshold) { strongCount++; sum += n5 }
-                if (n6 >= neighborThreshold) { strongCount++; sum += n6 }
-                if (n7 >= neighborThreshold) { strongCount++; sum += n7 }
-                // Only heal pixels surrounded on multiple sides by strong foreground
-                if (strongCount >= 4) {
-                    val healed = (sum / strongCount.toFloat()) * 0.94f
-                    if (healed > center) {
-                        out[idx] = healed.coerceIn(0f, 1f)
+                val centerConf = confidence[idx]
+                if (centerConf <= 0.08f || centerConf >= 0.92f) continue
+
+                val cPx = rgbPixels[idx]
+                val cR = (cPx ushr 16) and 0xFF
+                val cG = (cPx ushr 8) and 0xFF
+                val cB = cPx and 0xFF
+
+                val xMin = (x - safeRadius).coerceAtLeast(0)
+                val xMax = (x + safeRadius).coerceAtMost(width - 1)
+
+                var weightedSum = centerConf * 0.35f
+                var weightTotal = 0.35f
+                var fgSupport = 0f
+                var bgSupport = 0f
+
+                for (ny in yMin..yMax) {
+                    val nRow = ny * width
+                    for (nx in xMin..xMax) {
+                        if (nx == x && ny == y) continue
+                        val nIdx = nRow + nx
+                        val nConf = confidence[nIdx]
+                        val certainty = abs(nConf - 0.5f) * 2f
+                        if (certainty < 0.25f) continue
+
+                        val nPx = rgbPixels[nIdx]
+                        val dr = ((nPx ushr 16) and 0xFF) - cR
+                        val dg = ((nPx ushr 8) and 0xFF) - cG
+                        val db = (nPx and 0xFF) - cB
+                        val distSq = 0.30f * dr * dr + 0.59f * dg * dg + 0.11f * db * db
+                        val colorWeight = exp(-distSq * invTwoSigmaSq)
+                        val w = colorWeight * (0.25f + 0.75f * certainty)
+                        weightedSum += nConf * w
+                        weightTotal += w
+                        if (nConf >= 0.55f) {
+                            fgSupport += colorWeight
+                        } else if (nConf <= 0.20f) {
+                            bgSupport += colorWeight
+                        }
+                    }
+                }
+
+                if (weightTotal > 0.36f) {
+                    val proposed = (weightedSum / weightTotal).coerceIn(0f, 1f)
+                    // Protect white-on-white sleeves: only allow RGB refinement to pull a pixel
+                    // DOWN toward background when nearby background color decisively dominates over
+                    // nearby foreground color (e.g., a wall halo next to a contrasting shirt).
+                    out[idx] = if (proposed < centerConf && fgSupport > 0.18f && bgSupport <= fgSupport * 2.2f) {
+                        centerConf
+                    } else {
+                        proposed
                     }
                 }
             }
         }
         return out
     }
+
+    /**
+     * Fuses ML Kit person segmentation with a clean empty-room background reference plate when the
+     * camera is static (e.g., tripod walk-in shots).
+     *
+     * - Automatically compensates for phone auto-exposure / white-balance shifts when the speaker
+     *   enters the room, and safely becomes a no-op if the camera panned/moved (`medianBgDiff > 14`).
+     * - Rescues outstretched white sleeves, wrists, and hands where lightweight Selfie Segmentation
+     *   drops confidence, using both weak-ML-Kit boost and color-contiguous connected flood-fill.
+     * - Ignores background motion such as a playing TV because rescues are strictly anchored to
+     *   confident person pixels and color-matched sleeve/skin continuity.
+     */
+    fun fuseWithEmptyRoomBackground(
+        confidence: FloatArray,
+        frameRgb: IntArray?,
+        backgroundRgb: IntArray?,
+        width: Int,
+        height: Int,
+    ): FloatArray {
+        val total = width * height
+        if (frameRgb == null || backgroundRgb == null ||
+            width < 4 || height < 4 ||
+            confidence.size < total || frameRgb.size < total || backgroundRgb.size < total
+        ) {
+            return confidence
+        }
+
+        // 1. Estimate robust per-channel auto-exposure shift via MEDIAN over confident background
+        //    pixels so localized background changes (e.g., a playing TV screen!) never skew the
+        //    exposure offset or trick camera-stability detection into bailing out.
+        var bgCount = 0
+        val histDr = IntArray(511)
+        val histDg = IntArray(511)
+        val histDb = IntArray(511)
+        for (i in 0 until total) {
+            if (confidence[i] < 0.04f) {
+                val fPx = frameRgb[i]
+                val bPx = backgroundRgb[i]
+                val dr = (((fPx ushr 16) and 0xFF) - ((bPx ushr 16) and 0xFF)).coerceIn(-255, 255)
+                val dg = (((fPx ushr 8) and 0xFF) - ((bPx ushr 8) and 0xFF)).coerceIn(-255, 255)
+                val db = ((fPx and 0xFF) - (bPx and 0xFF)).coerceIn(-255, 255)
+                histDr[dr + 255]++
+                histDg[dg + 255]++
+                histDb[db + 255]++
+                bgCount++
+            }
+        }
+        if (bgCount < (total * 0.15f).roundToInt().coerceAtLeast(16)) {
+            return confidence
+        }
+        fun medianShift(hist: IntArray, count: Int): Float {
+            val half = count / 2
+            var acc = 0
+            for (bin in 0..510) {
+                acc += hist[bin]
+                if (acc >= half) return (bin - 255).toFloat()
+            }
+            return 0f
+        }
+        val gainDr = medianShift(histDr, bgCount).coerceIn(-40f, 40f)
+        val gainDg = medianShift(histDg, bgCount).coerceIn(-40f, 40f)
+        val gainDb = medianShift(histDb, bgCount).coerceIn(-40f, 40f)
+
+        // 2. Compute exposure-compensated per-pixel diff and check camera stability via 50th-percentile histogram
+        val diffFromBg = FloatArray(total)
+        val hist = IntArray(256)
+        for (i in 0 until total) {
+            val fPx = frameRgb[i]
+            val bPx = backgroundRgb[i]
+            val dr = abs((((fPx ushr 16) and 0xFF) - ((bPx ushr 16) and 0xFF)) - gainDr)
+            val dg = abs((((fPx ushr 8) and 0xFF) - ((bPx ushr 8) and 0xFF)) - gainDg)
+            val db = abs(((fPx and 0xFF) - (bPx and 0xFF)) - gainDb)
+            val d = (0.30f * dr + 0.59f * dg + 0.11f * db) + max(dr, max(dg, db)) * 0.35f
+            diffFromBg[i] = d
+            if (confidence[i] < 0.04f) {
+                hist[d.roundToInt().coerceIn(0, 255)]++
+            }
+        }
+        var acc = 0
+        var medianBgDiff = 255
+        val halfBg = bgCount / 2
+        for (bin in 0..255) {
+            acc += hist[bin]
+            if (acc >= halfBg) {
+                medianBgDiff = bin
+                break
+            }
+        }
+        // Camera panned or shifted significantly -> do not apply static background plate
+        if (medianBgDiff > 14) {
+            return confidence
+        }
+
+        val out = confidence.copyOf()
+
+        // 3. Rule A: Boost weak/moderate ML Kit person pixels strongly confirmed by background diff.
+        //    Rule C: Suppress faint ML Kit halo pixels that still match the unchanged empty room.
+        for (i in 0 until total) {
+            val c = out[i]
+            val d = diffFromBg[i]
+            if (c >= 0.05f && c < 0.88f && d >= 20f) {
+                val boost = 0.44f + 0.51f * smoothstep(20f, 48f, d)
+                if (boost > c) out[i] = boost.coerceIn(0f, 0.96f)
+            } else if (c > 0.02f && c < 0.46f && d < 7.5f) {
+                out[i] = (c * 0.25f).coerceIn(0f, 1f)
+            }
+        }
+
+        // 4. Rule B: Short-range (5px) color-contiguous sleeve/wrist/hand rescue connected to
+        //    confident person pixels. Bridges bites ML Kit drops on outstretched white sleeves
+        //    without ever jumping onto an unrelated background TV screen.
+        val maxColorDistSq = 36f * 36f
+        val dxs = intArrayOf(-1, 0, 1, -1, 1, -1, 0, 1)
+        val dys = intArrayOf(-1, -1, -1, 0, 0, 1, 1, 1)
+        repeat(5) {
+            var changed = false
+            val snapshot = out.copyOf()
+            for (y in 1 until height - 1) {
+                val row = y * width
+                for (x in 1 until width - 1) {
+                    val idx = row + x
+                    if (snapshot[idx] >= 0.65f) continue
+                    val d = diffFromBg[idx]
+                    if (d < 24f) continue
+
+                    val cPx = frameRgb[idx]
+                    val cR = (cPx ushr 16) and 0xFF
+                    val cG = (cPx ushr 8) and 0xFF
+                    val cB = cPx and 0xFF
+
+                    var bestNeighbor = 0f
+                    for (k in 0 until 8) {
+                        val nIdx = (y + dys[k]) * width + (x + dxs[k])
+                        val nConf = snapshot[nIdx]
+                        if (nConf < 0.62f) continue
+                        val nPx = frameRgb[nIdx]
+                        val dr = ((nPx ushr 16) and 0xFF) - cR
+                        val dg = ((nPx ushr 8) and 0xFF) - cG
+                        val db = (nPx and 0xFF) - cB
+                        val distSq = 0.30f * dr * dr + 0.59f * dg * dg + 0.11f * db * db
+                        if (distSq <= maxColorDistSq && nConf > bestNeighbor) {
+                            bestNeighbor = nConf
+                        }
+                    }
+                    if (bestNeighbor >= 0.62f) {
+                        val rescued = (0.78f + 0.14f * smoothstep(24f, 56f, d)).coerceAtMost(0.92f)
+                        if (rescued > out[idx]) {
+                            out[idx] = rescued
+                            changed = true
+                        }
+                    }
+                }
+            }
+            if (!changed) return out
+        }
+        return out
+    }
+
+    /**
+     * Heals small backlit or bright-white-clothing confidence dips inside the person's
+     * head/torso/sleeves—including narrow bites across thin outstretched forearms—without bleeding
+     * outward into empty background walls or curtains.
+     */
+    fun fillBacklitForegroundHoles(
+        confidence: FloatArray,
+        width: Int,
+        height: Int,
+        neighborThreshold: Float = 0.38f,
+        passes: Int = 2,
+    ): FloatArray {
+        if (width < 3 || height < 3 || confidence.size < width * height) {
+            return confidence
+        }
+        val safePasses = passes.coerceIn(1, 3)
+        var current = confidence
+        repeat(safePasses) {
+            val out = current.copyOf()
+            for (y in 1 until height - 1) {
+                val row = y * width
+                val rowAbove = row - width
+                val rowBelow = row + width
+                for (x in 1 until width - 1) {
+                    val idx = row + x
+                    val center = current[idx]
+                    if (center >= 0.78f) continue
+                    var strongCount = 0
+                    var sum = 0f
+                    val n0 = current[rowAbove + x - 1]
+                    val n1 = current[rowAbove + x]
+                    val n2 = current[rowAbove + x + 1]
+                    val n3 = current[row + x - 1]
+                    val n4 = current[row + x + 1]
+                    val n5 = current[rowBelow + x - 1]
+                    val n6 = current[rowBelow + x]
+                    val n7 = current[rowBelow + x + 1]
+                    if (n0 >= neighborThreshold) { strongCount++; sum += n0 }
+                    if (n1 >= neighborThreshold) { strongCount++; sum += n1 }
+                    if (n2 >= neighborThreshold) { strongCount++; sum += n2 }
+                    if (n3 >= neighborThreshold) { strongCount++; sum += n3 }
+                    if (n4 >= neighborThreshold) { strongCount++; sum += n4 }
+                    if (n5 >= neighborThreshold) { strongCount++; sum += n5 }
+                    if (n6 >= neighborThreshold) { strongCount++; sum += n6 }
+                    if (n7 >= neighborThreshold) { strongCount++; sum += n7 }
+
+                    // Also bridge narrow 1-3px bites across thin sleeves/wrists where confident
+                    // foreground sits on opposite sides (left+right or top+bottom).
+                    val leftStrong = max(n3, if (x >= 2) current[row + x - 2] else 0f)
+                    val rightStrong = max(n4, if (x + 2 < width) current[row + x + 2] else 0f)
+                    val upStrong = max(n1, if (y >= 2) current[rowAbove - width + x] else 0f)
+                    val downStrong = max(n6, if (y + 2 < height) current[rowBelow + width + x] else 0f)
+                    val horizBridge = leftStrong >= 0.48f && rightStrong >= 0.48f
+                    val vertBridge = upStrong >= 0.48f && downStrong >= 0.48f
+
+                    if (strongCount >= 4) {
+                        val healed = (sum / strongCount.toFloat()) * 0.94f
+                        if (healed > center) {
+                            out[idx] = healed.coerceIn(0f, 1f)
+                        }
+                    } else if (horizBridge || vertBridge) {
+                        val bridgeVal = when {
+                            horizBridge && vertBridge -> max(
+                                (leftStrong + rightStrong) * 0.48f,
+                                (upStrong + downStrong) * 0.48f,
+                            )
+                            horizBridge -> (leftStrong + rightStrong) * 0.46f
+                            else -> (upStrong + downStrong) * 0.46f
+                        }
+                        if (bridgeVal > center) {
+                            out[idx] = bridgeVal.coerceIn(0f, 1f)
+                        }
+                    }
+                }
+            }
+            current = out
+        }
+        return current
+    }
+
+    /**
+     * Sharpens bilinearly upscaled occlusion values right at full video resolution so curved
+     * silhouette edges remain smoothly anti-aliased (zero stair-stepping) while preserving
+     * outstretched arms and keeping white-clothing borders crisp.
+     */
+    fun sharpenCutoutOcclusion(rawOcclusion: Float): Float =
+        smoothstep(0.22f, 0.78f, rawOcclusion)
 
     /** Quantizes a smoothed `[0..1]` foreground confidence mask into soft-feathered 8-bit bytes. */
     fun quantizeFeatheredMask(
@@ -381,12 +681,12 @@ object SubjectMaskMath {
                     continue
                 }
                 val u = overlayRect.left + (x + 0.5f) * invW * spanU
-                val occlusion = mask.sampleBilinearNormalized(u, v)
-                if (occlusion >= 0.996f) {
+                val occlusion = sharpenCutoutOcclusion(mask.sampleBilinearNormalized(u, v))
+                if (occlusion >= 0.985f) {
                     outPixels[idx] = pixel and 0x00FFFFFF
                     continue
                 }
-                val newAlpha = if (occlusion <= 0.004f) {
+                val newAlpha = if (occlusion <= 0.008f) {
                     baseAlpha
                 } else {
                     (baseAlpha * (1f - occlusion)).roundToInt().coerceIn(0, 255)
@@ -430,6 +730,221 @@ object SubjectMaskMath {
     }
 }
 
+enum class WalkOutDirection(val label: String) {
+    NONE("End of shot"),
+    LEFT("Walking left"),
+    RIGHT("Walking right"),
+    BACK("Stepping back"),
+}
+
+data class SubjectPresenceSample(
+    val timeMs: Long,
+    val coverageFraction: Float,
+    val centroidXNorm: Float,
+    val leftEdgeTouchFraction: Float,
+    val rightEdgeTouchFraction: Float,
+)
+
+data class WalkOutDetectionResult(
+    val walkOutStartMs: Long?,
+    val direction: WalkOutDirection,
+    val confidence: Float,
+    val clipDurationMs: Long,
+) {
+    val detected: Boolean
+        get() = walkOutStartMs != null && direction != WalkOutDirection.NONE
+}
+
+/**
+ * Pure-JVM motion/presence analyzer that detects the exact moment the speaker begins walking out
+ * of frame at the end of Shot 1 so the 3D Hook Title holds steady while speaking and collapses
+ * right as they step out of scene.
+ */
+object WalkOutMath {
+    private const val FOREGROUND_THRESHOLD = 0.50f
+    private const val PRESENT_COVERAGE_MIN = 0.06f
+    private const val EMPTY_COVERAGE_MAX = 0.045f
+
+    fun extractSample(
+        timeMs: Long,
+        confidence: FloatArray,
+        width: Int,
+        height: Int,
+    ): SubjectPresenceSample {
+        val total = width * height
+        if (width <= 0 || height <= 0 || confidence.size < total) {
+            return SubjectPresenceSample(timeMs, 0f, 0.5f, 0f, 0f)
+        }
+        val edgeBandCols = max(2, (width * 0.07f).roundToInt())
+        var fgCount = 0
+        var sumX = 0.0
+        var leftTouchCount = 0
+        var rightTouchCount = 0
+        val edgeBandTotal = edgeBandCols * height
+
+        for (y in 0 until height) {
+            val rowOff = y * width
+            for (x in 0 until width) {
+                if (confidence[rowOff + x] >= FOREGROUND_THRESHOLD) {
+                    fgCount++
+                    sumX += x.toDouble()
+                    if (x < edgeBandCols) leftTouchCount++
+                    if (x >= width - edgeBandCols) rightTouchCount++
+                }
+            }
+        }
+
+        val coverage = (fgCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+        val centroidX = if (fgCount > 0) {
+            ((sumX / fgCount.toDouble()) / width.toDouble()).toFloat().coerceIn(0f, 1f)
+        } else {
+            0.5f
+        }
+        val leftTouch = (leftTouchCount.toFloat() / edgeBandTotal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        val rightTouch = (rightTouchCount.toFloat() / edgeBandTotal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        return SubjectPresenceSample(
+            timeMs = timeMs,
+            coverageFraction = coverage,
+            centroidXNorm = centroidX,
+            leftEdgeTouchFraction = leftTouch,
+            rightEdgeTouchFraction = rightTouch,
+        )
+    }
+
+    fun detectWalkOut(
+        samples: List<SubjectPresenceSample>,
+        clipDurationMs: Long,
+    ): WalkOutDetectionResult {
+        if (samples.size < 5 || clipDurationMs < 1_500L) {
+            return WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, clipDurationMs)
+        }
+        val ordered = samples.sortedBy { it.timeMs }
+        val firstPresentIdx = ordered.indexOfFirst { it.coverageFraction >= PRESENT_COVERAGE_MIN }
+        if (firstPresentIdx < 0 || firstPresentIdx >= ordered.size - 3) {
+            return WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, clipDurationMs)
+        }
+
+        // Establish the speaker's steady-state baseline from the core speaking segment
+        // (after walk-in, excluding the final 30% where walk-out normally happens).
+        val coreEndIdx = max(firstPresentIdx + 2, ((ordered.size - 1) * 0.68f).roundToInt())
+            .coerceAtMost(ordered.size - 2)
+        val baselineSamples = ordered.subList(firstPresentIdx, coreEndIdx + 1)
+            .filter { it.coverageFraction >= PRESENT_COVERAGE_MIN }
+        if (baselineSamples.size < 2) {
+            return WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, clipDurationMs)
+        }
+
+        val sortedCov = baselineSamples.map { it.coverageFraction }.sorted()
+        val sortedCx = baselineSamples.map { it.centroidXNorm }.sorted()
+        val baseCoverage = sortedCov[sortedCov.size / 2]
+        val baseCentroidX = sortedCx[sortedCx.size / 2]
+        if (baseCoverage < PRESENT_COVERAGE_MIN) {
+            return WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, clipDurationMs)
+        }
+
+        // Confirm an actual walk-out happens toward the tail of the shot
+        val tailStartIdx = max(firstPresentIdx + 2, (ordered.size * 0.55f).roundToInt())
+            .coerceAtMost(ordered.size - 1)
+        var exitConfirmIdx = -1
+        var bestExitStrength = 0f
+        var exitDeltaXSum = 0f
+        var exitDeltaXCount = 0
+        var maxLeftTouch = 0f
+        var maxRightTouch = 0f
+
+        for (i in tailStartIdx until ordered.size) {
+            val s = ordered[i]
+            val covDropFrac = ((baseCoverage - s.coverageFraction) / baseCoverage).coerceIn(0f, 1f)
+            val dx = s.centroidXNorm - baseCentroidX
+            val absDx = abs(dx)
+            val isEmpty = s.coverageFraction <= EMPTY_COVERAGE_MAX
+            val strongDrop = covDropFrac >= 0.36f
+            val strongShift = absDx >= 0.16f && covDropFrac >= 0.18f
+
+            if (isEmpty || strongDrop || strongShift) {
+                val strength = (covDropFrac * 0.72f + (absDx / 0.35f).coerceIn(0f, 1f) * 0.28f).coerceIn(0f, 1f)
+                if (strength > bestExitStrength) {
+                    bestExitStrength = strength
+                    exitConfirmIdx = i
+                }
+            }
+            if (s.coverageFraction >= EMPTY_COVERAGE_MAX && absDx >= 0.06f) {
+                exitDeltaXSum += dx
+                exitDeltaXCount++
+            }
+            if (s.leftEdgeTouchFraction > maxLeftTouch) maxLeftTouch = s.leftEdgeTouchFraction
+            if (s.rightEdgeTouchFraction > maxRightTouch) maxRightTouch = s.rightEdgeTouchFraction
+        }
+
+        // Verify the tail truly departs (at least 2 of the last 4 samples stay departed)
+        if (exitConfirmIdx < 0) {
+            return WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, clipDurationMs)
+        }
+        val finalSlice = ordered.takeLast(minOf(4, ordered.size))
+        val departedEndCount = finalSlice.count { s ->
+            val covDrop = ((baseCoverage - s.coverageFraction) / baseCoverage)
+            s.coverageFraction <= EMPTY_COVERAGE_MAX ||
+                covDrop >= 0.34f ||
+                (abs(s.centroidXNorm - baseCentroidX) >= 0.15f && covDrop >= 0.15f)
+        }
+        if (departedEndCount < 2) {
+            return WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, clipDurationMs)
+        }
+
+        // Determine dominant exit direction
+        val avgDeltaX = if (exitDeltaXCount > 0) exitDeltaXSum / exitDeltaXCount.toFloat() else 0f
+        val direction = when {
+            avgDeltaX <= -0.07f || (maxLeftTouch > maxRightTouch + 0.10f && avgDeltaX <= -0.03f) ->
+                WalkOutDirection.LEFT
+            avgDeltaX >= 0.07f || (maxRightTouch > maxLeftTouch + 0.10f && avgDeltaX >= 0.03f) ->
+                WalkOutDirection.RIGHT
+            else -> WalkOutDirection.BACK
+        }
+
+        // Trace backward from exitConfirmIdx to find the exact onset frame where movement/drop begins
+        val minOnsetIdx = (firstPresentIdx + 2).coerceAtMost(exitConfirmIdx)
+        var onsetIdx = exitConfirmIdx
+        for (i in exitConfirmIdx downTo minOnsetIdx) {
+            val s = ordered[i]
+            val covDrop = (baseCoverage - s.coverageFraction) / baseCoverage
+            val dx = s.centroidXNorm - baseCentroidX
+            val movingTowardExit = when (direction) {
+                WalkOutDirection.LEFT -> dx <= -0.065f || s.leftEdgeTouchFraction >= 0.18f
+                WalkOutDirection.RIGHT -> dx >= 0.065f || s.rightEdgeTouchFraction >= 0.18f
+                else -> covDrop >= 0.16f
+            }
+            val stillExiting = s.coverageFraction <= EMPTY_COVERAGE_MAX || covDrop >= 0.18f || movingTowardExit
+            if (stillExiting) {
+                onsetIdx = i
+            } else {
+                break
+            }
+        }
+
+        val earliestAllowedMs = (ordered[firstPresentIdx].timeMs + 700L).coerceAtLeast(1_000L)
+        val rawOnsetMs = (ordered[onsetIdx].timeMs - 100L).coerceIn(
+            earliestAllowedMs,
+            (clipDurationMs - 300L).coerceAtLeast(earliestAllowedMs),
+        )
+        return WalkOutDetectionResult(
+            walkOutStartMs = rawOnsetMs,
+            direction = direction,
+            confidence = bestExitStrength.coerceIn(0.35f, 1f),
+            clipDurationMs = clipDurationMs,
+        )
+    }
+
+    fun resolveFallbackTriggerMs(
+        clipDurationMs: Long,
+        collapseDurationMs: Long = 1_350L,
+    ): Long {
+        if (clipDurationMs <= 0L) return HookTitleConfig.DEFAULT_DURATION_MS
+        return (clipDurationMs - collapseDurationMs).coerceAtLeast(
+            minOf(1_500L, (clipDurationMs * 0.55f).roundToInt().toLong().coerceAtLeast(500L)),
+        )
+    }
+}
+
 /**
  * Extracts on-device **person-only** foreground masks across the opening hook title window
  * of Shot 1 using ML Kit Selfie Segmentation (`SINGLE_IMAGE_MODE`).
@@ -444,19 +959,25 @@ class SubjectMaskExtractor(private val context: Context) {
         videoFile: File,
         clipTrimStartMs: Long,
         hookDurationMs: Long,
+        maxDurationMs: Long = HookTitleConfig.MAX_DURATION_MS,
         onProgress: (Float) -> Unit = {},
     ): SubjectMaskSequence? = withContext(Dispatchers.Default) {
         if (!videoFile.exists() || videoFile.length() <= 0L) return@withContext null
 
         val safeDurationMs = hookDurationMs.coerceIn(
             HookTitleConfig.MIN_DURATION_MS,
-            HookTitleConfig.MAX_DURATION_MS,
+            maxDurationMs.coerceAtLeast(HookTitleConfig.MAX_DURATION_MS),
         )
+        val maxFrames = if (safeDurationMs > HookTitleConfig.MAX_DURATION_MS) {
+            MAX_WALK_OUT_SAMPLED_FRAMES
+        } else {
+            MAX_SAMPLED_FRAMES
+        }
         val frameIntervalMs = max(
             TARGET_FRAME_INTERVAL_MS,
-            ceil(safeDurationMs.toDouble() / (MAX_SAMPLED_FRAMES - 1).toDouble()).toLong(),
+            ceil(safeDurationMs.toDouble() / (maxFrames - 1).toDouble()).toLong(),
         )
-        val frameCount = ((safeDurationMs / frameIntervalMs).toInt() + 1).coerceIn(1, MAX_SAMPLED_FRAMES)
+        val frameCount = ((safeDurationMs / frameIntervalMs).toInt() + 1).coerceIn(1, maxFrames)
 
         val options = SelfieSegmenterOptions.Builder()
             .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
@@ -479,6 +1000,15 @@ class SubjectMaskExtractor(private val context: Context) {
         var currConf: FloatArray? = null
         var currW = 0
         var currH = 0
+
+        // Clean empty-room background plate accumulator (averaged over up to 3 empty lead-in frames)
+        var bgPlateW = 0
+        var bgPlateH = 0
+        var bgPlateSumR: IntArray? = null
+        var bgPlateSumG: IntArray? = null
+        var bgPlateSumB: IntArray? = null
+        var bgPlateSamples = 0
+        var bgPlateRgb: IntArray? = null
 
         fun emitStabilized(prev: FloatArray?, curr: FloatArray, next: FloatArray?, w: Int, h: Int) {
             val stabilized = SubjectMaskMath.stabilizeThreeFrame(
@@ -525,9 +1055,11 @@ class SubjectMaskExtractor(private val context: Context) {
                 var nextH = currH
 
                 if (scaledFrame != null) {
+                    var mlKitCompleted = false
                     try {
                         val inputImage = InputImage.fromBitmap(scaledFrame, 0)
                         val segMask = segmenter.process(inputImage).await()
+                        mlKitCompleted = true
                         val maskW = segMask.width
                         val maskH = segMask.height
                         val expectedPixels = maskW * maskH
@@ -539,17 +1071,59 @@ class SubjectMaskExtractor(private val context: Context) {
                         if (expectedPixels > 0 && floatBuffer.remaining() >= expectedPixels) {
                             val rawConfidence = FloatArray(expectedPixels)
                             floatBuffer.get(rawConfidence)
-                            val gated = SubjectMaskMath.applyEmptyRoomGate(rawConfidence)
-                            nextConf = SubjectMaskMath.fillBacklitForegroundHoles(
-                                confidence = gated,
-                                width = maskW,
-                                height = maskH,
+                            val empty = SubjectMaskMath.isEmptyRoom(rawConfidence)
+                            if (empty && bgPlateSamples < 3 &&
+                                !scaledFrame.isRecycled &&
+                                scaledFrame.width == maskW && scaledFrame.height == maskH
+                            ) {
+                                val framePx = IntArray(expectedPixels)
+                                scaledFrame.getPixels(framePx, 0, maskW, 0, 0, maskW, maskH)
+                                if (bgPlateSamples == 0 || bgPlateW != maskW || bgPlateH != maskH) {
+                                    bgPlateW = maskW
+                                    bgPlateH = maskH
+                                    bgPlateSumR = IntArray(expectedPixels)
+                                    bgPlateSumG = IntArray(expectedPixels)
+                                    bgPlateSumB = IntArray(expectedPixels)
+                                    bgPlateSamples = 0
+                                }
+                                val sR = bgPlateSumR!!
+                                val sG = bgPlateSumG!!
+                                val sB = bgPlateSumB!!
+                                for (p in 0 until expectedPixels) {
+                                    val px = framePx[p]
+                                    sR[p] += (px ushr 16) and 0xFF
+                                    sG[p] += (px ushr 8) and 0xFF
+                                    sB[p] += px and 0xFF
+                                }
+                                bgPlateSamples++
+                                val avg = IntArray(expectedPixels)
+                                for (p in 0 until expectedPixels) {
+                                    avg[p] = (0xFF shl 24) or
+                                        ((sR[p] / bgPlateSamples) shl 16) or
+                                        ((sG[p] / bgPlateSamples) shl 8) or
+                                        (sB[p] / bgPlateSamples)
+                                }
+                                bgPlateRgb = avg
+                            }
+                            val activeBgPlate = if (!empty && bgPlateW == maskW && bgPlateH == maskH) {
+                                bgPlateRgb
+                            } else {
+                                null
+                            }
+                            nextConf = refineSegmentedConfidence(
+                                rawConfidence = rawConfidence,
+                                sourceFrame = scaledFrame,
+                                maskW = maskW,
+                                maskH = maskH,
+                                emptyRoomPlateRgb = activeBgPlate,
                             )
                             nextW = maskW
                             nextH = maskH
                         }
                     } finally {
-                        if (!scaledFrame.isRecycled) {
+                        // Never recycle a bitmap while ML Kit's executor thread may still be reading
+                        // it after coroutine cancellation (causes native HWUI SIGABRT).
+                        if (mlKitCompleted && !scaledFrame.isRecycled) {
                             scaledFrame.recycle()
                         }
                     }
@@ -587,6 +1161,8 @@ class SubjectMaskExtractor(private val context: Context) {
                     durationMs = safeDurationMs,
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             Log.w(TAG, "Behind-person selfie mask extraction fell back to standard 3D title", t)
             null
@@ -596,12 +1172,373 @@ class SubjectMaskExtractor(private val context: Context) {
         }
     }
 
-    private fun scaleToMaxDimension(source: Bitmap): Bitmap {
+    /**
+     * Fast single-frame person mask extraction for immediate WYSIWYG Behind-Person + Shadow
+     * preview inside Assembly Studio before the full preview sequence finishes loading.
+     */
+    suspend fun extractSinglePreviewMask(
+        videoFile: File,
+        timeMs: Long,
+        maxDimensionPx: Int = PREVIEW_MASK_DIMENSION_PX,
+    ): SubjectMaskFrame? = withContext(Dispatchers.Default) {
+        if (!videoFile.exists() || videoFile.length() <= 0L) return@withContext null
+        val options = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+            .build()
+        val segmenter = try {
+            Segmentation.getClient(options)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Preview SelfieSegmentation unavailable", t)
+            return@withContext null
+        }
+        val retriever = MediaMetadataRetriever()
+        val bitmapParams = MediaMetadataRetriever.BitmapParams().apply {
+            preferredConfig = Bitmap.Config.ARGB_8888
+        }
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val totalMs = retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?: 0L
+            val maxSeekMs = if (totalMs > 30L) totalMs - 16L else Long.MAX_VALUE
+            val safeTimeUs = timeMs.coerceIn(0L, maxSeekMs) * 1_000L
+            val scaledFrame = retriever.getScaledFrameAtTime(
+                safeTimeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                maxDimensionPx,
+                maxDimensionPx,
+                bitmapParams,
+            ) ?: retriever.getFrameAtTime(
+                safeTimeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            )?.let { full ->
+                val resized = scaleToMaxDimension(full, maxDimensionPx)
+                if (resized !== full && !full.isRecycled) full.recycle()
+                resized
+            } ?: return@withContext null
+
+            var mlKitCompleted = false
+            try {
+                val segMask = segmenter.process(InputImage.fromBitmap(scaledFrame, 0)).await()
+                mlKitCompleted = true
+                val maskW = segMask.width
+                val maskH = segMask.height
+                val expectedPixels = maskW * maskH
+                val byteBuffer = segMask.buffer
+                byteBuffer.order(ByteOrder.nativeOrder())
+                byteBuffer.rewind()
+                val floatBuffer = byteBuffer.asFloatBuffer()
+                if (expectedPixels <= 0 || floatBuffer.remaining() < expectedPixels) {
+                    return@withContext null
+                }
+                val rawConfidence = FloatArray(expectedPixels)
+                floatBuffer.get(rawConfidence)
+                val healed = refineSegmentedConfidence(
+                    rawConfidence = rawConfidence,
+                    sourceFrame = scaledFrame,
+                    maskW = maskW,
+                    maskH = maskH,
+                )
+                SubjectMaskFrame(
+                    width = maskW,
+                    height = maskH,
+                    alphaBytes = SubjectMaskMath.quantizeFeatheredMask(healed),
+                )
+            } finally {
+                if (mlKitCompleted && !scaledFrame.isRecycled) scaledFrame.recycle()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(TAG, "Single preview mask failed", t)
+            null
+        } finally {
+            runCatching { retriever.release() }
+            runCatching { segmenter.close() }
+        }
+    }
+
+    /**
+     * Lightweight preview mask sequence spanning the clip evenly so Assembly Studio's looping
+     * video preview displays live Behind-Person occlusion & directional shadows while playing.
+     */
+    suspend fun extractPreviewSequence(
+        videoFile: File,
+        maxFrames: Int = PREVIEW_MAX_FRAMES,
+        maxDimensionPx: Int = PREVIEW_MASK_DIMENSION_PX,
+    ): SubjectMaskSequence? = withContext(Dispatchers.Default) {
+        if (!videoFile.exists() || videoFile.length() <= 0L) return@withContext null
+        val options = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+            .build()
+        val segmenter = try {
+            Segmentation.getClient(options)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Preview sequence SelfieSegmentation unavailable", t)
+            return@withContext null
+        }
+        val retriever = MediaMetadataRetriever()
+        val bitmapParams = MediaMetadataRetriever.BitmapParams().apply {
+            preferredConfig = Bitmap.Config.ARGB_8888
+        }
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val totalMs = (retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?: 4_000L).coerceAtLeast(500L)
+            val clampedMaxFrames = maxFrames.coerceIn(6, 60)
+            val intervalMs = max(
+                PREVIEW_MIN_INTERVAL_MS,
+                ceil(totalMs.toDouble() / (clampedMaxFrames - 1).toDouble()).toLong(),
+            )
+            val frameCount = ((totalMs / intervalMs).toInt() + 1).coerceIn(1, clampedMaxFrames)
+            val maxSeekMs = (totalMs - 16L).coerceAtLeast(0L)
+            val masks = ArrayList<SubjectMaskFrame>(frameCount)
+
+            var previewBgW = 0
+            var previewBgH = 0
+            var previewBgRgb: IntArray? = null
+
+            for (i in 0 until frameCount) {
+                ensureActive()
+                val targetMs = (i * intervalMs).coerceAtMost(maxSeekMs)
+                val scaledFrame = retriever.getScaledFrameAtTime(
+                    targetMs * 1_000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                    maxDimensionPx,
+                    maxDimensionPx,
+                    bitmapParams,
+                ) ?: retriever.getFrameAtTime(
+                    targetMs * 1_000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                )?.let { full ->
+                    val resized = scaleToMaxDimension(full, maxDimensionPx)
+                    if (resized !== full && !full.isRecycled) full.recycle()
+                    resized
+                }
+                if (scaledFrame != null) {
+                    var mlKitCompleted = false
+                    try {
+                        val segMask = segmenter.process(InputImage.fromBitmap(scaledFrame, 0)).await()
+                        mlKitCompleted = true
+                        val maskW = segMask.width
+                        val maskH = segMask.height
+                        val expectedPixels = maskW * maskH
+                        val byteBuffer = segMask.buffer
+                        byteBuffer.order(ByteOrder.nativeOrder())
+                        byteBuffer.rewind()
+                        val floatBuffer = byteBuffer.asFloatBuffer()
+                        if (expectedPixels > 0 && floatBuffer.remaining() >= expectedPixels) {
+                            val rawConfidence = FloatArray(expectedPixels)
+                            floatBuffer.get(rawConfidence)
+                            val empty = SubjectMaskMath.isEmptyRoom(rawConfidence)
+                            if (empty && previewBgRgb == null &&
+                                !scaledFrame.isRecycled &&
+                                scaledFrame.width == maskW && scaledFrame.height == maskH
+                            ) {
+                                previewBgW = maskW
+                                previewBgH = maskH
+                                previewBgRgb = IntArray(expectedPixels).also { px ->
+                                    scaledFrame.getPixels(px, 0, maskW, 0, 0, maskW, maskH)
+                                }
+                            }
+                            val activePlate = if (!empty && previewBgW == maskW && previewBgH == maskH) {
+                                previewBgRgb
+                            } else {
+                                null
+                            }
+                            val healed = refineSegmentedConfidence(
+                                rawConfidence = rawConfidence,
+                                sourceFrame = scaledFrame,
+                                maskW = maskW,
+                                maskH = maskH,
+                                emptyRoomPlateRgb = activePlate,
+                            )
+                            masks += SubjectMaskFrame(
+                                width = maskW,
+                                height = maskH,
+                                alphaBytes = SubjectMaskMath.quantizeFeatheredMask(healed),
+                            )
+                        }
+                    } finally {
+                        if (mlKitCompleted && !scaledFrame.isRecycled) scaledFrame.recycle()
+                    }
+                } else if (masks.isNotEmpty()) {
+                    masks += masks.last()
+                }
+            }
+
+            if (masks.isEmpty()) {
+                null
+            } else {
+                SubjectMaskSequence(
+                    frames = masks,
+                    frameIntervalMs = intervalMs,
+                    durationMs = totalMs,
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(TAG, "Preview mask sequence extraction failed", t)
+            null
+        } finally {
+            runCatching { retriever.release() }
+            runCatching { segmenter.close() }
+        }
+    }
+
+    /**
+     * Scans Shot 1 at ~5 fps using lightweight Selfie Segmentation to detect the exact timestamp
+     * (relative to [clipTrimStartMs]) when the speaker begins walking out of scene.
+     */
+    suspend fun detectWalkOut(
+        videoFile: File,
+        clipTrimStartMs: Long = 0L,
+        clipTrimEndMs: Long? = null,
+    ): WalkOutDetectionResult = withContext(Dispatchers.Default) {
+        if (!videoFile.exists() || videoFile.length() <= 0L) {
+            return@withContext WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, 0L)
+        }
+        val options = SelfieSegmenterOptions.Builder()
+            .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
+            .build()
+        val segmenter = try {
+            Segmentation.getClient(options)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Walk-out SelfieSegmentation unavailable", t)
+            return@withContext WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, 0L)
+        }
+        val retriever = MediaMetadataRetriever()
+        val bitmapParams = MediaMetadataRetriever.BitmapParams().apply {
+            preferredConfig = Bitmap.Config.ARGB_8888
+        }
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val totalMs = (retriever
+                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()
+                ?: 0L).coerceAtLeast(0L)
+            val safeStart = clipTrimStartMs.coerceIn(0L, totalMs)
+            val safeEnd = (clipTrimEndMs ?: totalMs).coerceIn(safeStart, totalMs)
+            val windowMs = (safeEnd - safeStart).coerceAtLeast(0L)
+            if (windowMs < 1_500L) {
+                return@withContext WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, windowMs)
+            }
+
+            val intervalMs = max(
+                WALK_OUT_SCAN_INTERVAL_MS,
+                ceil(windowMs.toDouble() / (WALK_OUT_MAX_SCAN_FRAMES - 1).toDouble()).toLong(),
+            )
+            val sampleCount = ((windowMs / intervalMs).toInt() + 1).coerceIn(5, WALK_OUT_MAX_SCAN_FRAMES)
+            val maxSeekMs = (totalMs - 20L).coerceAtLeast(0L)
+            val samples = ArrayList<SubjectPresenceSample>(sampleCount)
+
+            for (i in 0 until sampleCount) {
+                ensureActive()
+                val relMs = (i * intervalMs).coerceAtMost(windowMs)
+                val seekMs = (safeStart + relMs).coerceAtMost(maxSeekMs)
+                val frame = retriever.getScaledFrameAtTime(
+                    seekMs * 1_000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                    WALK_OUT_SCAN_DIM_PX,
+                    WALK_OUT_SCAN_DIM_PX,
+                    bitmapParams,
+                ) ?: retriever.getFrameAtTime(
+                    seekMs * 1_000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                )?.let { full ->
+                    val resized = scaleToMaxDimension(full, WALK_OUT_SCAN_DIM_PX)
+                    if (resized !== full && !full.isRecycled) full.recycle()
+                    resized
+                }
+                if (frame != null) {
+                    var mlKitCompleted = false
+                    try {
+                        val segMask = segmenter.process(InputImage.fromBitmap(frame, 0)).await()
+                        mlKitCompleted = true
+                        val maskW = segMask.width
+                        val maskH = segMask.height
+                        val expected = maskW * maskH
+                        val buf = segMask.buffer
+                        buf.order(ByteOrder.nativeOrder())
+                        buf.rewind()
+                        val floatBuf = buf.asFloatBuffer()
+                        if (expected > 0 && floatBuf.remaining() >= expected) {
+                            val raw = FloatArray(expected)
+                            floatBuf.get(raw)
+                            val gated = SubjectMaskMath.applyEmptyRoomGate(raw)
+                            samples += WalkOutMath.extractSample(
+                                timeMs = relMs,
+                                confidence = gated,
+                                width = maskW,
+                                height = maskH,
+                            )
+                        }
+                    } finally {
+                        if (mlKitCompleted && !frame.isRecycled) frame.recycle()
+                    }
+                }
+            }
+            WalkOutMath.detectWalkOut(samples = samples, clipDurationMs = windowMs)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(TAG, "Walk-out detection failed; falling back to end-of-shot trigger", t)
+            WalkOutDetectionResult(null, WalkOutDirection.NONE, 0f, 0L)
+        } finally {
+            runCatching { retriever.release() }
+            runCatching { segmenter.close() }
+        }
+    }
+
+    private fun refineSegmentedConfidence(
+        rawConfidence: FloatArray,
+        sourceFrame: Bitmap,
+        maskW: Int,
+        maskH: Int,
+        emptyRoomPlateRgb: IntArray? = null,
+    ): FloatArray {
+        val gated = SubjectMaskMath.applyEmptyRoomGate(rawConfidence)
+        val rgbPixels = if (!sourceFrame.isRecycled && sourceFrame.width == maskW && sourceFrame.height == maskH) {
+            IntArray(maskW * maskH).also { px ->
+                sourceFrame.getPixels(px, 0, maskW, 0, 0, maskW, maskH)
+            }
+        } else {
+            null
+        }
+        val plateFused = if (emptyRoomPlateRgb != null) {
+            SubjectMaskMath.fuseWithEmptyRoomBackground(
+                confidence = gated,
+                frameRgb = rgbPixels,
+                backgroundRgb = emptyRoomPlateRgb,
+                width = maskW,
+                height = maskH,
+            )
+        } else {
+            gated
+        }
+        val edgeRefined = SubjectMaskMath.refineMaskWithRgbEdges(
+            confidence = plateFused,
+            rgbPixels = rgbPixels,
+            width = maskW,
+            height = maskH,
+        )
+        return SubjectMaskMath.fillBacklitForegroundHoles(
+            confidence = edgeRefined,
+            width = maskW,
+            height = maskH,
+        )
+    }
+
+    private fun scaleToMaxDimension(source: Bitmap, maxDimPx: Int = MAX_MASK_DIMENSION_PX): Bitmap {
         val w = source.width
         val h = source.height
         val longest = max(w, h)
-        if (longest <= MAX_MASK_DIMENSION_PX || w <= 0 || h <= 0) return source
-        val scale = MAX_MASK_DIMENSION_PX.toFloat() / longest.toFloat()
+        if (longest <= maxDimPx || w <= 0 || h <= 0) return source
+        val scale = maxDimPx.toFloat() / longest.toFloat()
         val targetW = (w * scale).roundToInt().coerceAtLeast(32)
         val targetH = (h * scale).roundToInt().coerceAtLeast(32)
         return Bitmap.createScaledBitmap(source, targetW, targetH, true)
@@ -612,6 +1549,13 @@ class SubjectMaskExtractor(private val context: Context) {
         /** ~30 fps up to 8s (and adaptive beyond) so fast walk-ins track frame-for-frame. */
         private const val TARGET_FRAME_INTERVAL_MS = 33L
         private const val MAX_SAMPLED_FRAMES = 250
+        private const val MAX_WALK_OUT_SAMPLED_FRAMES = 320
         private const val MAX_MASK_DIMENSION_PX = 320
+        private const val PREVIEW_MIN_INTERVAL_MS = 140L
+        private const val PREVIEW_MAX_FRAMES = 44
+        private const val PREVIEW_MASK_DIMENSION_PX = 224
+        private const val WALK_OUT_SCAN_INTERVAL_MS = 200L
+        private const val WALK_OUT_MAX_SCAN_FRAMES = 95
+        private const val WALK_OUT_SCAN_DIM_PX = 192
     }
 }

@@ -37,12 +37,14 @@ import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.RoomLightingAnalyzer
 import com.uppergrades.videoprodpro.domain.RoomLightingProfile
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
+import com.uppergrades.videoprodpro.domain.HorizonLineDetector
 import com.uppergrades.videoprodpro.domain.ShotColorMatcher
 import com.uppergrades.videoprodpro.domain.SkinToneColorLut
 import com.uppergrades.videoprodpro.domain.SubjectMaskExtractor
 import com.uppergrades.videoprodpro.domain.SubtitleGenerator
 import com.uppergrades.videoprodpro.domain.TimedCaptionBitmapOverlay
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
+import com.uppergrades.videoprodpro.domain.WalkOutMath
 import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -61,6 +63,7 @@ data class AssemblyInputClip(
     val endHoldSeconds: Float = 0f,
     val preserveSilence: Boolean = false,
     val walkInLeadInMs: Long = 0L,
+    val protectTrailingWalkOut: Boolean = false,
     val explicitTrimStartMs: Long? = null,
     val explicitTrimEndMs: Long? = null,
     val shotColorCorrection: ShotColorCorrection? = null,
@@ -273,12 +276,15 @@ class SceneVideoAssembler(private val context: Context) {
                         cutTightness = cutTightness,
                     )
                     detectedSpeechWindow = detected
-                    // Protect empty-frame walk-in lead-in at the start of the clip while still
-                    // letting auto-crop tighten trailing silence cleanly.
+                    // Protect empty-frame walk-in lead-in at the start of the clip AND protect
+                    // trailing walk-out silence on Shot 1 when Walk-Out Word Collapse is enabled.
                     val protectedStartMs = if (clip.walkInLeadInMs > 0L) 0L else detected.startMs
-                    if (detected.totalDurationMs > 0L && (detected.endMs - protectedStartMs) >= 250L) {
+                    val protectTail = clip.protectTrailingWalkOut ||
+                        (idx == 0 && hookTitle.isActive && hookTitle.usesWalkOutExit)
+                    val protectedEndMs = if (protectTail && totalDur > 0L) totalDur else detected.endMs
+                    if (detected.totalDurationMs > 0L && (protectedEndMs - protectedStartMs) >= 250L) {
                         trimStartMs = protectedStartMs
-                        trimEndMs = detected.endMs
+                        trimEndMs = protectedEndMs
                     } else {
                         trimStartMs = 0L
                         trimEndMs = totalDur
@@ -479,22 +485,74 @@ class SceneVideoAssembler(private val context: Context) {
         val shouldBurnCaptions = burnCaptions && captionCues.isNotEmpty()
         val shouldRenderHookTitle = hookTitle.isActive
         val firstShotFile = if (shouldRenderHookTitle) validClips.firstOrNull()?.file else null
-        val firstShotTrimStart = if (shouldRenderHookTitle) {
-            clipSummaries
-                .firstOrNull { !it.title.startsWith("Intro: ") }
-                ?.trimmedStartMs ?: 0L
+        val firstShotSummary = if (shouldRenderHookTitle) {
+            clipSummaries.firstOrNull { !it.title.startsWith("Intro: ") }
         } else {
-            0L
+            null
         }
+        val firstShotTrimStart = firstShotSummary?.trimmedStartMs ?: 0L
+        val firstShotKeptDurationMs = firstShotSummary?.keptDurationMs ?: 0L
+        val firstShotTrimEnd = if (firstShotKeptDurationMs > 0L) {
+            firstShotTrimStart + firstShotKeptDurationMs
+        } else {
+            null
+        }
+
+        // Resolve any auto-detected Horizon Line or Walk-Out trigger timestamp before rendering
+        var resolvedHookTitle = hookTitle
+        if (shouldRenderHookTitle && firstShotFile != null) {
+            if (resolvedHookTitle.isHorizonAligned && resolvedHookTitle.horizonLineYFraction == null) {
+                val detectedLines = HorizonLineDetector.detectFromVideo(
+                    videoFile = firstShotFile,
+                    sampleTimeMs = firstShotTrimStart,
+                )
+                val best = detectedLines.firstOrNull()
+                val bestY = best?.yFraction ?: HookTitleConfig.DEFAULT_HORIZON_Y_FRACTION
+                val bestTilt = if (kotlin.math.abs(resolvedHookTitle.horizonLineTiltDeg) < 0.05f && best != null) {
+                    best.tiltDeg
+                } else {
+                    resolvedHookTitle.horizonLineTiltDeg
+                }
+                resolvedHookTitle = resolvedHookTitle.copy(
+                    horizonLineYFraction = bestY,
+                    horizonLineTiltDeg = bestTilt,
+                )
+            }
+            if (resolvedHookTitle.usesWalkOutExit && resolvedHookTitle.walkOutTriggerMs == null) {
+                onProgress(
+                    AssemblyProgress(
+                        stage = "Detecting walk-out timing for hook collapse…",
+                        progressFraction = 0.23f,
+                        clipIndex = 1,
+                        totalClips = totalOutputClips,
+                    ),
+                )
+                val walkOutResult = SubjectMaskExtractor(context).detectWalkOut(
+                    videoFile = firstShotFile,
+                    clipTrimStartMs = firstShotTrimStart,
+                    clipTrimEndMs = firstShotTrimEnd,
+                )
+                val resolvedTrigger = walkOutResult.walkOutStartMs
+                    ?: WalkOutMath.resolveFallbackTriggerMs(
+                        clipDurationMs = firstShotKeptDurationMs.takeIf { it > 0L }
+                            ?: walkOutResult.clipDurationMs,
+                    )
+                resolvedHookTitle = resolvedHookTitle.copy(walkOutTriggerMs = resolvedTrigger)
+            }
+        }
+        val effectiveHookDurationMs = resolvedHookTitle.resolveEffectiveDurationMs(
+            clipKeptDurationMs = firstShotKeptDurationMs.takeIf { it > 0L },
+        )
+
         var extractedRoomLighting: RoomLightingProfile? = null
-        if (shouldRenderHookTitle && hookTitle.matchRoomLighting && firstShotFile != null) {
+        if (shouldRenderHookTitle && resolvedHookTitle.matchRoomLighting && firstShotFile != null) {
             extractedRoomLighting = RoomLightingAnalyzer.extractFromVideo(
                 videoFile = firstShotFile,
                 sampleTimeMs = firstShotTrimStart,
             )
         }
         var extractedSubjectMasks: com.uppergrades.videoprodpro.domain.SubjectMaskSequence? = null
-        if (shouldRenderHookTitle && hookTitle.placeBehindPerson) {
+        if (shouldRenderHookTitle && resolvedHookTitle.placeBehindPerson) {
             if (firstShotFile != null) {
                 onProgress(
                     AssemblyProgress(
@@ -507,7 +565,12 @@ class SceneVideoAssembler(private val context: Context) {
                 extractedSubjectMasks = SubjectMaskExtractor(context).extractForHookWindow(
                     videoFile = firstShotFile,
                     clipTrimStartMs = firstShotTrimStart,
-                    hookDurationMs = hookTitle.durationMs,
+                    hookDurationMs = effectiveHookDurationMs,
+                    maxDurationMs = if (resolvedHookTitle.usesWalkOutExit) {
+                        HookTitleConfig.MAX_WALK_OUT_DURATION_MS
+                    } else {
+                        HookTitleConfig.MAX_DURATION_MS
+                    },
                     onProgress = { frac ->
                         onProgress(
                             AssemblyProgress(
@@ -522,7 +585,7 @@ class SceneVideoAssembler(private val context: Context) {
             }
         }
         val appliedBehindPerson = shouldRenderHookTitle &&
-            hookTitle.placeBehindPerson &&
+            resolvedHookTitle.placeBehindPerson &&
             extractedSubjectMasks != null &&
             !extractedSubjectMasks.isEmpty
 
@@ -539,7 +602,7 @@ class SceneVideoAssembler(private val context: Context) {
         val overlays = mutableListOf<TextureOverlay>()
         if (shouldRenderHookTitle) {
             overlays += HookTitleBitmapOverlay(
-                config = hookTitle,
+                config = resolvedHookTitle,
                 startTimeMs = introDurationMs,
                 videoWidth = targetDims?.first ?: 1080,
                 videoHeight = targetDims?.second ?: 1920,

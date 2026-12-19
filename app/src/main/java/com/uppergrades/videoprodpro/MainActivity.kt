@@ -6,13 +6,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -20,6 +30,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.uppergrades.videoprodpro.shared.WearCommand
+import com.uppergrades.videoprodpro.ui.scenes.AiScriptStudioScreen
+import com.uppergrades.videoprodpro.ui.scenes.AssembledVideoScreen
+import com.uppergrades.videoprodpro.ui.scenes.AssemblyStudioScreen
+import com.uppergrades.videoprodpro.ui.scenes.SceneAssemblyOverlayHost
+import com.uppergrades.videoprodpro.ui.scenes.SceneAssemblyUiState
 import com.uppergrades.videoprodpro.ui.scenes.SceneListScreen
 import com.uppergrades.videoprodpro.ui.scenes.SceneShotsScreen
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
@@ -54,16 +69,24 @@ private object Routes {
     const val SETTINGS = "settings"
     const val TAKES = "takes/{sceneId}"
     const val TELEPROMPTER = "teleprompter/{sceneId}"
+    const val ASSEMBLY_STUDIO = "assembly_studio"
+    const val ASSEMBLED_VIDEO = "assembled_video"
+    const val AI_SCRIPT_STUDIO = "ai_script_studio"
 
     fun sceneShots(sceneId: String) = "scene_shots/$sceneId"
     fun takes(sceneId: String) = "takes/$sceneId"
     fun teleprompter(sceneId: String) = "teleprompter/$sceneId"
 }
 
+private const val NAV_ANIM_MS = 240
+private const val MODAL_ANIM_MS = 260
+
 @Composable
 private fun VideoProdProNavHost() {
     val navController = rememberNavController()
     val scenesViewModel: ScenesViewModel = viewModel()
+    val assemblyUiState by scenesViewModel.assemblyUiState.collectAsStateWithLifecycle()
+    val isAssemblyMinimized by scenesViewModel.isAssemblyMinimized.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val phoneWearSyncManager = remember(context) {
         (context.applicationContext as VideoProdProApp).container.phoneWearSyncManager
@@ -108,6 +131,45 @@ private fun VideoProdProNavHost() {
                 popUpTo(popTargetId) { inclusive = true }
             }
             launchSingleTop = true
+        }
+    }
+
+    fun navigateToAiStudio() {
+        navController.navigate(Routes.AI_SCRIPT_STUDIO) {
+            launchSingleTop = true
+        }
+    }
+
+    // Single source of truth synchronizing assembly state with dedicated full-screen NavHost routes.
+    LaunchedEffect(assemblyUiState, isAssemblyMinimized) {
+        val currentRoute = navController.currentBackStackEntry?.destination?.route
+        when {
+            assemblyUiState is SceneAssemblyUiState.Configuring -> {
+                if (currentRoute != Routes.ASSEMBLY_STUDIO) {
+                    navController.navigate(Routes.ASSEMBLY_STUDIO) {
+                        when (currentRoute) {
+                            Routes.ASSEMBLED_VIDEO -> popUpTo(Routes.ASSEMBLED_VIDEO) { inclusive = true }
+                            Routes.TELEPROMPTER -> popUpTo(Routes.TELEPROMPTER) { inclusive = true }
+                        }
+                        launchSingleTop = true
+                    }
+                }
+            }
+            assemblyUiState is SceneAssemblyUiState.Completed && !isAssemblyMinimized -> {
+                if (currentRoute != Routes.ASSEMBLED_VIDEO) {
+                    navController.navigate(Routes.ASSEMBLED_VIDEO) {
+                        if (currentRoute == Routes.ASSEMBLY_STUDIO) {
+                            popUpTo(Routes.ASSEMBLY_STUDIO) { inclusive = true }
+                        }
+                        launchSingleTop = true
+                    }
+                }
+            }
+            else -> {
+                if (currentRoute == Routes.ASSEMBLY_STUDIO || currentRoute == Routes.ASSEMBLED_VIDEO) {
+                    navController.popBackStack()
+                }
+            }
         }
     }
 
@@ -159,6 +221,27 @@ private fun VideoProdProNavHost() {
     NavHost(
         navController = navController,
         startDestination = Routes.SCENES,
+        enterTransition = {
+            slideInHorizontally(
+                initialOffsetX = { (it * 0.14f).toInt() },
+                animationSpec = tween(NAV_ANIM_MS, easing = FastOutSlowInEasing),
+            ) + fadeIn(tween(NAV_ANIM_MS))
+        },
+        exitTransition = {
+            fadeOut(tween(NAV_ANIM_MS / 2))
+        },
+        popEnterTransition = {
+            slideInHorizontally(
+                initialOffsetX = { -(it * 0.10f).toInt() },
+                animationSpec = tween(NAV_ANIM_MS, easing = FastOutSlowInEasing),
+            ) + fadeIn(tween(NAV_ANIM_MS))
+        },
+        popExitTransition = {
+            slideOutHorizontally(
+                targetOffsetX = { (it * 0.14f).toInt() },
+                animationSpec = tween(NAV_ANIM_MS, easing = FastOutSlowInEasing),
+            ) + fadeOut(tween(NAV_ANIM_MS))
+        },
     ) {
         composable(Routes.SCENES) {
             SceneListScreen(
@@ -170,6 +253,7 @@ private fun VideoProdProNavHost() {
                         launchSingleTop = true
                     }
                 },
+                onOpenAiStudio = ::navigateToAiStudio,
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) {
                         launchSingleTop = true
@@ -189,6 +273,7 @@ private fun VideoProdProNavHost() {
                 onBack = { navController.popBackStack() },
                 onFilmScene = ::navigateToTeleprompter,
                 onOpenSceneTakes = ::navigateToTakes,
+                onOpenAiStudio = ::navigateToAiStudio,
                 onOpenSettings = {
                     navController.navigate(Routes.SETTINGS) {
                         launchSingleTop = true
@@ -220,13 +305,101 @@ private fun VideoProdProNavHost() {
         composable(
             route = Routes.TELEPROMPTER,
             arguments = listOf(navArgument("sceneId") { type = NavType.StringType }),
+            enterTransition = {
+                slideInVertically(
+                    initialOffsetY = { (it * 0.08f).toInt() },
+                    animationSpec = tween(MODAL_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeIn(tween(MODAL_ANIM_MS))
+            },
+            exitTransition = { fadeOut(tween(MODAL_ANIM_MS / 2)) },
+            popEnterTransition = { fadeIn(tween(MODAL_ANIM_MS)) },
+            popExitTransition = {
+                slideOutVertically(
+                    targetOffsetY = { (it * 0.08f).toInt() },
+                    animationSpec = tween(MODAL_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeOut(tween(MODAL_ANIM_MS))
+            },
         ) { backStackEntry ->
             val sceneId = backStackEntry.arguments?.getString("sceneId") ?: return@composable
             TeleprompterScreen(
                 sceneId = sceneId,
                 onBack = { navController.popBackStack() },
                 onOpenTakes = ::navigateToTakes,
+                onAssembleScene = { targetSceneId ->
+                    scenesViewModel.openAssemblyOptionsForSceneId(targetSceneId)
+                },
+            )
+        }
+
+        composable(
+            route = Routes.ASSEMBLY_STUDIO,
+            enterTransition = {
+                slideInVertically(
+                    initialOffsetY = { (it * 0.10f).toInt() },
+                    animationSpec = tween(MODAL_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeIn(tween(MODAL_ANIM_MS))
+            },
+            exitTransition = { fadeOut(tween(MODAL_ANIM_MS / 2)) },
+            popEnterTransition = { fadeIn(tween(MODAL_ANIM_MS)) },
+            popExitTransition = {
+                slideOutVertically(
+                    targetOffsetY = { (it * 0.10f).toInt() },
+                    animationSpec = tween(MODAL_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeOut(tween(MODAL_ANIM_MS))
+            },
+        ) {
+            AssemblyStudioScreen(viewModel = scenesViewModel)
+        }
+
+        composable(
+            route = Routes.ASSEMBLED_VIDEO,
+            enterTransition = {
+                slideInVertically(
+                    initialOffsetY = { (it * 0.08f).toInt() },
+                    animationSpec = tween(MODAL_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeIn(tween(MODAL_ANIM_MS))
+            },
+            exitTransition = { fadeOut(tween(MODAL_ANIM_MS / 2)) },
+            popEnterTransition = { fadeIn(tween(MODAL_ANIM_MS)) },
+            popExitTransition = {
+                slideOutVertically(
+                    targetOffsetY = { (it * 0.08f).toInt() },
+                    animationSpec = tween(MODAL_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeOut(tween(MODAL_ANIM_MS))
+            },
+        ) {
+            AssembledVideoScreen(viewModel = scenesViewModel)
+        }
+
+        composable(
+            route = Routes.AI_SCRIPT_STUDIO,
+            enterTransition = {
+                slideInVertically(
+                    initialOffsetY = { (it * 0.10f).toInt() },
+                    animationSpec = tween(MODAL_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeIn(tween(MODAL_ANIM_MS))
+            },
+            exitTransition = { fadeOut(tween(MODAL_ANIM_MS / 2)) },
+            popEnterTransition = { fadeIn(tween(MODAL_ANIM_MS)) },
+            popExitTransition = {
+                slideOutVertically(
+                    targetOffsetY = { (it * 0.10f).toInt() },
+                    animationSpec = tween(MODAL_ANIM_MS, easing = FastOutSlowInEasing),
+                ) + fadeOut(tween(MODAL_ANIM_MS))
+            },
+        ) {
+            AiScriptStudioScreen(
+                viewModel = scenesViewModel,
+                onOpenSettings = {
+                    navController.navigate(Routes.SETTINGS) {
+                        popUpTo(Routes.AI_SCRIPT_STUDIO) { inclusive = true }
+                        launchSingleTop = true
+                    }
+                },
+                onClose = { navController.popBackStack() },
             )
         }
     }
+
+    SceneAssemblyOverlayHost(viewModel = scenesViewModel)
 }

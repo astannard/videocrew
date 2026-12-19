@@ -428,4 +428,31 @@ class ScriptMarkupParserTest {
         assertThat(ScriptMarkupParser.parse(shots[1].standaloneRawScript).voiceId)
             .isEqualTo("professional_business")
     }
+
+    @Test
+    fun parseMultiShot_parsesFrontmatterHookTitleAndPropagatesToStandaloneShots() {
+        val raw = """
+            ---
+            title: Lighting Tips
+            hook_title: STOP FLAT VIDEO
+            camera: front
+            ---
+            <shot id="1" title="Hook" zoom="1.0x">
+              Face a window instead of sitting beneath harsh ceiling bulbs.
+            </shot>
+            <shot id="2" title="Payoff" zoom="1.3x">
+              Soft side light gives instant cinema contrast.
+            </shot>
+        """.trimIndent()
+
+        val singleParsed = ScriptMarkupParser.parse(raw)
+        assertThat(singleParsed.defaultHookText).isEqualTo("STOP FLAT VIDEO")
+
+        val shots = ScriptMarkupParser.parseMultiShot(raw)
+        assertThat(shots).hasSize(2)
+        assertThat(shots[0].parsedScript.defaultHookText).isEqualTo("STOP FLAT VIDEO")
+        assertThat(shots[1].parsedScript.defaultHookText).isEqualTo("STOP FLAT VIDEO")
+        assertThat(ScriptMarkupParser.parse(shots[0].standaloneRawScript).defaultHookText)
+            .isEqualTo("STOP FLAT VIDEO")
+    }
 }

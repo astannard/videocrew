@@ -479,4 +479,75 @@ class AiScriptAssistantTest {
         val reparsed = ScriptMarkupParser.parseMultiShot(reconstructed)
         assertEquals("professional_business", reparsed.first().parsedScript.voiceId)
     }
+
+    @Test
+    fun aiScriptGeneration_includesDefaultHookTitleAndPreservesExplicitHookTitle() {
+        val req = AiScriptRequest(
+            action = AiScriptAction.GENERATE_FROM_IDEA,
+            topicOrTitle = "Why Exposure Locks Save Your Shoots",
+            notesOrScript = "- Tap and hold face\n- Consistent skin tone",
+            targetDurationSec = 45,
+            tone = AiTone.CALM_EXPLAINER,
+        )
+
+        val cloudPrompt = AiPromptBuilder.buildPrompt(req, forCloud = true)
+        assertTrue(cloudPrompt.contains("hook_title:"))
+        val nanoPrompt = AiPromptBuilder.buildPrompt(req, forCloud = false)
+        assertTrue(nanoPrompt.contains("hook_title"))
+
+        // Offline director includes hook_title automatically
+        val offlineRes = OfflineVpmlDirector.run(req)
+        val offlineShots = ScriptMarkupParser.parseMultiShot(offlineRes.vpmlScript)
+        val offlineHook = offlineShots.first().parsedScript.defaultHookText
+        assertTrue(!offlineHook.isNullOrBlank())
+        assertTrue(offlineHook!!.length <= HookTitleConfig.MAX_CHARS)
+
+        // When cloud output omits hook_title, VpmlSanitizer injects a concise fallback hook_title
+        val cloudMissingHook = """
+            ---
+            title: Better Phone Lighting
+            camera: front
+            ---
+            <shot id="1" title="Hook" zoom="1.0x">
+              Stop filming with overhead kitchen lights ruining your shots.
+            </shot>
+        """.trimIndent()
+        val ensured = VpmlSanitizer.ensureDefaultHookTitle(cloudMissingHook, "Better Phone Lighting")
+        val parsedEnsured = ScriptMarkupParser.parseMultiShot(ensured)
+        assertEquals("BETTER PHONE LIGHTING", parsedEnsured.first().parsedScript.defaultHookText)
+
+        // When cloud output already provides hook_title, VpmlSanitizer preserves it verbatim
+        val cloudWithHook = """
+            ---
+            title: Better Phone Lighting
+            hook_title: KILL OVERHEAD GLARE
+            camera: front
+            ---
+            <shot id="1" title="Hook" zoom="1.0x">
+              Stop filming with overhead kitchen lights ruining your shots.
+            </shot>
+        """.trimIndent()
+        val preserved = VpmlSanitizer.ensureDefaultHookTitle(cloudWithHook, "Better Phone Lighting")
+        val parsedPreserved = ScriptMarkupParser.parseMultiShot(preserved)
+        assertEquals("KILL OVERHEAD GLARE", parsedPreserved.first().parsedScript.defaultHookText)
+    }
+
+    @Test
+    fun vpmlShotEditor_reconstructMultiShotVpmlPreservesDefaultHookText() {
+        val shot = com.uppergrades.videoprodpro.data.Scene(
+            id = "h1",
+            title = "Phone Audio — Shot 1: Hook",
+            rawScript = "Your mic is probably too far away.",
+            spokenScript = "Your mic is probably too far away.",
+            parentSceneTitle = "Phone Audio",
+            shotNumber = 1,
+            shotId = "1",
+            defaultHookText = "FIX MUDDY AUDIO",
+        )
+
+        val reconstructed = VpmlShotEditor.reconstructMultiShotVpml("Phone Audio", listOf(shot))
+        assertTrue(reconstructed.contains("hook_title: FIX MUDDY AUDIO"))
+        val reparsed = ScriptMarkupParser.parseMultiShot(reconstructed)
+        assertEquals("FIX MUDDY AUDIO", reparsed.first().parsedScript.defaultHookText)
+    }
 }

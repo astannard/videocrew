@@ -91,6 +91,7 @@ class SceneRepository(
                                 cueMarkers = reparsed.cueMarkers,
                                 timelineActions = reparsed.timelineActions,
                                 voiceId = reparsed.voiceId ?: scene.voiceId,
+                                defaultHookText = reparsed.defaultHookText ?: scene.defaultHookText,
                                 takes = scene.takes.filter { File(it.filePath).exists() },
                             )
                         }
@@ -133,6 +134,7 @@ class SceneRepository(
             createdAtEpochMs = System.currentTimeMillis(),
             voiceId = resolvedVoiceId,
             voiceName = voiceName?.takeIf { it.isNotBlank() },
+            defaultHookText = parsed.defaultHookText,
             projectId = resolvedProjectId,
         )
         mutateAndPersist { current -> current + newScene }
@@ -375,6 +377,7 @@ class SceneRepository(
             totalShotsInScene = draft.totalShotsInScene,
             voiceId = resolvedVoiceId,
             voiceName = voiceName?.takeIf { it.isNotBlank() },
+            defaultHookText = p.defaultHookText,
             driveFileId = draft.driveFileId,
             driveModifiedTime = draft.driveModifiedTime,
             driveFileName = draft.driveFileName,
@@ -406,6 +409,7 @@ class SceneRepository(
                         cueMarkers = parsed.cueMarkers,
                         timelineActions = parsed.timelineActions,
                         voiceId = parsed.voiceId ?: scene.voiceId,
+                        defaultHookText = parsed.defaultHookText ?: scene.defaultHookText,
                     )
                 } else {
                     scene
@@ -439,15 +443,25 @@ class SceneRepository(
             ?: existingShots.firstNotNullOfOrNull { it.voiceId }
         val groupVoiceName = voiceName?.takeIf { it.isNotBlank() }
             ?: existingShots.firstNotNullOfOrNull { it.voiceName }
+        val groupDefaultHookText = parsedShots.firstOrNull()?.parsedScript?.defaultHookText
+            ?: existingShots.firstNotNullOfOrNull { it.defaultHookText }
 
         if (parsedShots.isEmpty()) {
             // Single-shot fallback: update first shot in place and apply scene voice
             val targetId = existingShots.first().id
             updateScene(targetId, fallbackSceneTitle, updatedVpml)
-            if (groupVoiceId != null || groupVoiceName != null) {
+            if (groupVoiceId != null || groupVoiceName != null || groupDefaultHookText != null) {
                 mutateAndPersist { current ->
                     current.map { s ->
-                        if (s.id == targetId) s.copy(voiceId = groupVoiceId, voiceName = groupVoiceName) else s
+                        if (s.id == targetId) {
+                            s.copy(
+                                voiceId = groupVoiceId,
+                                voiceName = groupVoiceName,
+                                defaultHookText = s.defaultHookText ?: groupDefaultHookText,
+                            )
+                        } else {
+                            s
+                        }
                     }
                 }
             }
@@ -495,6 +509,7 @@ class SceneRepository(
                     totalShotsInScene = parsedShot.totalShots,
                     voiceId = groupVoiceId,
                     voiceName = groupVoiceName,
+                    defaultHookText = p.defaultHookText ?: groupDefaultHookText,
                 )
             } else {
                 Scene(
@@ -522,6 +537,7 @@ class SceneRepository(
                     totalShotsInScene = parsedShot.totalShots,
                     voiceId = groupVoiceId,
                     voiceName = groupVoiceName,
+                    defaultHookText = p.defaultHookText ?: groupDefaultHookText,
                 )
             }
         }
@@ -529,7 +545,13 @@ class SceneRepository(
         // Preserve any removed shot that already has filmed takes so recordings are never silently lost
         val preservedFilmedRemovals = remainingExisting
             .filter { it.takes.isNotEmpty() }
-            .map { it.copy(voiceId = groupVoiceId, voiceName = groupVoiceName) }
+            .map {
+                it.copy(
+                    voiceId = groupVoiceId,
+                    voiceName = groupVoiceName,
+                    defaultHookText = it.defaultHookText ?: groupDefaultHookText,
+                )
+            }
         val finalGroup = updatedGroup + preservedFilmedRemovals
 
         mutateAndPersist { current ->
@@ -626,6 +648,7 @@ class SceneRepository(
                 totalShotsInScene = newTotal,
                 voiceId = parsedFirst.voiceId ?: groupVoiceId,
                 voiceName = groupVoiceName,
+                defaultHookText = parsedFirst.defaultHookText ?: target.defaultHookText,
             )
 
             val newSecond = Scene(
@@ -652,6 +675,7 @@ class SceneRepository(
                 totalShotsInScene = newTotal,
                 voiceId = parsedSecond.voiceId ?: groupVoiceId,
                 voiceName = groupVoiceName,
+                defaultHookText = parsedSecond.defaultHookText ?: target.defaultHookText,
             )
 
             val rebuiltGroup = buildList {
@@ -802,6 +826,7 @@ class SceneRepository(
                 totalShotsInScene = if (remainingTotal == 1) null else remainingTotal,
                 voiceId = groupVoiceId,
                 voiceName = groupVoiceName,
+                defaultHookText = parsedMerged.defaultHookText ?: previousShot.defaultHookText ?: currentShot.defaultHookText,
             )
 
             currentShot.takes.forEach { take ->

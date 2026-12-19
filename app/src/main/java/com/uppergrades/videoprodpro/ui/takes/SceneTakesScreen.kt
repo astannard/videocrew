@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
@@ -45,8 +46,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -89,7 +93,7 @@ import com.uppergrades.videoprodpro.data.Take
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
-import com.uppergrades.videoprodpro.ui.scenes.SceneAssemblyDialogs
+import com.uppergrades.videoprodpro.ui.scenes.MinimizedAssemblyStatusBar
 import com.uppergrades.videoprodpro.ui.scenes.SceneAssemblyUiState
 import com.uppergrades.videoprodpro.ui.scenes.SceneEditorDialog
 import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
@@ -129,16 +133,40 @@ fun SceneTakesScreen(
     val sceneIndex = scenes.indexOfFirst { it.id == activeSceneId }
     val scene = scenes.getOrNull(sceneIndex)
     val nextScene = scenes.getOrNull(sceneIndex + 1)
-    val nextActionLabel = remember(scene, nextScene) {
-        if (nextScene == null) {
+    val isEndOfMultiShotGroup = remember(scene, nextScene) {
+        scene?.parentSceneTitle != null && nextScene?.parentSceneTitle != scene.parentSceneTitle
+    }
+    val flowNextScene = if (isEndOfMultiShotGroup) null else nextScene
+    val showNextInFlow = flowNextScene != null
+    val nextActionLabel = remember(scene, flowNextScene) {
+        if (flowNextScene == null) {
             null
-        } else if (scene?.parentSceneTitle != null && nextScene.parentSceneTitle == scene.parentSceneTitle) {
+        } else if (scene?.parentSceneTitle != null && flowNextScene.parentSceneTitle == scene.parentSceneTitle) {
             "Next Shot"
-        } else if (nextScene.shotNumber != null) {
+        } else if (flowNextScene.shotNumber != null) {
             "Next Shot"
         } else {
             "Next Scene"
         }
+    }
+    val sceneGroup = remember(scenes, scene?.id) {
+        scene?.let { ScriptReaderFormatter.resolveSceneGroup(scenes, it.id) }
+    }
+    val groupSceneIds = remember(sceneGroup, scene) {
+        sceneGroup?.shots?.map { it.id }?.ifEmpty { listOfNotNull(scene?.id) }
+            ?: listOfNotNull(scene?.id)
+    }
+    val savedAssembledVideo = remember(sceneGroup, scene) {
+        val candidates = sceneGroup?.shots?.ifEmpty { listOfNotNull(scene) } ?: listOfNotNull(scene)
+        candidates.firstNotNullOfOrNull { it.assembledVideo }
+            ?.takeIf { File(it.filePath).exists() }
+    }
+    val preferredTakeId = remember(scene?.takes) {
+        val takes = scene?.takes.orEmpty()
+        val validTakes = takes
+            .filter { File(it.filePath).exists() && File(it.filePath).length() > 0L }
+            .sortedByDescending { it.takeNumber }
+        (validTakes.firstOrNull { it.isFavorite } ?: validTakes.firstOrNull())?.id
     }
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -146,6 +174,7 @@ fun SceneTakesScreen(
     var previewTake by remember { mutableStateOf<Take?>(null) }
     var takePendingDelete by remember { mutableStateOf<Take?>(null) }
     var showEditDialog by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var editorStatusBanner by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -156,6 +185,7 @@ fun SceneTakesScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = { MinimizedAssemblyStatusBar(viewModel = viewModel) },
         topBar = {
             TopAppBar(
                 title = {
@@ -174,6 +204,81 @@ fun SceneTakesScreen(
                     if (scene != null) {
                         IconButton(onClick = { showEditDialog = true }) {
                             Icon(Icons.Default.Edit, contentDescription = "Edit scene script")
+                        }
+                        if (scene.takes.isNotEmpty()) {
+                            Box {
+                                IconButton(onClick = { showOverflowMenu = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "More take actions")
+                                }
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false },
+                                ) {
+                                    if (showNextInFlow) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (savedAssembledVideo != null) {
+                                                        "Re-assemble Video"
+                                                    } else {
+                                                        "Polish & Assemble"
+                                                    },
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.MovieCreation,
+                                                    contentDescription = null,
+                                                    tint = StudioTertiary,
+                                                )
+                                            },
+                                            enabled = assemblyUiState !is SceneAssemblyUiState.InProgress,
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                viewModel.openAssemblyOptionsForSceneId(scene.id)
+                                            },
+                                        )
+                                        if (savedAssembledVideo != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Watch Assembled Video") },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                                },
+                                                onClick = {
+                                                    showOverflowMenu = false
+                                                    viewModel.openSavedAssembledVideo(
+                                                        sceneIds = groupSceneIds,
+                                                        record = savedAssembledVideo,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                        HorizontalDivider()
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Export All Takes to Photos") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.PhotoLibrary, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.exportAllTakesToPhotos(scene)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share All Takes") },
+                                        leadingIcon = {
+                                            Icon(Icons.Default.Share, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.takeStorageManager.createMultiShareIntent(scene.takes)?.let { intent ->
+                                                context.startActivity(intent)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -203,38 +308,24 @@ fun SceneTakesScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                val savedAssembledVideo = remember(scene.assembledVideo) {
-                    scene.assembledVideo?.takeIf { File(it.filePath).exists() }
-                }
                 SceneSummaryHeader(
                     scene = scene,
                     nextActionLabel = nextActionLabel,
-                    nextSceneTitle = nextScene?.title,
+                    nextSceneTitle = flowNextScene?.title,
                     isAssembling = assemblyUiState is SceneAssemblyUiState.InProgress,
                     onFilm = { onFilmScene(scene.id) },
-                    onNextScene = nextScene?.let { next -> { onFilmNextScene(next.id) } },
+                    onNextScene = flowNextScene?.let { next -> { onFilmNextScene(next.id) } },
                     onAssemble = if (scene.takes.isNotEmpty()) {
-                        {
-                            viewModel.openAssemblyOptions(
-                                sceneGroupTitle = scene.title,
-                                scenesToAssemble = listOf(scene),
-                            )
-                        }
+                        { viewModel.openAssemblyOptionsForSceneId(scene.id) }
                     } else {
                         null
                     },
                     onWatchAssembled = savedAssembledVideo?.let { record ->
                         {
                             viewModel.openSavedAssembledVideo(
-                                sceneIds = listOf(scene.id),
+                                sceneIds = groupSceneIds,
                                 record = record,
                             )
-                        }
-                    },
-                    onExportAll = { viewModel.exportAllTakesToPhotos(scene) },
-                    onShareAll = {
-                        viewModel.takeStorageManager.createMultiShareIntent(scene.takes)?.let { intent ->
-                            context.startActivity(intent)
                         }
                     },
                 )
@@ -259,7 +350,7 @@ fun SceneTakesScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Tap Film New Take to open the teleprompter and record with your selfie camera and DJI Mic.",
+                                text = "Tap Film Scene to open the teleprompter and record with your camera and mic.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -278,6 +369,7 @@ fun SceneTakesScreen(
                 items(scene.takes.sortedByDescending { it.takeNumber }, key = { it.id }) { take ->
                     TakeCard(
                         take = take,
+                        isUsedInAssembly = take.id == preferredTakeId,
                         onPlay = { previewTake = take },
                         onToggleFavorite = { viewModel.toggleFavoriteTake(scene.id, take.id) },
                         onExport = { viewModel.exportTakeToPhotos(scene.id, take) },
@@ -298,7 +390,7 @@ fun SceneTakesScreen(
             take = take,
             nextActionLabel = nextActionLabel,
             onDismiss = { previewTake = null },
-            onNextScene = nextScene?.let { next ->
+            onNextScene = flowNextScene?.let { next ->
                 {
                     previewTake = null
                     onFilmNextScene(next.id)
@@ -435,11 +527,6 @@ fun SceneTakesScreen(
             onDismiss = viewModel::dismissScriptingPaywall,
         )
     }
-
-    SceneAssemblyDialogs(
-        assemblyUiState = assemblyUiState,
-        viewModel = viewModel,
-    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -453,8 +540,6 @@ private fun SceneSummaryHeader(
     onNextScene: (() -> Unit)?,
     onAssemble: (() -> Unit)? = null,
     onWatchAssembled: (() -> Unit)? = null,
-    onExportAll: () -> Unit,
-    onShareAll: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -489,73 +574,79 @@ private fun SceneSummaryHeader(
                 color = MaterialTheme.colorScheme.onSurface,
             )
 
-            if (onNextScene != null && nextActionLabel != null && scene.takes.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(
-                        onClick = onFilm,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            Icons.Default.Videocam,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Reshoot", maxLines = 1)
-                    }
+            when {
+                scene.takes.isEmpty() -> {
                     Button(
-                        onClick = onNextScene,
-                        modifier = Modifier.weight(1.25f),
+                        onClick = onFilm,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(nextActionLabel, maxLines = 1)
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
+                        Icon(Icons.Default.Videocam, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Film Scene")
                     }
                 }
-                nextSceneTitle?.let { nextTitle ->
-                    Text(
-                        text = "Up next: $nextTitle",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            } else {
-                Button(
-                    onClick = onFilm,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Videocam, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (scene.takes.isEmpty()) {
-                            "Film Scene"
-                        } else {
-                            "Film Next Take (Take ${scene.takes.maxOf { it.takeNumber } + 1})"
-                        },
-                    )
-                }
-            }
-
-            if (scene.takes.isNotEmpty()) {
-                if (onAssemble != null || onWatchAssembled != null) {
+                onNextScene != null && nextActionLabel != null -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        FilledTonalButton(
+                            onClick = onFilm,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                Icons.Default.Videocam,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Reshoot", maxLines = 1)
+                        }
+                        Button(
+                            onClick = onNextScene,
+                            modifier = Modifier.weight(1.25f),
+                        ) {
+                            Text(nextActionLabel, maxLines = 1)
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    nextSceneTitle?.let { nextTitle ->
+                        Text(
+                            text = "Up next: $nextTitle",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                else -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilledTonalButton(
+                            onClick = onFilm,
+                            modifier = Modifier.weight(0.95f),
+                        ) {
+                            Icon(
+                                Icons.Default.Videocam,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Reshoot", maxLines = 1)
+                        }
                         if (onAssemble != null) {
                             Button(
                                 onClick = onAssemble,
                                 enabled = !isAssembling,
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.weight(1.3f),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = StudioTertiary,
                                     contentColor = MaterialTheme.colorScheme.onTertiary,
@@ -568,65 +659,31 @@ private fun SceneSummaryHeader(
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = if (onWatchAssembled != null) {
-                                        "Re-assemble"
-                                    } else {
-                                        "Polish & Assemble"
-                                    },
+                                    text = if (onWatchAssembled != null) "Re-assemble" else "Assemble →",
                                     maxLines = 1,
                                 )
                             }
                         }
-                        if (onWatchAssembled != null) {
-                            FilledTonalButton(
-                                onClick = onWatchAssembled,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(
-                                    Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Watch", maxLines = 1)
-                            }
-                        }
                     }
-                    if (onWatchAssembled == null) {
+                    if (onWatchAssembled != null) {
+                        OutlinedButton(
+                            onClick = onWatchAssembled,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Watch Assembled Video", maxLines = 1)
+                        }
+                    } else if (onAssemble != null) {
                         Text(
-                            text = "Add 3D hook title, behind-person text, captions, trim & color",
+                            text = "Add 3D hook title, captions, trim, color & audio polish",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onExportAll,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            Icons.Default.PhotoLibrary,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Export All", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = onShareAll,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            Icons.Default.Share,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text("Share All", maxLines = 1)
                     }
                 }
             }
@@ -637,6 +694,7 @@ private fun SceneSummaryHeader(
 @Composable
 private fun TakeCard(
     take: Take,
+    isUsedInAssembly: Boolean = false,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onExport: () -> Unit,
@@ -655,11 +713,11 @@ private fun TakeCard(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(
-            width = if (take.isFavorite) 1.5.dp else 1.dp,
-            color = if (take.isFavorite) {
-                DirectionStartAmber.copy(alpha = 0.85f)
-            } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            width = if (take.isFavorite || isUsedInAssembly) 1.5.dp else 1.dp,
+            color = when {
+                take.isFavorite -> DirectionStartAmber.copy(alpha = 0.85f)
+                isUsedInAssembly -> StudioTertiary.copy(alpha = 0.65f)
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
             },
         ),
     ) {
@@ -721,10 +779,35 @@ private fun TakeCard(
                                     modifier = Modifier.size(12.dp),
                                 )
                                 Text(
-                                    text = "Best Take • Used in Assemble",
+                                    text = "Best Take · Used in Assembly",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = DirectionStartAmber,
                                     fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    } else if (isUsedInAssembly) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = StudioTertiary.copy(alpha = 0.15f),
+                            border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.55f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = StudioTertiary,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "Latest · Used in Assembly",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioTertiary,
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
@@ -1048,13 +1131,12 @@ private fun SceneTakesScreenPreview() {
                         nextSceneTitle = "Shot 2: Lock Phone Exposure",
                         onFilm = {},
                         onNextScene = {},
-                        onExportAll = {},
-                        onShareAll = {},
                     )
                 }
                 items(takes, key = { it.id }) { take ->
                     TakeCard(
                         take = take,
+                        isUsedInAssembly = take.isFavorite,
                         onPlay = {},
                         onToggleFavorite = {},
                         onExport = {},

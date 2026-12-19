@@ -62,6 +62,133 @@ class SubjectMaskMathTest {
     }
 
     @Test
+    fun refineMaskWithRgbEdgesSnapsWhiteShirtBoundaryAndSuppressesWallHalo() {
+        // 5x3 strip: columns 0..2 are bright white t-shirt, columns 3..4 are darker wall.
+        // Column 2 (sleeve edge) has uncertain ML Kit confidence 0.40f; column 3 (wall edge) has halo 0.35f.
+        val whiteShirt = 0xFFF4F4F2.toInt()
+        val darkWall = 0xFF6E6A64.toInt()
+        val width = 5
+        val height = 3
+        val rgb = IntArray(width * height) { idx ->
+            if (idx % width <= 2) whiteShirt else darkWall
+        }
+        val conf = FloatArray(width * height) { idx ->
+            when (idx % width) {
+                0, 1 -> 0.96f
+                2 -> 0.40f // uncertain white sleeve edge
+                3 -> 0.35f // soft background halo next to sleeve
+                else -> 0.02f
+            }
+        }
+
+        val refined = SubjectMaskMath.refineMaskWithRgbEdges(conf, rgb, width, height)
+        // Center row (y = 1): white sleeve edge snaps cleanly into solid foreground
+        assertTrue("Expected white sleeve pixel > 0.85, got ${refined[width + 2]}", refined[width + 2] > 0.85f)
+        // Center row (y = 1): background wall halo snaps cleanly down well below DEFAULT_EDGE_LOW
+        assertTrue("Expected wall halo pixel < 0.15, got ${refined[width + 3]}", refined[width + 3] < 0.15f)
+        // After quantization, white sleeve is 100% opaque (255) and wall halo is 100% clear (0)
+        val quantized = SubjectMaskMath.quantizeFeatheredMask(refined)
+        assertEquals(255, quantized[width + 2].toInt() and 0xFF)
+        assertEquals(0, quantized[width + 3].toInt() and 0xFF)
+    }
+
+    @Test
+    fun sharpenCutoutOcclusionReducesSemiTransparentEdgeBleed() {
+        assertEquals(0f, SubjectMaskMath.sharpenCutoutOcclusion(0.20f), 0.0001f)
+        assertEquals(0.5f, SubjectMaskMath.sharpenCutoutOcclusion(0.50f), 0.001f)
+        assertEquals(1f, SubjectMaskMath.sharpenCutoutOcclusion(0.80f), 0.0001f)
+    }
+
+    @Test
+    fun refineMaskWithRgbEdgesDoesNotErodeWhiteSleeveAgainstCreamWall() {
+        // White sleeve (cols 0..2) next to a very similar off-white/cream wall (cols 3..4).
+        // ML Kit gives moderate confidence 0.42f on col 2 (sleeve edge) and 0.0f on wall.
+        val whiteSleeve = 0xFFF2F1EC.toInt()
+        val creamWall = 0xFFEAE6DC.toInt()
+        val width = 5
+        val height = 3
+        val rgb = IntArray(width * height) { idx ->
+            if (idx % width <= 2) whiteSleeve else creamWall
+        }
+        val conf = FloatArray(width * height) { idx ->
+            when (idx % width) {
+                0, 1 -> 0.80f
+                2 -> 0.42f // white sleeve edge next to similar cream wall
+                else -> 0.0f
+            }
+        }
+
+        val refined = SubjectMaskMath.refineMaskWithRgbEdges(conf, rgb, width, height)
+        // Must NOT erode the white sleeve pixel below its ML Kit confidence!
+        assertTrue(
+            "White sleeve pixel should not be eroded by cream wall, got ${refined[width + 2]}",
+            refined[width + 2] >= 0.42f,
+        )
+    }
+
+    @Test
+    fun fuseWithEmptyRoomBackgroundRescuesDroppedWhiteSleeveWhileIgnoringPlayingTv() {
+        // 16x10 scene: dark fireplace/speaker background (rgb 40,42,46) with a playing bright TV
+        // in the far top-right corner (cols 12..15, rows 0..3) and a white sleeve across rows 4..6, cols 3..9.
+        val w = 16
+        val h = 10
+        val darkWall = 0xFF282A2E.toInt()
+        val whiteSleeve = 0xFFF0F0EE.toInt()
+        val tvBrightOrange = 0xFFFF8822.toInt()
+
+        val bgRgb = IntArray(w * h) { darkWall }
+        val frameRgb = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 4..6 && x in 3..9 -> whiteSleeve
+                y in 0..3 && x in 12..15 -> tvBrightOrange // playing TV changed wildly vs empty room
+                else -> darkWall
+            }
+        }
+        // ML Kit sees torso/upper arm solidly at cols 3..6, drops to weak/zero on outstretched forearm cols 7..9
+        val mlConf = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 4..6 && x in 3..6 -> 0.92f
+                y in 4..6 && x == 7 -> 0.14f // weak ML Kit signal on forearm
+                y in 4..6 && x in 8..9 -> 0.0f // dropped completely on wrist/hand
+                else -> 0.01f
+            }
+        }
+
+        val fused = SubjectMaskMath.fuseWithEmptyRoomBackground(
+            confidence = mlConf,
+            frameRgb = frameRgb,
+            backgroundRgb = bgRgb,
+            width = w,
+            height = h,
+        )
+        // Outstretched white forearm (x=7,8,9 on row 5) should be rescued cleanly into solid foreground
+        assertTrue("Expected x=7 rescued > 0.80, got ${fused[5 * w + 7]}", fused[5 * w + 7] > 0.80f)
+        assertTrue("Expected x=8 rescued > 0.75, got ${fused[5 * w + 8]}", fused[5 * w + 8] > 0.75f)
+        assertTrue("Expected x=9 rescued > 0.75, got ${fused[5 * w + 9]}", fused[5 * w + 9] > 0.75f)
+        // Disconnected playing TV in top-right must remain background!
+        assertTrue("Expected playing TV to stay < 0.05, got ${fused[1 * w + 14]}", fused[1 * w + 14] < 0.05f)
+    }
+
+    @Test
+    fun fillBacklitForegroundHolesBridgesNarrowBiteAcrossThinForearm() {
+        // 7x5 horizontal white sleeve at row 2 with a 1px dip in the middle (col 3)
+        val w = 7
+        val h = 5
+        val conf = FloatArray(w * h) { 0.02f }
+        for (x in 1..5) {
+            conf[2 * w + x] = if (x == 3) 0.08f else 0.88f
+        }
+        val healed = SubjectMaskMath.fillBacklitForegroundHoles(conf, width = w, height = h)
+        assertTrue("Expected sleeve bite healed > 0.75, got ${healed[2 * w + 3]}", healed[2 * w + 3] > 0.75f)
+        // Empty wall above sleeve stays background
+        assertTrue("Expected empty wall to stay < 0.10, got ${healed[3]}", healed[3] < 0.10f)
+    }
+
+    @Test
     fun emptyRoomGateSuppressesTinySpecksAndPassesRealPerson() {
         val emptyWithSpeck = FloatArray(100) { 0.02f }
         emptyWithSpeck[10] = 0.60f // 1% speck -> below 1.2% person threshold

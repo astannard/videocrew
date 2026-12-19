@@ -73,13 +73,13 @@ fun SceneShotsScreen(
     onBack: () -> Unit,
     onFilmScene: (String) -> Unit,
     onOpenSceneTakes: (String) -> Unit,
+    onOpenAiStudio: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
 ) {
     val allScenes by viewModel.scenes.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val scriptVoices by viewModel.scriptVoices.collectAsStateWithLifecycle()
     val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
-    val aiStudioState by viewModel.aiStudioState.collectAsStateWithLifecycle()
     val billingState by viewModel.billingState.collectAsStateWithLifecycle()
     val showScriptingPaywall by viewModel.showScriptingPaywall.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
@@ -98,7 +98,6 @@ fun SceneShotsScreen(
     }
     var scenePendingDelete by remember { mutableStateOf<Scene?>(null) }
     var shotPendingMerge by remember { mutableStateOf<Scene?>(null) }
-    var showAiWholeSceneEdit by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.messages.collect { msg ->
@@ -108,6 +107,7 @@ fun SceneShotsScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = { MinimizedAssemblyStatusBar(viewModel = viewModel) },
         topBar = {
             val allFilmedInTopBar = scriptGroup.filmedShotCount == scriptGroup.shots.size &&
                 scriptGroup.shots.isNotEmpty()
@@ -149,7 +149,7 @@ fun SceneShotsScreen(
                                         sceneTitle = scriptGroup.title,
                                         shots = scriptGroup.shots,
                                     )
-                                    showAiWholeSceneEdit = true
+                                    onOpenAiStudio()
                                 },
                             ) {
                                 Icon(
@@ -689,48 +689,6 @@ fun SceneShotsScreen(
         )
     }
 
-    if (showAiWholeSceneEdit && aiStudioState.isEditingSavedScene) {
-        AiScriptStudioDialog(
-            studioState = aiStudioState,
-            settings = settings,
-            billingState = billingState,
-            voices = scriptVoices,
-            onSelectVoice = viewModel::selectStudioVoice,
-            onRewriteInVoice = viewModel::rewriteSceneInVoice,
-            onGenerateScript = { _, _, _, _ -> },
-            onGenerateHooks = { _, _, _ -> },
-            onGenerateHooksForActiveScript = viewModel::generateHooksForActiveScript,
-            onApplyHookToShotOne = viewModel::applyHookToActiveScriptShotOne,
-            onDismissRun3SoftBanner = viewModel::dismissRun3SoftBanner,
-            onSwitchToAutoCloud = { onDone -> viewModel.switchToAutoCloudEngine(onDone) },
-            onOpenUpgradePaywall = { source -> viewModel.openUpgradePaywall(source) },
-            onDismissUpgradePaywall = viewModel::dismissUpgradePaywall,
-            onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
-            onRestorePurchases = viewModel::restoreStudioPurchases,
-            onOpenSettingsForApiKey = {
-                viewModel.dismissUpgradePaywall()
-                viewModel.clearAiStudioState()
-                showAiWholeSceneEdit = false
-                onOpenSettings()
-            },
-            onDraftVpmlChange = viewModel::updateStudioDraftVpml,
-            onUndoVarietyRewrite = viewModel::undoStudioVarietyRewrite,
-            onFixVariety = viewModel::fixStudioTransitionVariety,
-            onSelectTargetShot = viewModel::selectStudioTargetShot,
-            onReviseScript = { instruction -> viewModel.reviseStudioScript(instruction) },
-            onUndoRevision = viewModel::undoStudioRevision,
-            onRedoRevision = viewModel::redoStudioRevision,
-            onCreateScene = { title, vpml ->
-                viewModel.saveEditedExistingScene(title, vpml)
-                showAiWholeSceneEdit = false
-            },
-            onDismiss = {
-                viewModel.clearAiStudioState()
-                showAiWholeSceneEdit = false
-            },
-        )
-    }
-
     if (showScriptingPaywall) {
         StudioPaywallSheet(
             billingState = billingState,
@@ -814,11 +772,6 @@ fun SceneShotsScreen(
             },
         )
     }
-
-    SceneAssemblyDialogs(
-        assemblyUiState = assemblyUiState,
-        viewModel = viewModel,
-    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

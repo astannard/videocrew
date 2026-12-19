@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -30,6 +31,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -52,10 +54,33 @@ enum class HookTitleStyle(val key: String, val label: String) {
     }
 }
 
+enum class HookTitleLayoutMode(val key: String, val label: String) {
+    STANDARD("STANDARD", "Standard"),
+    WORD_STACK("WORD_STACK", "Word Stack"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): HookTitleLayoutMode =
+            entries.firstOrNull { it.key.equals(key?.trim(), ignoreCase = true) } ?: STANDARD
+    }
+}
+
+enum class HookTitleExitTrigger(val key: String, val label: String) {
+    FIXED_TIMER("FIXED_TIMER", "Timed"),
+    ON_WALK_OUT("ON_WALK_OUT", "Walk-Out"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): HookTitleExitTrigger =
+            entries.firstOrNull { it.key.equals(key?.trim(), ignoreCase = true) } ?: FIXED_TIMER
+    }
+}
+
 enum class HookTitlePosition(val key: String, val label: String, val ndcAnchorY: Float) {
     TOP("TOP", "Top", 0.66f),
     UPPER("UPPER", "Upper Third", 0.42f),
     CENTER("CENTER", "Center", 0.08f),
+    HORIZON("HORIZON", "Snap to Line", 0.0f),
     ;
 
     companion object {
@@ -66,6 +91,7 @@ enum class HookTitlePosition(val key: String, val label: String, val ndcAnchorY:
 
 enum class HookTitleEntranceTransition(val key: String, val label: String) {
     SOFT_FADE("SOFT_FADE", "Soft Fade"),
+    DROP_IN("DROP_IN", "Drop & Land"),
     WALL_SNAP("WALL_SNAP", "3D Wall Snap"),
     WORD_POP("WORD_POP", "Word Pop"),
     ;
@@ -92,13 +118,148 @@ data class HookTitleSizePreset(
     val scale: Float,
 )
 
+enum class HookTitleLookPreset(
+    val label: String,
+    val subtitle: String,
+    val textColorArgb: Long,
+    val style: HookTitleStyle,
+    val layoutMode: HookTitleLayoutMode,
+    val position: HookTitlePosition,
+    val durationMs: Long,
+    val fontSizeScale: Float,
+    val placeBehindPerson: Boolean,
+    val castSubjectShadow: Boolean,
+    val entranceTransition: HookTitleEntranceTransition,
+    val exitTransition: HookTitleExitTransition,
+    val dropMotionBlur: Boolean,
+    val matchRoomLighting: Boolean,
+) {
+    BEHIND_WALL_3D(
+        label = "Behind Wall 3D",
+        subtitle = "3D depth + shadow + drop",
+        textColorArgb = HookTitleConfig.DEFAULT_OFF_WHITE_ARGB,
+        style = HookTitleStyle.CINEMA_3D,
+        layoutMode = HookTitleLayoutMode.STANDARD,
+        position = HookTitlePosition.UPPER,
+        durationMs = 4_000L,
+        fontSizeScale = 2.0f,
+        placeBehindPerson = true,
+        castSubjectShadow = true,
+        entranceTransition = HookTitleEntranceTransition.WALL_SNAP,
+        exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+        dropMotionBlur = true,
+        matchRoomLighting = true,
+    ),
+    POSTER_STACK(
+        label = "Poster Stack",
+        subtitle = "Full-width stacked words",
+        textColorArgb = 0xFFFFFFFFL,
+        style = HookTitleStyle.CINEMA_3D,
+        layoutMode = HookTitleLayoutMode.WORD_STACK,
+        position = HookTitlePosition.CENTER,
+        durationMs = 4_000L,
+        fontSizeScale = 1.65f,
+        placeBehindPerson = true,
+        castSubjectShadow = true,
+        entranceTransition = HookTitleEntranceTransition.WORD_POP,
+        exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+        dropMotionBlur = true,
+        matchRoomLighting = true,
+    ),
+    GIGANTIC_POSTER(
+        label = "Gigantic Poster",
+        subtitle = "400% bold behind person",
+        textColorArgb = 0xFFFFFFFFL,
+        style = HookTitleStyle.CINEMA_3D,
+        layoutMode = HookTitleLayoutMode.STANDARD,
+        position = HookTitlePosition.CENTER,
+        durationMs = 4_000L,
+        fontSizeScale = 4.0f,
+        placeBehindPerson = true,
+        castSubjectShadow = true,
+        entranceTransition = HookTitleEntranceTransition.WORD_POP,
+        exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+        dropMotionBlur = true,
+        matchRoomLighting = true,
+    ),
+    CLEAN_EDITORIAL(
+        label = "Clean Editorial",
+        subtitle = "Crisp subtle 3D fade",
+        textColorArgb = HookTitleConfig.DEFAULT_OFF_WHITE_ARGB,
+        style = HookTitleStyle.SUBTLE_3D,
+        layoutMode = HookTitleLayoutMode.STANDARD,
+        position = HookTitlePosition.UPPER,
+        durationMs = 3_000L,
+        fontSizeScale = 1.30f,
+        placeBehindPerson = false,
+        castSubjectShadow = true,
+        entranceTransition = HookTitleEntranceTransition.SOFT_FADE,
+        exitTransition = HookTitleExitTransition.FADE,
+        dropMotionBlur = true,
+        matchRoomLighting = true,
+    ),
+    CINEMA_DROP(
+        label = "Cinema Drop",
+        subtitle = "Warm gold 3D + Peel & Drop",
+        textColorArgb = 0xFFFFD166L,
+        style = HookTitleStyle.CINEMA_3D,
+        layoutMode = HookTitleLayoutMode.STANDARD,
+        position = HookTitlePosition.UPPER,
+        durationMs = 4_000L,
+        fontSizeScale = 1.65f,
+        placeBehindPerson = false,
+        castSubjectShadow = true,
+        entranceTransition = HookTitleEntranceTransition.WALL_SNAP,
+        exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+        dropMotionBlur = true,
+        matchRoomLighting = true,
+    ),
+    ;
+
+    fun applyTo(current: HookTitleConfig): HookTitleConfig = current.copy(
+        textColorArgb = textColorArgb,
+        style = style,
+        layoutMode = layoutMode,
+        position = position,
+        durationMs = durationMs,
+        fontSizeScale = fontSizeScale.coerceIn(
+            HookTitleConfig.MIN_FONT_SIZE_SCALE,
+            HookTitleConfig.MAX_FONT_SIZE_SCALE,
+        ),
+        placeBehindPerson = placeBehindPerson,
+        castSubjectShadow = castSubjectShadow,
+        entranceTransition = entranceTransition,
+        exitTransition = exitTransition,
+        dropMotionBlur = dropMotionBlur,
+        matchRoomLighting = matchRoomLighting,
+    )
+
+    fun matches(config: HookTitleConfig): Boolean =
+        config.textColorArgb == textColorArgb &&
+            config.style == style &&
+            config.layoutMode == layoutMode &&
+            config.position == position &&
+            config.durationMs == durationMs &&
+            abs(config.fontSizeScale - fontSizeScale) < 0.08f &&
+            config.placeBehindPerson == placeBehindPerson &&
+            config.entranceTransition == entranceTransition &&
+            config.exitTransition == exitTransition &&
+            config.matchRoomLighting == matchRoomLighting
+}
+
 data class HookTitleConfig(
     val enabled: Boolean = false,
     val text: String = "",
     val textColorArgb: Long = DEFAULT_OFF_WHITE_ARGB,
     val style: HookTitleStyle = HookTitleStyle.SUBTLE_3D,
+    val layoutMode: HookTitleLayoutMode = HookTitleLayoutMode.STANDARD,
     val position: HookTitlePosition = HookTitlePosition.UPPER,
+    val horizonLineYFraction: Float? = null,
+    val horizonLineTiltDeg: Float = 0f,
+    val clipBehindHorizonLine: Boolean = false,
     val durationMs: Long = DEFAULT_DURATION_MS,
+    val exitTrigger: HookTitleExitTrigger = HookTitleExitTrigger.FIXED_TIMER,
+    val walkOutTriggerMs: Long? = null,
     val fontSizeScale: Float = DEFAULT_FONT_SIZE_SCALE,
     val placeBehindPerson: Boolean = false,
     val castSubjectShadow: Boolean = true,
@@ -113,16 +274,85 @@ data class HookTitleConfig(
     val isActive: Boolean
         get() = enabled && trimmedText.isNotEmpty()
 
+    val resolvedHorizonLineYFraction: Float
+        get() = (horizonLineYFraction ?: DEFAULT_HORIZON_Y_FRACTION)
+            .coerceIn(MIN_HORIZON_Y_FRACTION, MAX_HORIZON_Y_FRACTION)
+
+    val resolvedHorizonLineTiltDeg: Float
+        get() = if (isHorizonAligned) {
+            horizonLineTiltDeg.coerceIn(MIN_HORIZON_TILT_DEG, MAX_HORIZON_TILT_DEG)
+        } else {
+            0f
+        }
+
+    val isHorizonAligned: Boolean
+        get() = position == HookTitlePosition.HORIZON
+
+    val shouldClipBehindHorizon: Boolean
+        get() = isHorizonAligned && clipBehindHorizonLine
+
+    val usesWalkOutExit: Boolean
+        get() = exitTrigger == HookTitleExitTrigger.ON_WALK_OUT
+
+    /**
+     * Returns the exact exit onset timestamp (relative to Shot 1 start) when [usesWalkOutExit]
+     * is active, or `null` for standard fixed-timer titles.
+     */
+    fun resolveExitStartMs(clipKeptDurationMs: Long? = null): Long? {
+        if (!usesWalkOutExit) return null
+        val exitDur = when (exitTransition) {
+            HookTitleExitTransition.FADE -> 450L
+            HookTitleExitTransition.UNSTICK_DROP -> 1_350L
+        }
+        val explicit = walkOutTriggerMs
+        if (explicit != null) {
+            val maxStart = clipKeptDurationMs?.let { (it - 250L).coerceAtLeast(1_000L) }
+                ?: (MAX_WALK_OUT_DURATION_MS - exitDur)
+            return explicit.coerceIn(1_000L, maxStart)
+        }
+        return if (clipKeptDurationMs != null && clipKeptDurationMs > 0L) {
+            WalkOutMath.resolveFallbackTriggerMs(clipKeptDurationMs, exitDur)
+        } else {
+            durationMs.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
+        }
+    }
+
+    /**
+     * Total visible duration of the hook title (entrance + hold + exit). For fixed timers this
+     * is clamped to `1.5s..10s`; for Walk-Out mode it holds until the creator walks out + collapse.
+     */
+    fun resolveEffectiveDurationMs(clipKeptDurationMs: Long? = null): Long {
+        if (!usesWalkOutExit) {
+            return durationMs.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
+        }
+        val exitStart = resolveExitStartMs(clipKeptDurationMs) ?: durationMs
+        val exitDur = when (exitTransition) {
+            HookTitleExitTransition.FADE -> 450L
+            HookTitleExitTransition.UNSTICK_DROP -> HookTitleDropPhysics.exitDurationMs(
+                exitStart.coerceAtLeast(MIN_DURATION_MS),
+            )
+        }
+        val maxAllowed = clipKeptDurationMs?.coerceIn(MIN_DURATION_MS, MAX_WALK_OUT_DURATION_MS)
+            ?: MAX_WALK_OUT_DURATION_MS
+        return (exitStart + exitDur).coerceIn(MIN_DURATION_MS, maxAllowed)
+    }
+
     companion object {
         /** Warm high-contrast editorial off-white default. */
         const val DEFAULT_OFF_WHITE_ARGB: Long = 0xFFF5F2EBL
         const val DEFAULT_DURATION_MS: Long = 3_000L
         const val MIN_DURATION_MS: Long = 1_500L
         const val MAX_DURATION_MS: Long = 10_000L
+        const val MAX_WALK_OUT_DURATION_MS: Long = 60_000L
         const val DEFAULT_FONT_SIZE_SCALE: Float = 1.0f
         const val MIN_FONT_SIZE_SCALE: Float = 0.75f
-        const val MAX_FONT_SIZE_SCALE: Float = 2.10f
+        const val MAX_FONT_SIZE_SCALE: Float = 4.20f
         const val MAX_CHARS: Int = 64
+        const val DEFAULT_HORIZON_Y_FRACTION: Float = 0.56f
+        const val MIN_HORIZON_Y_FRACTION: Float = 0.15f
+        const val MAX_HORIZON_Y_FRACTION: Float = 0.90f
+        const val MIN_HORIZON_TILT_DEG: Float = -15f
+        const val MAX_HORIZON_TILT_DEG: Float = 15f
 
         val DURATION_PRESETS_MS: List<Long> = listOf(2_000L, 3_000L, 4_000L, 6_000L, 8_000L)
 
@@ -131,6 +361,8 @@ data class HookTitleConfig(
             HookTitleSizePreset("Big", 1.30f),
             HookTitleSizePreset("Huge", 1.65f),
             HookTitleSizePreset("Chunky", 2.0f),
+            HookTitleSizePreset("Massive", 3.0f),
+            HookTitleSizePreset("Gigantic", 4.0f),
         )
 
         val COLOR_SWATCHES: List<HookTitleColorSwatch> = listOf(
@@ -156,6 +388,177 @@ data class HookTitleConfig(
 
         fun colorNameFor(argb: Long): String =
             COLOR_SWATCHES.firstOrNull { it.argb == argb }?.name ?: "Custom"
+    }
+}
+
+/**
+ * Pure-JVM layout planner for **Word Stack** (poster typography) mode where each word gets its
+ * own stacked line scaled independently to fill almost the full safe width of the video frame.
+ */
+data class WordStackGlyphMetrics(
+    val widthPx: Float,
+    val topPx: Float,
+    val bottomPx: Float,
+)
+
+data class WordStackLineSpec(
+    val text: String,
+    val fontSizePx: Float,
+    val measuredWidthPx: Float,
+    val glyphTopPx: Float,
+    val glyphBottomPx: Float,
+    val visualHeightPx: Float,
+    val lineTopY: Float,
+    val baselineY: Float,
+)
+
+data class WordStackPlan(
+    val lines: List<WordStackLineSpec>,
+    val totalWidthPx: Float,
+    val totalHeightPx: Float,
+    val averageFontSizePx: Float,
+)
+
+object WordStackPlanner {
+    const val DEFAULT_MAX_LINES = 6
+    private const val REFERENCE_FONT_SIZE_PX = 100f
+
+    /**
+     * Splits [rawText] into stacked poster lines.
+     * - If the user entered manual `\n` line breaks, preserves each non-blank trimmed line so they
+     *   can deliberately group short words (e.g., `"3 TIPS\nFOR\nVIDEO"`).
+     * - Otherwise places each word on its own stacked line (overflow beyond [maxLines] is joined
+     *   onto the final line so no words are ever dropped).
+     */
+    fun splitIntoLines(
+        rawText: String,
+        maxLines: Int = DEFAULT_MAX_LINES,
+    ): List<String> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val limit = maxLines.coerceAtLeast(1)
+
+        if (trimmed.contains('\n')) {
+            val manualLines = trimmed
+                .split('\n')
+                .map { it.trim().replace(Regex("\\s+"), " ") }
+                .filter { it.isNotEmpty() }
+            if (manualLines.size <= limit) return manualLines
+            val head = manualLines.take(limit - 1)
+            val tail = manualLines.drop(limit - 1).joinToString(" ")
+            return head + tail
+        }
+
+        val words = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.size <= limit) return words
+        val head = words.take(limit - 1)
+        val tail = words.drop(limit - 1).joinToString(" ")
+        return head + tail
+    }
+
+    /**
+     * Computes exact per-line font sizes and tight visual vertical stacking so every line spans
+     * [targetWidthPx] edge-to-edge while preventing 1–2 character words from blowing up vertically
+     * and guaranteeing the full stack fits cleanly inside [maxHeightPx].
+     */
+    fun plan(
+        lines: List<String>,
+        targetWidthPx: Float,
+        maxHeightPx: Float,
+        maxSingleLineHeightPx: Float,
+        minFontSizePx: Float = 26f,
+        gapRatio: Float = 0.14f,
+        measureLineAtRef: (text: String, refSizePx: Float) -> WordStackGlyphMetrics,
+    ): WordStackPlan {
+        if (lines.isEmpty()) {
+            return WordStackPlan(emptyList(), 0f, 0f, minFontSizePx)
+        }
+        val safeTargetW = targetWidthPx.coerceAtLeast(64f)
+        val safeMaxH = maxHeightPx.coerceAtLeast(64f)
+        val safeSingleMaxH = maxSingleLineHeightPx.coerceAtLeast(36f)
+        val safeMinFont = minFontSizePx.coerceAtLeast(14f)
+
+        data class RawLine(
+            val text: String,
+            val fontSizePx: Float,
+            val widthPx: Float,
+            val topPx: Float,
+            val bottomPx: Float,
+            val visualHeightPx: Float,
+        )
+
+        val rawLines = lines.map { lineText ->
+            val ref = measureLineAtRef(lineText, REFERENCE_FONT_SIZE_PX)
+            val refW = ref.widthPx.coerceAtLeast(1f)
+            val refVisualH = (ref.bottomPx - ref.topPx).coerceAtLeast(REFERENCE_FONT_SIZE_PX * 0.45f)
+
+            val sizeForWidth = REFERENCE_FONT_SIZE_PX * (safeTargetW / refW)
+            val sizeForHeightCap = REFERENCE_FONT_SIZE_PX * (safeSingleMaxH / refVisualH)
+            val fontSize = min(sizeForWidth, sizeForHeightCap).coerceAtLeast(safeMinFont)
+            val scale = fontSize / REFERENCE_FONT_SIZE_PX
+
+            val scaledTop = ref.topPx * scale
+            val scaledBottom = ref.bottomPx * scale
+            val scaledVisualH = (scaledBottom - scaledTop).coerceAtLeast(fontSize * 0.45f)
+            RawLine(
+                text = lineText,
+                fontSizePx = fontSize,
+                widthPx = refW * scale,
+                topPx = scaledTop,
+                bottomPx = scaledBottom,
+                visualHeightPx = scaledVisualH,
+            )
+        }
+
+        val avgVisualH = rawLines.map { it.visualHeightPx }.average().toFloat().coerceAtLeast(24f)
+        val rawGap = (avgVisualH * gapRatio).coerceIn(5f, 32f)
+        val rawTotalH = rawLines.sumOf { it.visualHeightPx.toDouble() }.toFloat() +
+            rawGap * (rawLines.size - 1).coerceAtLeast(0)
+
+        // Uniformly shrink the entire stack if tall so relative word widths stay flush & balanced
+        val budgetScale = if (rawTotalH > safeMaxH && rawTotalH > 1f) {
+            safeMaxH / rawTotalH
+        } else {
+            1f
+        }
+        val finalGap = rawGap * budgetScale
+
+        var cursorY = 0f
+        val specs = ArrayList<WordStackLineSpec>(rawLines.size)
+        var maxW = 0f
+        var fontSum = 0f
+        for (idx in rawLines.indices) {
+            val rl = rawLines[idx]
+            val fSize = (rl.fontSizePx * budgetScale).coerceAtLeast(16f)
+            val w = rl.widthPx * budgetScale
+            val top = rl.topPx * budgetScale
+            val bottom = rl.bottomPx * budgetScale
+            val visH = rl.visualHeightPx * budgetScale
+            val baselineY = cursorY - top
+            specs += WordStackLineSpec(
+                text = rl.text,
+                fontSizePx = fSize,
+                measuredWidthPx = w,
+                glyphTopPx = top,
+                glyphBottomPx = bottom,
+                visualHeightPx = visH,
+                lineTopY = cursorY,
+                baselineY = baselineY,
+            )
+            if (w > maxW) maxW = w
+            fontSum += fSize
+            cursorY += visH
+            if (idx < rawLines.lastIndex) {
+                cursorY += finalGap
+            }
+        }
+
+        return WordStackPlan(
+            lines = specs,
+            totalWidthPx = maxW,
+            totalHeightPx = cursorY.coerceAtLeast(24f),
+            averageFontSizePx = (fontSum / specs.size.coerceAtLeast(1)).coerceAtLeast(16f),
+        )
     }
 }
 
@@ -388,12 +791,17 @@ data class GlyphEntrancePose(
 
 /**
  * Pure-JVM physics engine for tactile volumetric 3D entrance animations:
+ * - [HookTitleEntranceTransition.DROP_IN]: solid 3D letters drop from above the frame under
+ *   gravity (bottom line landing first so stacked words pile cleanly onto a ledge/horizon) and
+ *   settle with a weighty impact bounce.
  * - [HookTitleEntranceTransition.WALL_SNAP]: letters swing onto the wall magnetically one-by-one
  *   with a subtle damped physical settle.
  * - [HookTitleEntranceTransition.WORD_POP]: whole words punch onto the room wall in reading order
  *   with crisp 3D depth settle.
  */
 object HookTitleEntrancePhysics {
+    private const val DROP_IMPACT_PHASE = 0.64f
+
     fun entranceDurationMs(
         hookDurationMs: Long,
         transition: HookTitleEntranceTransition,
@@ -404,10 +812,11 @@ object HookTitleEntrancePhysics {
         )
         val raw = when (transition) {
             HookTitleEntranceTransition.SOFT_FADE -> 380L
+            HookTitleEntranceTransition.DROP_IN -> 920L
             HookTitleEntranceTransition.WALL_SNAP -> 680L
             HookTitleEntranceTransition.WORD_POP -> 760L
         }
-        return raw.coerceAtMost((clamped * 0.44f).roundToInt().toLong().coerceAtLeast(320L))
+        return raw.coerceAtMost((clamped * 0.48f).roundToInt().toLong().coerceAtLeast(320L))
     }
 
     fun evaluateGlyph(
@@ -416,6 +825,9 @@ object HookTitleEntrancePhysics {
         wordCount: Int,
         entranceProgress: Float,
         transition: HookTitleEntranceTransition,
+        startYNorm: Float = 0.35f,
+        lineIndex: Int = 0,
+        lineCount: Int = 1,
     ): GlyphEntrancePose {
         val clamped = entranceProgress.coerceIn(0f, 1f)
         if (clamped >= 1f || transition == HookTitleEntranceTransition.SOFT_FADE) {
@@ -436,6 +848,79 @@ object HookTitleEntrancePhysics {
         }
 
         return when (transition) {
+            HookTitleEntranceTransition.DROP_IN -> {
+                // Bottom-to-top line cascade so lower lines land on the floor/horizon first,
+                // then upper lines drop cleanly on top, with organic per-letter variation.
+                val safeLines = lineCount.coerceAtLeast(1)
+                val bottomRank = (safeLines - 1 - lineIndex.coerceIn(0, safeLines - 1))
+                val lineStagger = if (safeLines > 1) {
+                    (bottomRank.toFloat() / (safeLines - 1).toFloat()) * 0.24f
+                } else {
+                    0f
+                }
+                val letterStagger = (timing.startFraction * 0.36f).coerceIn(0f, 0.16f)
+                val startFrac = (lineStagger + letterStagger).coerceIn(0f, 0.40f)
+                val span = (1f - startFrac).coerceIn(0.48f, 0.72f)
+                if (clamped <= startFrac) {
+                    return hiddenEntrancePose()
+                }
+                val u = ((clamped - startFrac) / span).coerceIn(0f, 1f)
+                val dropStartOffsetY = -(startYNorm.coerceIn(0.08f, 0.92f) + 0.24f)
+
+                val offsetY: Float
+                val pitchX: Float
+                val yawY: Float
+                val rollZ: Float
+                val shadowSep: Float
+                val alpha: Float
+
+                if (u <= DROP_IMPACT_PHASE) {
+                    // Phase 1: gravity-accelerated free-fall straight into the resting line
+                    val f = (u / DROP_IMPACT_PHASE).coerceIn(0f, 1f)
+                    val invQuad = 1f - f * f
+                    offsetY = dropStartOffsetY * invQuad
+                    pitchX = -22f * invQuad
+                    yawY = timing.yawDir * 7f * (1f - f)
+                    rollZ = timing.cornerSign * 8f * (1f - f)
+                    shadowSep = 1.55f * (1f - f)
+                    alpha = (f / 0.12f).coerceIn(0f, 1f)
+                } else {
+                    // Phase 2: weighty impact rebound strictly >= resting floor (offsetY <= 0)
+                    // so letters never clip beneath a Horizon / Wall line when they land!
+                    val b = ((u - DROP_IMPACT_PHASE) / (1f - DROP_IMPACT_PHASE)).coerceIn(0f, 1f)
+                    val bounceUp = if (b < 0.62f) {
+                        val phase1 = b / 0.62f
+                        -0.028f * sin(phase1 * PI).toFloat()
+                    } else {
+                        val phase2 = (b - 0.62f) / 0.38f
+                        -0.007f * sin(phase2 * PI).toFloat()
+                    }
+                    val damp = (1f - b).pow(1.6f)
+                    val rock = sin(b * PI * 2.0).toFloat() * damp
+                    offsetY = bounceUp
+                    pitchX = 11f * rock
+                    yawY = 0f
+                    rollZ = -timing.cornerSign * 3.5f * rock
+                    shadowSep = (abs(bounceUp) * 14f).coerceIn(0f, 0.45f)
+                    alpha = 1f
+                }
+
+                val tiltFrac = (abs(pitchX) / 48f).coerceIn(0f, 1f)
+                GlyphEntrancePose(
+                    visible = (startYNorm + offsetY) > -0.26f,
+                    landed = u >= 0.995f,
+                    alpha = alpha,
+                    scale = 1f,
+                    offsetXNorm = 0f,
+                    offsetYNorm = offsetY,
+                    pitchXDeg = pitchX,
+                    yawYDeg = yawY,
+                    rollZDeg = rollZ,
+                    shadowSeparation = shadowSep,
+                    frontDarken = tiltFrac * 0.14f,
+                    topLightBoost = tiltFrac * 0.32f,
+                )
+            }
             HookTitleEntranceTransition.WALL_SNAP -> {
                 // Organic per-letter stagger across the first 42% of entrance window
                 val startFrac = (timing.startFraction * 0.88f).coerceIn(0f, 0.42f)
@@ -540,22 +1025,39 @@ object HookTitleAnimator {
         durationMs: Long,
         exitTransition: HookTitleExitTransition = HookTitleExitTransition.FADE,
         entranceTransition: HookTitleEntranceTransition = HookTitleEntranceTransition.SOFT_FADE,
+        explicitExitStartMs: Long? = null,
+        maxDurationMs: Long = HookTitleConfig.MAX_DURATION_MS,
     ): HookTitleFrameState {
-        val clampedDuration = durationMs.coerceIn(
-            HookTitleConfig.MIN_DURATION_MS,
-            HookTitleConfig.MAX_DURATION_MS,
-        )
+        val safeMaxDuration = maxDurationMs.coerceAtLeast(HookTitleConfig.MAX_DURATION_MS)
+        val clampedDuration = if (explicitExitStartMs != null) {
+            val exitDur = when (exitTransition) {
+                HookTitleExitTransition.FADE -> EXIT_DURATION_MS
+                HookTitleExitTransition.UNSTICK_DROP -> HookTitleDropPhysics.exitDurationMs(
+                    explicitExitStartMs.coerceAtLeast(HookTitleConfig.MIN_DURATION_MS),
+                )
+            }
+            (explicitExitStartMs.coerceAtLeast(HookTitleConfig.MIN_DURATION_MS) + exitDur)
+                .coerceIn(HookTitleConfig.MIN_DURATION_MS, safeMaxDuration)
+        } else {
+            durationMs.coerceIn(HookTitleConfig.MIN_DURATION_MS, safeMaxDuration)
+        }
         val elapsed = presentationTimeMs - startTimeMs
         if (elapsed < 0L || elapsed > clampedDuration) {
             return HookTitleFrameState.HIDDEN
         }
 
-        val enterEnd = HookTitleEntrancePhysics.entranceDurationMs(clampedDuration, entranceTransition)
+        val enterEnd = HookTitleEntrancePhysics.entranceDurationMs(
+            clampedDuration.coerceAtMost(HookTitleConfig.MAX_DURATION_MS),
+            entranceTransition,
+        )
         val exitDuration = when (exitTransition) {
             HookTitleExitTransition.FADE -> EXIT_DURATION_MS
-            HookTitleExitTransition.UNSTICK_DROP -> HookTitleDropPhysics.exitDurationMs(clampedDuration)
+            HookTitleExitTransition.UNSTICK_DROP -> HookTitleDropPhysics.exitDurationMs(
+                clampedDuration.coerceAtMost(HookTitleConfig.MAX_DURATION_MS),
+            )
         }
-        val exitStart = (clampedDuration - exitDuration).coerceAtLeast(enterEnd)
+        val exitStart = explicitExitStartMs?.coerceIn(enterEnd, clampedDuration)
+            ?: (clampedDuration - exitDuration).coerceAtLeast(enterEnd)
         val usesVolumetricPipeline = exitTransition == HookTitleExitTransition.UNSTICK_DROP ||
             entranceTransition != HookTitleEntranceTransition.SOFT_FADE
 
@@ -574,6 +1076,7 @@ object HookTitleAnimator {
                             exitProgress = 0f,
                         )
                     }
+                    HookTitleEntranceTransition.DROP_IN,
                     HookTitleEntranceTransition.WALL_SNAP,
                     HookTitleEntranceTransition.WORD_POP,
                     -> {
@@ -709,16 +1212,28 @@ class HookTitleBitmapOverlay(
     private fun isVolumetricDropPhase(frame: HookTitleFrameState): Boolean =
         config.exitTransition == HookTitleExitTransition.UNSTICK_DROP && frame.exitProgress > 0f
 
+    private val resolvedEffectiveDurationMs: Long = config.resolveEffectiveDurationMs()
+    private val resolvedExitStartMs: Long? = config.resolveExitStartMs()
+    private val resolvedMaxDurationMs: Long = if (config.usesWalkOutExit) {
+        HookTitleConfig.MAX_WALK_OUT_DURATION_MS
+    } else {
+        HookTitleConfig.MAX_DURATION_MS
+    }
+
+    private fun evaluateAt(timeMs: Long): HookTitleFrameState = HookTitleAnimator.evaluate(
+        presentationTimeMs = timeMs,
+        startTimeMs = startTimeMs,
+        durationMs = resolvedEffectiveDurationMs,
+        exitTransition = config.exitTransition,
+        entranceTransition = config.entranceTransition,
+        explicitExitStartMs = resolvedExitStartMs,
+        maxDurationMs = resolvedMaxDurationMs,
+    )
+
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
         if (!config.isActive) return ensureEmptyBitmap()
         val timeMs = presentationTimeUs / 1_000L
-        val frame = HookTitleAnimator.evaluate(
-            presentationTimeMs = timeMs,
-            startTimeMs = startTimeMs,
-            durationMs = config.durationMs,
-            exitTransition = config.exitTransition,
-            entranceTransition = config.entranceTransition,
-        )
+        val frame = evaluateAt(timeMs)
         if (!frame.visible) return ensureEmptyBitmap()
 
         // Volumetric solid-letter entrance (3D Wall Snap / Word Pop) OR Peel & Drop exit phase
@@ -793,7 +1308,7 @@ class HookTitleBitmapOverlay(
         val outPixels = maskedPixels?.takeIf { it.size == pixelCount }
             ?: IntArray(pixelCount).also { maskedPixels = it }
 
-        val anchorY = resolveSafeAnchorY(frame, bmpH)
+        val anchorY = resolveSafeAnchorY(frame, bmpH, bmpW)
         val overlayRect = SubjectMaskMath.computeOverlayNormalizedRect(
             overlayWidth = bmpW,
             overlayHeight = bmpH,
@@ -825,13 +1340,7 @@ class HookTitleBitmapOverlay(
     override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
         if (!config.isActive) return hiddenSettings
         val timeMs = presentationTimeUs / 1_000L
-        val frame = HookTitleAnimator.evaluate(
-            presentationTimeMs = timeMs,
-            startTimeMs = startTimeMs,
-            durationMs = config.durationMs,
-            exitTransition = config.exitTransition,
-            entranceTransition = config.entranceTransition,
-        )
+        val frame = evaluateAt(timeMs)
         if (!frame.visible) return hiddenSettings
 
         if (isVolumetricEntrancePhase(frame) || isVolumetricDropPhase(frame)) {
@@ -847,7 +1356,7 @@ class HookTitleBitmapOverlay(
         }
 
         val baseBitmap = ensureTitleBitmap()
-        val anchorY = resolveSafeAnchorY(frame, baseBitmap.height)
+        val anchorY = resolveSafeAnchorY(frame, baseBitmap.height, baseBitmap.width)
         return StaticOverlaySettings.Builder()
             .setBackgroundFrameAnchor(0f, anchorY)
             .setOverlayFrameAnchor(0f, 0f)
@@ -856,12 +1365,19 @@ class HookTitleBitmapOverlay(
             .build()
     }
 
-    private fun resolveSafeAnchorY(frame: HookTitleFrameState, overlayHeightPx: Int): Float {
-        // Keep Top-positioned titles (including Huge/Chunky multi-line text) safely inside top edge
-        val halfNdcHeight = (overlayHeightPx * frame.scale) / frameHeight.toFloat()
-        val maxSafeAnchorY = (0.98f - halfNdcHeight).coerceAtLeast(0f)
-        return (config.position.ndcAnchorY + frame.anchorYOffset).coerceIn(-0.9f, maxSafeAnchorY)
-    }
+    private fun resolveSafeAnchorY(
+        frame: HookTitleFrameState,
+        overlayHeightPx: Int,
+        overlayWidthPx: Int = 0,
+    ): Float =
+        HookTitleRenderer.resolveSafeAnchorY(
+            config = config,
+            overlayHeightPx = overlayHeightPx,
+            frameHeightPx = frameHeight,
+            scale = frame.scale,
+            anchorYOffset = frame.anchorYOffset,
+            overlayWidthPx = overlayWidthPx,
+        )
 
     override fun release() {
         super.release()
@@ -980,7 +1496,413 @@ class HookTitleBitmapOverlay(
  * - [HookTitleBitmapOverlay] during Media3 MP4 export, and
  * - Assembly Studio's live preview stage so preview and export match pixel-for-pixel.
  */
+internal data class HookTitleLayoutMetrics(
+    val textSizePx: Float,
+    val cinemaExtrusionPx: Float,
+    val subtleExtrusionPx: Int,
+    val padH: Int,
+    val padV: Int,
+    val maxTextWidthPx: Int,
+    val lineSpacingMultiplier: Float,
+    val isChunkySize: Boolean,
+    val typeface: Typeface,
+    val measurePaint: TextPaint,
+)
+
 object HookTitleRenderer {
+    /**
+     * Predictable bottom margin inside a Horizon-aligned bitmap reserved for grounded tabletop
+     * contact shadows (and downward clearance when tilted) so both static and volumetric pipelines
+     * agree to the exact pixel on the baseline position.
+     */
+    fun horizonBottomInsetPx(
+        overlayHeightPx: Int,
+        config: HookTitleConfig? = null,
+        overlayWidthPx: Int = 0,
+    ): Float {
+        val baseInset = (overlayHeightPx * 0.13f).coerceIn(14f, 64f)
+        val tiltDeg = config?.resolvedHorizonLineTiltDeg ?: 0f
+        if (abs(tiltDeg) < 0.05f || overlayWidthPx <= 0) return baseInset
+        val tiltRad = Math.toRadians(abs(tiltDeg).toDouble())
+        val tiltExtra = (overlayWidthPx * 0.5f * sin(tiltRad)).toFloat()
+        return (baseInset + tiltExtra).coerceAtMost(overlayHeightPx * 0.44f)
+    }
+
+    fun resolveSafeAnchorY(
+        position: HookTitlePosition,
+        overlayHeightPx: Int,
+        frameHeightPx: Int,
+        scale: Float = 1f,
+        anchorYOffset: Float = 0f,
+    ): Float {
+        val safeFrameH = frameHeightPx.coerceAtLeast(1).toFloat()
+        val halfNdcHeight = (overlayHeightPx * scale) / safeFrameH
+        val maxSafeAnchorY = (0.98f - halfNdcHeight).coerceAtLeast(0f)
+        val minSafeAnchorY = (-0.98f + halfNdcHeight).coerceAtMost(0f)
+        return (position.ndcAnchorY + anchorYOffset).coerceIn(minSafeAnchorY, maxSafeAnchorY)
+    }
+
+    fun resolveSafeAnchorY(
+        config: HookTitleConfig,
+        overlayHeightPx: Int,
+        frameHeightPx: Int,
+        scale: Float = 1f,
+        anchorYOffset: Float = 0f,
+        overlayWidthPx: Int = 0,
+    ): Float {
+        if (!config.isHorizonAligned) {
+            return resolveSafeAnchorY(
+                position = config.position,
+                overlayHeightPx = overlayHeightPx,
+                frameHeightPx = frameHeightPx,
+                scale = scale,
+                anchorYOffset = anchorYOffset,
+            )
+        }
+        val safeFrameH = frameHeightPx.coerceAtLeast(1).toFloat()
+        val bottomInset = horizonBottomInsetPx(overlayHeightPx, config, overlayWidthPx)
+        val horizonY = config.resolvedHorizonLineYFraction * safeFrameH
+        val centerY = horizonY - (overlayHeightPx * 0.5f - bottomInset) * scale
+        val rawNdcY = 1f - 2f * (centerY / safeFrameH)
+        val halfNdcHeight = (overlayHeightPx * scale) / safeFrameH
+        val maxSafeAnchorY = (0.98f - halfNdcHeight).coerceAtLeast(0f)
+        val minSafeAnchorY = (-0.98f + halfNdcHeight).coerceAtMost(0f)
+        return (rawNdcY + anchorYOffset).coerceIn(minSafeAnchorY, maxSafeAnchorY)
+    }
+
+    /**
+     * Computes realistic camera pitch angle for 3D letters. When resting ON a horizontal surface
+     * below eye level (`HORIZON` with `clipBehindHorizonLine == false` and `y >= 0.46`), gently
+     * tilts pitch negative so the top rim catches room light and the back 3D slab recedes back
+     * onto the tabletop instead of poking downward off the front edge.
+     */
+    internal fun resolveSurfaceAwareBasePitchDeg(config: HookTitleConfig): Float {
+        val defaultPitch = when (config.style) {
+            HookTitleStyle.CINEMA_3D -> 4.2f
+            HookTitleStyle.SUBTLE_3D -> 4.0f
+            HookTitleStyle.FLAT_BOLD, HookTitleStyle.CINEMATIC_PILL -> 0f
+        }
+        if (defaultPitch == 0f || !config.isHorizonAligned || config.clipBehindHorizonLine) {
+            return defaultPitch
+        }
+        val yFrac = config.resolvedHorizonLineYFraction
+        val t = ((yFrac - 0.34f) / 0.28f).coerceIn(0f, 1f)
+        val lowSurfacePitch = if (config.style == HookTitleStyle.CINEMA_3D) -5.2f else -4.6f
+        return defaultPitch + (lowSurfacePitch - defaultPitch) * t
+    }
+
+    internal fun buildWordStackPlan(
+        config: HookTitleConfig,
+        displayText: String,
+        frameWidth: Int,
+        frameHeight: Int,
+        baseMetrics: HookTitleLayoutMetrics,
+    ): WordStackPlan {
+        val lines = WordStackPlanner.splitIntoLines(displayText)
+        val isCinema3D = config.style == HookTitleStyle.CINEMA_3D
+        val minDim = minOf(frameWidth, frameHeight).toFloat()
+        // Keep ~90% of safe frame width for dramatic edge-to-edge poster stacks
+        val targetWidthFraction = when {
+            isCinema3D -> 0.84f
+            config.style == HookTitleStyle.CINEMATIC_PILL -> 0.80f
+            else -> 0.90f
+        }
+        val sizeBoost = (config.fontSizeScale / HookTitleConfig.DEFAULT_FONT_SIZE_SCALE)
+            .coerceIn(0.75f, 1.45f)
+        val targetWidthPx = (frameWidth * targetWidthFraction).coerceAtLeast(220f)
+        val maxHeightBudgetFrac = when {
+            config.isHorizonAligned -> (config.resolvedHorizonLineYFraction - 0.08f).coerceIn(0.28f, 0.74f)
+            else -> (0.58f + (sizeBoost - 1f) * 0.24f).coerceIn(0.50f, 0.78f)
+        }
+        val maxHeightPx = (frameHeight * maxHeightBudgetFrac).coerceAtLeast(140f)
+        // Prevent 1-2 character words ("A", "I", "TO") from becoming comically taller than the frame
+        val maxSingleLineHeightPx = minOf(
+            frameHeight * 0.30f,
+            minDim * (0.38f + (sizeBoost - 1f) * 0.16f).coerceIn(0.32f, 0.52f),
+        )
+        val probePaint = TextPaint(baseMetrics.measurePaint)
+        val bounds = Rect()
+        return WordStackPlanner.plan(
+            lines = lines,
+            targetWidthPx = targetWidthPx,
+            maxHeightPx = maxHeightPx,
+            maxSingleLineHeightPx = maxSingleLineHeightPx,
+            minFontSizePx = 28f,
+            gapRatio = if (isCinema3D) 0.16f else 0.13f,
+        ) { lineText, refSizePx ->
+            probePaint.textSize = refSizePx
+            val advW = probePaint.measureText(lineText)
+            probePaint.getTextBounds(lineText, 0, lineText.length, bounds)
+            val width = maxOf(advW, bounds.width().toFloat()).coerceAtLeast(1f)
+            val top = if (!bounds.isEmpty) bounds.top.toFloat() else -refSizePx * 0.76f
+            val bottom = if (!bounds.isEmpty) bounds.bottom.toFloat() else refSizePx * 0.08f
+            WordStackGlyphMetrics(widthPx = width, topPx = top, bottomPx = bottom)
+        }
+    }
+
+    internal fun drawHorizonContactShadow(
+        canvas: Canvas,
+        leftX: Float,
+        rightX: Float,
+        horizonY: Float,
+        thicknessPx: Float,
+        alphaFactor: Float,
+        lighting: RoomLightingProfile?,
+    ) {
+        val clampedAlpha = alphaFactor.coerceIn(0f, 1f)
+        if (clampedAlpha <= 0.02f || rightX <= leftX + 4f) return
+        val shadowBase = lighting?.shadowFloorArgb ?: Color.BLACK
+        val sr = Color.red(shadowBase)
+        val sg = Color.green(shadowBase)
+        val sb = Color.blue(shadowBase)
+        val spanW = (rightX - leftX).coerceAtLeast(12f)
+        val centerX = (leftX + rightX) * 0.5f
+        val lightShiftX = if (lighting != null) {
+            -lighting.keyLightX * thicknessPx * 0.75f * lighting.keyLightStrength
+        } else {
+            thicknessPx * 0.18f
+        }
+
+        // Layer 1: Broad soft tabletop cast shadow spreading slightly forward onto the surface
+        val castRadiusX = (spanW * 0.56f).coerceAtLeast(10f)
+        val castRadiusY = (thicknessPx * 1.45f).coerceIn(6f, 44f)
+        val castCenterY = horizonY + castRadiusY * 0.42f
+        val castAlpha = (118f * clampedAlpha).roundToInt().coerceIn(0, 145)
+        canvas.save()
+        canvas.translate(centerX + lightShiftX, castCenterY)
+        canvas.scale(1f, (castRadiusY / castRadiusX).coerceIn(0.03f, 1f))
+        val castPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                0f,
+                0f,
+                castRadiusX,
+                intArrayOf(
+                    Color.argb(castAlpha, sr, sg, sb),
+                    Color.argb((castAlpha * 0.48f).roundToInt(), sr, sg, sb),
+                    Color.TRANSPARENT,
+                ),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawCircle(0f, 0f, castRadiusX, castPaint)
+        canvas.restore()
+
+        // Layer 2: Crisp dark ambient-occlusion contact seam directly where the base meets the surface
+        val aoRadiusX = (spanW * 0.51f).coerceAtLeast(8f)
+        val aoRadiusY = (thicknessPx * 0.42f).coerceIn(2.5f, 14f)
+        val aoAlpha = (195f * clampedAlpha).roundToInt().coerceIn(0, 215)
+        canvas.save()
+        canvas.translate(centerX + lightShiftX * 0.25f, horizonY + aoRadiusY * 0.18f)
+        canvas.scale(1f, (aoRadiusY / aoRadiusX).coerceIn(0.02f, 1f))
+        val aoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                0f,
+                0f,
+                aoRadiusX,
+                intArrayOf(
+                    Color.argb(aoAlpha, sr, sg, sb),
+                    Color.argb((aoAlpha * 0.55f).roundToInt(), sr, sg, sb),
+                    Color.TRANSPARENT,
+                ),
+                floatArrayOf(0f, 0.62f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawCircle(0f, 0f, aoRadiusX, aoPaint)
+        canvas.restore()
+    }
+
+    /**
+     * Draws a per-letter ambient-occlusion contact footprint right beneath an individual bottom-row
+     * letter's physical base on a tabletop/ledge surface (e.g. narrow under `Y`'s stem, wide under `E`).
+     */
+    internal fun drawGlyphSurfaceFootprint(
+        canvas: Canvas,
+        footLeftX: Float,
+        footRightX: Float,
+        horizonY: Float,
+        thicknessPx: Float,
+        alphaFactor: Float,
+        liftSpreadFraction: Float,
+        lighting: RoomLightingProfile?,
+    ) {
+        val clampedAlpha = alphaFactor.coerceIn(0f, 1f)
+        if (clampedAlpha <= 0.02f) return
+        val shadowBase = lighting?.shadowFloorArgb ?: Color.BLACK
+        val sr = Color.red(shadowBase)
+        val sg = Color.green(shadowBase)
+        val sb = Color.blue(shadowBase)
+        val spread = 1f + liftSpreadFraction.coerceIn(0f, 1.5f) * 0.55f
+        val baseHalfW = ((footRightX - footLeftX) * 0.5f).coerceAtLeast(thicknessPx * 0.65f)
+        val radiusX = (baseHalfW * 1.18f * spread).coerceAtLeast(6f)
+        val radiusY = (thicknessPx * 0.44f * spread).coerceIn(2.5f, 18f)
+        val centerX = (footLeftX + footRightX) * 0.5f
+        val lightShiftX = if (lighting != null) {
+            -lighting.keyLightX * thicknessPx * 0.30f * lighting.keyLightStrength
+        } else {
+            thicknessPx * 0.08f
+        }
+        val aoAlpha = (205f * clampedAlpha / (1f + liftSpreadFraction.coerceIn(0f, 1.5f) * 0.9f))
+            .roundToInt()
+            .coerceIn(0, 220)
+        canvas.save()
+        canvas.translate(centerX + lightShiftX, horizonY + radiusY * 0.22f)
+        canvas.scale(1f, (radiusY / radiusX).coerceIn(0.03f, 1f))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                0f,
+                0f,
+                radiusX,
+                intArrayOf(
+                    Color.argb(aoAlpha, sr, sg, sb),
+                    Color.argb((aoAlpha * 0.52f).roundToInt(), sr, sg, sb),
+                    Color.TRANSPARENT,
+                ),
+                floatArrayOf(0f, 0.58f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        canvas.drawCircle(0f, 0f, radiusX, paint)
+        canvas.restore()
+    }
+
+    internal fun computeLayoutMetrics(
+        config: HookTitleConfig,
+        displayText: String,
+        frameWidth: Int,
+        frameHeight: Int,
+    ): HookTitleLayoutMetrics {
+        val isCinema3D = config.style == HookTitleStyle.CINEMA_3D
+        val isSubtle3D = config.style == HookTitleStyle.SUBTLE_3D
+        val minDim = minOf(frameWidth, frameHeight)
+        val sizeMultiplier = config.fontSizeScale.coerceIn(
+            HookTitleConfig.MIN_FONT_SIZE_SCALE,
+            HookTitleConfig.MAX_FONT_SIZE_SCALE,
+        )
+        val isChunkySize = sizeMultiplier >= 1.35f
+        val isGiganticSize = sizeMultiplier >= 2.35f
+        val baseSizeScale = when {
+            displayText.length <= 16 -> 0.088f
+            displayText.length <= 32 -> 0.074f
+            else -> 0.062f
+        }
+        // Scales smoothly from 75% up to Gigantic 420% (2x Chunky) across 720p, 1080p, and 4K
+        var textSizePx = (minDim * baseSizeScale * sizeMultiplier).coerceIn(30f, minDim * 0.58f)
+        val sansHeavy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val weight = if (isChunkySize) 900 else 800
+            Typeface.create(Typeface.SANS_SERIF, weight, false)
+        } else {
+            Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val letterSpacing = when {
+            isCinema3D -> when {
+                isGiganticSize -> 0.015f
+                isChunkySize -> 0.03f
+                else -> 0.055f
+            }
+            isGiganticSize -> -0.045f
+            isChunkySize -> -0.035f
+            else -> -0.02f
+        }
+        val tentativeCinemaExt = if (isCinema3D) {
+            (textSizePx * (if (isChunkySize) 0.28f else 0.25f)).coerceIn(10f, minDim * 0.115f)
+        } else {
+            0f
+        }
+        val tentativeSubtleExt = if (isSubtle3D) {
+            (textSizePx * (if (isChunkySize) 0.125f else 0.11f)).roundToInt()
+                .coerceIn(3, (minDim * 0.055f).roundToInt())
+        } else {
+            0
+        }
+        val tentativePadH = if (isCinema3D) {
+            (textSizePx * 0.42f + tentativeCinemaExt * 1.15f).roundToInt()
+                .coerceAtMost((frameWidth * 0.14f).roundToInt())
+        } else {
+            ((textSizePx * 0.48f).roundToInt() + tentativeSubtleExt)
+                .coerceAtMost((frameWidth * 0.10f).roundToInt())
+        }
+        val maxTextWidthPx = if (isCinema3D) {
+            val widthFrac = if (isGiganticSize) 0.94f else 0.88f
+            (frameWidth - tentativePadH * 2).coerceIn(220, (frameWidth * widthFrac).roundToInt())
+        } else {
+            val widthFrac = when {
+                isGiganticSize -> 0.94f
+                isChunkySize -> 0.92f
+                else -> 0.86f
+            }
+            (frameWidth * widthFrac).roundToInt().coerceAtLeast(240)
+        }
+
+        val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = textSizePx
+            typeface = sansHeavy
+            this.letterSpacing = letterSpacing
+            isFakeBoldText = isChunkySize && !isCinema3D
+        }
+        // Prevent gigantic single words from breaking awkwardly mid-letter while keeping short
+        // punchy words (e.g. "STOP", "WAIT", "3 TIPS") at full gigantic poster scale.
+        val longestWordWidth = displayText
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .maxOfOrNull { measurePaint.measureText(it) }
+            ?: 0f
+        if (longestWordWidth > maxTextWidthPx.toFloat() && longestWordWidth > 1f) {
+            val fitScale = (maxTextWidthPx.toFloat() / longestWordWidth) * 0.98f
+            textSizePx = (textSizePx * fitScale).coerceAtLeast(30f)
+            measurePaint.textSize = textSizePx
+        }
+
+        val cinemaExtrusionPx = if (isCinema3D) {
+            (textSizePx * (if (isChunkySize) 0.28f else 0.25f)).coerceIn(10f, minDim * 0.115f)
+        } else {
+            0f
+        }
+        val subtleExtrusionPx = if (isSubtle3D) {
+            (textSizePx * (if (isChunkySize) 0.125f else 0.11f)).roundToInt()
+                .coerceIn(3, (minDim * 0.055f).roundToInt())
+        } else {
+            0
+        }
+        val padH = if (isCinema3D) {
+            (textSizePx * 0.42f + cinemaExtrusionPx * 1.15f).roundToInt()
+                .coerceAtMost((frameWidth * 0.14f).roundToInt())
+        } else {
+            ((textSizePx * 0.48f).roundToInt() + subtleExtrusionPx)
+                .coerceAtMost((frameWidth * 0.10f).roundToInt())
+        }
+        val padV = if (isCinema3D) {
+            (textSizePx * 0.38f + cinemaExtrusionPx * 0.70f).roundToInt()
+                .coerceAtMost((frameHeight * 0.09f).roundToInt())
+        } else {
+            ((textSizePx * 0.42f).roundToInt() + subtleExtrusionPx)
+                .coerceAtMost((frameHeight * 0.08f).roundToInt())
+        }
+        val lineSpacingMultiplier = when {
+            isCinema3D -> when {
+                isGiganticSize -> 0.88f
+                isChunkySize -> 0.92f
+                else -> 0.98f
+            }
+            isGiganticSize -> 0.90f
+            isChunkySize -> 0.94f
+            else -> 1.04f
+        }
+        return HookTitleLayoutMetrics(
+            textSizePx = textSizePx,
+            cinemaExtrusionPx = cinemaExtrusionPx,
+            subtleExtrusionPx = subtleExtrusionPx,
+            padH = padH,
+            padV = padV,
+            maxTextWidthPx = maxTextWidthPx,
+            lineSpacingMultiplier = lineSpacingMultiplier,
+            isChunkySize = isChunkySize,
+            typeface = sansHeavy,
+            measurePaint = measurePaint,
+        )
+    }
+
     fun renderBitmap(
         config: HookTitleConfig,
         videoWidth: Int,
@@ -993,57 +1915,20 @@ object HookTitleRenderer {
         val rawText = config.trimmedText.take(HookTitleConfig.MAX_CHARS)
         val isCinema3D = config.style == HookTitleStyle.CINEMA_3D
         val displayText = if (isCinema3D) rawText.uppercase(Locale.getDefault()) else rawText
-        val minDim = minOf(frameWidth, frameHeight)
-        val sizeMultiplier = config.fontSizeScale.coerceIn(
-            HookTitleConfig.MIN_FONT_SIZE_SCALE,
-            HookTitleConfig.MAX_FONT_SIZE_SCALE,
+        val metrics = computeLayoutMetrics(
+            config = config,
+            displayText = displayText,
+            frameWidth = frameWidth,
+            frameHeight = frameHeight,
         )
-        val isChunkySize = sizeMultiplier >= 1.35f
-        val baseSizeScale = when {
-            displayText.length <= 16 -> 0.088f
-            displayText.length <= 32 -> 0.074f
-            else -> 0.062f
-        }
-        // Proportional sizing across 720p, 1080p, and 4K, scaled smoothly up to huge chunky poster text
-        val textSizePx = (minDim * baseSizeScale * sizeMultiplier).coerceIn(30f, minDim * 0.28f)
-        val cinemaExtrusionPx = if (isCinema3D) {
-            (textSizePx * (if (isChunkySize) 0.28f else 0.25f)).coerceAtLeast(10f)
-        } else {
-            0f
-        }
-        val subtleExtrusionPx = if (config.style == HookTitleStyle.SUBTLE_3D) {
-            (textSizePx * (if (isChunkySize) 0.125f else 0.11f)).roundToInt().coerceAtLeast(3)
-        } else {
-            0
-        }
-        val padH = if (isCinema3D) {
-            (textSizePx * 0.42f + cinemaExtrusionPx * 1.15f).roundToInt()
-        } else {
-            (textSizePx * 0.48f).roundToInt() + subtleExtrusionPx
-        }
-        val padV = if (isCinema3D) {
-            (textSizePx * 0.38f + cinemaExtrusionPx * 0.70f).roundToInt()
-        } else {
-            (textSizePx * 0.42f).roundToInt() + subtleExtrusionPx
-        }
-        val maxTextWidthPx = if (isCinema3D) {
-            (frameWidth - padH * 2).coerceIn(220, (frameWidth * 0.88f).roundToInt())
-        } else {
-            (frameWidth * (if (isChunkySize) 0.92f else 0.86f)).roundToInt().coerceAtLeast(240)
-        }
-        val lineSpacingMultiplier = when {
-            isCinema3D -> if (isChunkySize) 0.92f else 0.98f
-            isChunkySize -> 0.94f
-            else -> 1.04f
-        }
-
-        // Ultra-bold / Black weight 900 on API 28+ gives true chunky poster-style & architectural headlines
-        val sansHeavy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val weight = if (isChunkySize) 900 else 800
-            Typeface.create(Typeface.SANS_SERIF, weight, false)
-        } else {
-            Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
+        val textSizePx = metrics.textSizePx
+        val cinemaExtrusionPx = metrics.cinemaExtrusionPx
+        val subtleExtrusionPx = metrics.subtleExtrusionPx
+        val padH = metrics.padH
+        val padV = metrics.padV
+        val maxTextWidthPx = metrics.maxTextWidthPx
+        val lineSpacingMultiplier = metrics.lineSpacingMultiplier
+        val measurePaint = metrics.measurePaint
         val isDarkText = HookTitleConfig.isDarkColor(config.textColorArgb)
         val rawFillInt = config.textColorArgb.toInt()
         val fillColorInt = harmonizeFrontColor(rawFillInt, isDarkText, lighting)
@@ -1077,15 +1962,20 @@ object HookTitleRenderer {
             Color.argb(210, 0, 0, 0)
         }
 
-        val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            textSize = textSizePx
-            typeface = sansHeavy
-            letterSpacing = when {
-                isCinema3D -> if (isChunkySize) 0.03f else 0.055f
-                isChunkySize -> -0.035f
-                else -> -0.02f
-            }
-            isFakeBoldText = isChunkySize && !isCinema3D
+        if (config.layoutMode == HookTitleLayoutMode.WORD_STACK) {
+            return renderWordStackBitmap(
+                config = config,
+                displayText = displayText,
+                metrics = metrics,
+                frameWidth = frameWidth,
+                frameHeight = frameHeight,
+                fillColorInt = fillColorInt,
+                strokeColorInt = strokeColorInt,
+                extrusionColorInt = extrusionColorInt,
+                shadowColorInt = shadowColorInt,
+                isDarkText = isDarkText,
+                lighting = lighting,
+            )
         }
 
         val layout = StaticLayout.Builder
@@ -1103,20 +1993,62 @@ object HookTitleRenderer {
         val textBlockWidth = maxLineW.roundToInt().coerceIn(64, maxTextWidthPx)
         val textBlockHeight = layout.height.coerceAtLeast(36)
 
-        val bmpW = (textBlockWidth + padH * 2).coerceAtMost(frameWidth)
-        val bmpH = (textBlockHeight + padV * 2).coerceAtMost((frameHeight * 0.78f).roundToInt())
+        val horizonTiltDeg = config.resolvedHorizonLineTiltDeg
+        val tiltSin = sin(Math.toRadians(abs(horizonTiltDeg).toDouble())).toFloat()
+        val tiltExtraPadH = if (tiltSin > 0.001f) ceil(textBlockHeight * tiltSin).toInt() else 0
+        val tiltExtraPadV = if (tiltSin > 0.001f) ceil(textBlockWidth * 0.5f * tiltSin).toInt() else 0
+
+        val bmpW = (textBlockWidth + (padH + tiltExtraPadH) * 2).coerceAtMost(frameWidth)
+        val bmpH = (textBlockHeight + (padV + tiltExtraPadV) * 2).coerceAtMost((frameHeight * 0.92f).roundToInt())
 
         val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
         val textOriginX = (bmpW - layout.width) / 2f
-        val textOriginY = (bmpH - textBlockHeight) / 2f
+        val horizonBottomInset = if (config.isHorizonAligned) horizonBottomInsetPx(bmpH, config, bmpW) else 0f
+        val horizonYInBmp = (bmpH - horizonBottomInset).coerceAtLeast(1f)
+        val textOriginY = if (config.isHorizonAligned) {
+            (horizonYInBmp - textBlockHeight).coerceAtLeast(4f)
+        } else {
+            (bmpH - textBlockHeight) / 2f
+        }
 
         // Compute resting bitmap placement in video frame for accurate backlight wrap projection
-        val halfNdcH = bmpH.toFloat() / frameHeight.toFloat()
-        val safeAnchorY = config.position.ndcAnchorY.coerceIn(-0.9f, (0.98f - halfNdcH).coerceAtLeast(0f))
+        val safeAnchorY = resolveSafeAnchorY(
+            config = config,
+            overlayHeightPx = bmpH,
+            frameHeightPx = frameHeight,
+            overlayWidthPx = bmpW,
+        )
         val bmpOriginXInFrame = (frameWidth - bmpW) * 0.5f
         val bmpOriginYInFrame = frameHeight * (1f - safeAnchorY) * 0.5f - bmpH * 0.5f
+
+        val horizonTiltSave = if (abs(horizonTiltDeg) > 0.05f) {
+            canvas.save().also {
+                canvas.rotate(horizonTiltDeg, bmpW * 0.5f, horizonYInBmp)
+            }
+        } else {
+            -1
+        }
+        val horizonClipSave = if (config.shouldClipBehindHorizon) {
+            canvas.save().also {
+                canvas.clipRect(0f, 0f, bmpW.toFloat(), horizonYInBmp)
+            }
+        } else {
+            -1
+        }
+        if (config.isHorizonAligned && !config.clipBehindHorizonLine) {
+            val lineHalfW = (textBlockWidth * 0.50f).coerceAtLeast(24f)
+            drawHorizonContactShadow(
+                canvas = canvas,
+                leftX = bmpW * 0.5f - lineHalfW,
+                rightX = bmpW * 0.5f + lineHalfW,
+                horizonY = horizonYInBmp,
+                thicknessPx = (textSizePx * 0.135f).coerceIn(7f, 28f),
+                alphaFactor = 1f,
+                lighting = lighting,
+            )
+        }
 
         if (isCinema3D) {
             renderCinema3DBlockTitle(
@@ -1136,6 +2068,12 @@ object HookTitleRenderer {
                 isDarkText = isDarkText,
                 lighting = lighting,
             )
+            if (horizonClipSave >= 0) {
+                canvas.restoreToCount(horizonClipSave)
+            }
+            if (horizonTiltSave >= 0) {
+                canvas.restoreToCount(horizonTiltSave)
+            }
             if (lighting != null) {
                 applyRoomOpticalIntegration(
                     bitmap = bitmap,
@@ -1265,6 +2203,13 @@ object HookTitleRenderer {
             canvas.restore()
         }
 
+        if (horizonClipSave >= 0) {
+            canvas.restoreToCount(horizonClipSave)
+        }
+        if (horizonTiltSave >= 0) {
+            canvas.restoreToCount(horizonTiltSave)
+        }
+
         if (lighting != null) {
             applyRoomOpticalIntegration(
                 bitmap = bitmap,
@@ -1278,6 +2223,363 @@ object HookTitleRenderer {
             )
         }
 
+        return bitmap
+    }
+
+    /**
+     * Renders **Word Stack** (poster typography) titles where each stacked line is scaled
+     * independently to fill the full safe frame width across all styles (`CINEMA_3D`, `SUBTLE_3D`,
+     * `FLAT_BOLD`, `CINEMATIC_PILL`), with full Horizon alignment and Tucked-Behind-Wall clipping.
+     */
+    private fun renderWordStackBitmap(
+        config: HookTitleConfig,
+        displayText: String,
+        metrics: HookTitleLayoutMetrics,
+        frameWidth: Int,
+        frameHeight: Int,
+        fillColorInt: Int,
+        strokeColorInt: Int,
+        extrusionColorInt: Int,
+        shadowColorInt: Int,
+        isDarkText: Boolean,
+        lighting: RoomLightingProfile?,
+    ): Bitmap {
+        val plan = buildWordStackPlan(
+            config = config,
+            displayText = displayText,
+            frameWidth = frameWidth,
+            frameHeight = frameHeight,
+            baseMetrics = metrics,
+        )
+        val isCinema3D = config.style == HookTitleStyle.CINEMA_3D
+        val isSubtle3D = config.style == HookTitleStyle.SUBTLE_3D
+        val avgSize = plan.averageFontSizePx.coerceAtLeast(28f)
+        val minDim = minOf(frameWidth, frameHeight)
+        val cinemaExtPx = if (isCinema3D) {
+            (avgSize * 0.24f).coerceIn(10f, minDim * 0.105f)
+        } else {
+            0f
+        }
+        val subtleExtPx = if (isSubtle3D) {
+            (avgSize * 0.11f).roundToInt().coerceIn(3, (minDim * 0.05f).roundToInt())
+        } else {
+            0
+        }
+        val padH = if (isCinema3D) {
+            (avgSize * 0.28f + cinemaExtPx * 1.05f).roundToInt().coerceAtMost((frameWidth * 0.10f).roundToInt())
+        } else {
+            (avgSize * 0.28f + subtleExtPx).roundToInt().coerceAtMost((frameWidth * 0.08f).roundToInt())
+        }
+        val padV = if (isCinema3D) {
+            (avgSize * 0.26f + cinemaExtPx * 0.60f).roundToInt().coerceAtMost((frameHeight * 0.08f).roundToInt())
+        } else {
+            (avgSize * 0.28f + subtleExtPx).roundToInt().coerceAtMost((frameHeight * 0.07f).roundToInt())
+        }
+        val blockW = plan.totalWidthPx.roundToInt().coerceIn(64, (frameWidth - padH * 2).coerceAtLeast(64))
+        val blockH = plan.totalHeightPx.roundToInt().coerceAtLeast(36)
+        val horizonTiltDeg = config.resolvedHorizonLineTiltDeg
+        val tiltSin = sin(Math.toRadians(abs(horizonTiltDeg).toDouble())).toFloat()
+        val tiltExtraPadH = if (tiltSin > 0.001f) ceil(blockH * tiltSin).toInt() else 0
+        val tiltExtraPadV = if (tiltSin > 0.001f) ceil(blockW * 0.5f * tiltSin).toInt() else 0
+        val bmpW = (blockW + (padH + tiltExtraPadH) * 2).coerceAtMost(frameWidth)
+        val bmpH = (blockH + (padV + tiltExtraPadV) * 2).coerceAtMost((frameHeight * 0.94f).roundToInt())
+
+        val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val horizonBottomInset = if (config.isHorizonAligned) horizonBottomInsetPx(bmpH, config, bmpW) else 0f
+        val horizonYInBmp = (bmpH - horizonBottomInset).coerceAtLeast(1f)
+        val stackOriginY = if (config.isHorizonAligned) {
+            (horizonYInBmp - plan.totalHeightPx).coerceAtLeast(4f)
+        } else {
+            (bmpH - plan.totalHeightPx) * 0.5f
+        }
+
+        val safeAnchorY = resolveSafeAnchorY(
+            config = config,
+            overlayHeightPx = bmpH,
+            frameHeightPx = frameHeight,
+            overlayWidthPx = bmpW,
+        )
+        val bmpOriginXInFrame = (frameWidth - bmpW) * 0.5f
+        val bmpOriginYInFrame = frameHeight * (1f - safeAnchorY) * 0.5f - bmpH * 0.5f
+
+        val horizonTiltSave = if (abs(horizonTiltDeg) > 0.05f) {
+            canvas.save().also {
+                canvas.rotate(horizonTiltDeg, bmpW * 0.5f, horizonYInBmp)
+            }
+        } else {
+            -1
+        }
+        val horizonClipSave = if (config.shouldClipBehindHorizon) {
+            canvas.save().also {
+                canvas.clipRect(0f, 0f, bmpW.toFloat(), horizonYInBmp)
+            }
+        } else {
+            -1
+        }
+        if (config.isHorizonAligned && !config.clipBehindHorizonLine) {
+            val bottomLineW = plan.lines.lastOrNull()?.measuredWidthPx ?: blockW.toFloat()
+            val bottomFontSize = plan.lines.lastOrNull()?.fontSizePx ?: avgSize
+            drawHorizonContactShadow(
+                canvas = canvas,
+                leftX = (bmpW - bottomLineW) * 0.5f,
+                rightX = (bmpW + bottomLineW) * 0.5f,
+                horizonY = horizonYInBmp,
+                thicknessPx = (bottomFontSize * 0.135f).coerceIn(7f, 28f),
+                alphaFactor = 1f,
+                lighting = lighting,
+            )
+        }
+
+        val drawPaint = TextPaint(metrics.measurePaint).apply {
+            textAlign = Paint.Align.CENTER
+        }
+        val centerX = bmpW * 0.5f - if (isCinema3D) cinemaExtPx * 0.24f else 0f
+
+        fun drawAllLines(configurePaint: (TextPaint, WordStackLineSpec) -> Unit, dx: Float, dy: Float) {
+            for (line in plan.lines) {
+                drawPaint.reset()
+                drawPaint.set(metrics.measurePaint)
+                drawPaint.textAlign = Paint.Align.CENTER
+                drawPaint.textSize = line.fontSizePx
+                configurePaint(drawPaint, line)
+                canvas.drawText(line.text, centerX + dx, stackOriginY + line.baselineY + dy, drawPaint)
+            }
+        }
+
+        if (isCinema3D) {
+            val focalPx = maxOf(bmpW, bmpH) * 2.15f
+            val camZUnits = -(focalPx / 72f)
+            val pivotX = bmpW * 0.36f
+            val pivotY = bmpH * 0.48f
+            val sliceCam = Camera()
+            val sliceMat = Matrix()
+
+            fun drawProjectedLines(
+                dx: Float,
+                dy: Float,
+                zDepthPx: Float,
+                configurePaint: (TextPaint, WordStackLineSpec) -> Unit,
+            ) {
+                sliceCam.save()
+                sliceCam.setLocation(0f, 0f, camZUnits)
+                sliceCam.rotateY(9.5f)
+                sliceCam.rotateX(3.8f)
+                sliceCam.translate(0f, 0f, zDepthPx)
+                sliceCam.getMatrix(sliceMat)
+                sliceCam.restore()
+                sliceMat.preTranslate(-pivotX, -pivotY)
+                sliceMat.postTranslate(pivotX, pivotY)
+                canvas.save()
+                canvas.concat(sliceMat)
+                drawAllLines(configurePaint, dx, dy)
+                canvas.restore()
+            }
+
+            // 1. Ambient shadow
+            val shadowBase = lighting?.shadowFloorArgb ?: Color.BLACK
+            drawProjectedLines(
+                dx = cinemaExtPx * 0.72f,
+                dy = cinemaExtPx * 0.24f,
+                zDepthPx = cinemaExtPx * 1.25f,
+            ) { paint, line ->
+                paint.style = Paint.Style.FILL
+                paint.color = Color.TRANSPARENT
+                paint.setShadowLayer(
+                    line.fontSizePx * 0.24f,
+                    cinemaExtPx * 0.16f,
+                    line.fontSizePx * 0.12f,
+                    Color.argb(185, Color.red(shadowBase), Color.green(shadowBase), Color.blue(shadowBase)),
+                )
+            }
+
+            // 2. Solid architectural extrusion slices
+            val slices = 28
+            for (step in slices downTo 1) {
+                val t = step.toFloat() / slices.toFloat()
+                val depthShade = if (isDarkText) 0.34f - 0.22f * t else 0.44f - 0.34f * t
+                val rawTop = if (isDarkText) {
+                    val v = (depthShade * 1.30f * 255f).roundToInt().coerceIn(22, 130)
+                    Color.rgb(v, v, (v * 1.06f).roundToInt().coerceAtMost(255))
+                } else {
+                    scaleRgbCool(fillColorInt, depthShade * 1.24f)
+                }
+                val rawBot = if (isDarkText) {
+                    val v = (depthShade * 0.70f * 255f).roundToInt().coerceIn(12, 90)
+                    Color.rgb(v, v, (v * 1.06f).roundToInt().coerceAtMost(255))
+                } else {
+                    scaleRgbCool(fillColorInt, depthShade * 0.72f)
+                }
+                val topWall = if (lighting != null) {
+                    blendToward(blendToward(rawTop, lighting.ambientBounceArgb, 0.26f), lighting.keyTintArgb, 0.12f * (1f - t))
+                } else {
+                    rawTop
+                }
+                val botWall = if (lighting != null) {
+                    blendToward(blendToward(rawBot, lighting.ambientBounceArgb, 0.20f), lighting.shadowFloorArgb, 0.28f * t)
+                } else {
+                    rawBot
+                }
+                drawProjectedLines(
+                    dx = cinemaExtPx * 0.70f * t,
+                    dy = cinemaExtPx * 0.22f * t,
+                    zDepthPx = cinemaExtPx * 1.25f * t,
+                ) { paint, line ->
+                    paint.style = Paint.Style.FILL_AND_STROKE
+                    paint.strokeWidth = (line.fontSizePx * 0.022f).coerceAtLeast(1.25f)
+                    paint.strokeJoin = Paint.Join.MITER
+                    paint.shader = LinearGradient(
+                        0f,
+                        stackOriginY + line.lineTopY,
+                        0f,
+                        stackOriginY + line.lineTopY + line.visualHeightPx,
+                        topWall,
+                        botWall,
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+            }
+
+            // 3. Physical crease + bevel + metallic front face
+            val creaseBase = lighting?.shadowFloorArgb ?: Color.rgb(16, 20, 28)
+            drawProjectedLines(0f, 0f, 0f) { paint, line ->
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = (line.fontSizePx * 0.026f).coerceAtLeast(1.6f)
+                paint.strokeJoin = Paint.Join.MITER
+                paint.color = if (isDarkText) {
+                    Color.argb(180, 210, 216, 226)
+                } else {
+                    Color.argb(210, Color.red(creaseBase), Color.green(creaseBase), Color.blue(creaseBase))
+                }
+            }
+            val highlightTarget = if (lighting != null) blendToward(Color.WHITE, lighting.keyTintArgb, 0.35f) else Color.WHITE
+            val topFace = if (isDarkText) {
+                blendToward(fillColorInt, Color.rgb(92, 100, 114), 0.35f)
+            } else {
+                blendToward(fillColorInt, highlightTarget, 0.22f)
+            }
+            val bottomFace = scaleRgbCool(fillColorInt, if (isDarkText) 0.68f else 0.72f).let {
+                if (lighting != null) blendToward(it, lighting.ambientBounceArgb, 0.20f) else it
+            }
+            drawProjectedLines(0f, 0f, 0f) { paint, line ->
+                paint.style = Paint.Style.FILL
+                paint.shader = LinearGradient(
+                    0f,
+                    stackOriginY + line.lineTopY,
+                    0f,
+                    stackOriginY + line.lineTopY + line.visualHeightPx,
+                    intArrayOf(topFace, fillColorInt, bottomFace),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+        } else {
+            if (isSubtle3D) {
+                val cam = Camera()
+                val mat = Matrix()
+                cam.save()
+                cam.setLocation(0f, 0f, -14f)
+                cam.rotateX(4.0f)
+                cam.rotateY(-4.5f)
+                cam.getMatrix(mat)
+                cam.restore()
+                mat.preTranslate(-bmpW / 2f, -bmpH / 2f)
+                mat.postTranslate(bmpW / 2f, bmpH / 2f)
+                canvas.save()
+                canvas.concat(mat)
+            }
+            if (config.style == HookTitleStyle.CINEMATIC_PILL) {
+                val cardPadH = avgSize * 0.32f
+                val cardPadV = avgSize * 0.22f
+                val cardRect = RectF(
+                    ((bmpW - blockW) * 0.5f - cardPadH).coerceAtLeast(8f),
+                    (stackOriginY - cardPadV).coerceAtLeast(8f),
+                    ((bmpW + blockW) * 0.5f + cardPadH).coerceAtMost(bmpW - 8f),
+                    (stackOriginY + plan.totalHeightPx + cardPadV).coerceAtMost(bmpH - 8f),
+                )
+                val cornerRadius = (avgSize * 0.24f).coerceIn(14f, 44f)
+                val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (isDarkText) Color.argb(215, 245, 242, 235) else Color.argb(188, 12, 16, 24)
+                    setShadowLayer(avgSize * 0.22f, 0f, avgSize * 0.10f, Color.argb(160, 0, 0, 0))
+                }
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = (avgSize * 0.025f).coerceAtLeast(1.5f)
+                    color = if (isDarkText) Color.argb(90, 20, 23, 29) else Color.argb(72, 255, 255, 255)
+                }
+                canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, cardPaint)
+                canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, borderPaint)
+            }
+
+            // 1. Drop shadow
+            drawAllLines({ paint, line ->
+                paint.style = Paint.Style.FILL
+                paint.color = Color.TRANSPARENT
+                paint.setShadowLayer(
+                    line.fontSizePx * 0.22f,
+                    subtleExtPx * 0.55f,
+                    line.fontSizePx * 0.12f + subtleExtPx * 0.65f,
+                    shadowColorInt,
+                )
+            }, 0f, 0f)
+
+            // 2. Subtle 3D extrusion slices
+            if (isSubtle3D && subtleExtPx > 0) {
+                val steps = 7
+                for (step in steps downTo 1) {
+                    val frac = step.toFloat() / steps.toFloat()
+                    val sliceAlpha = ((1f - frac * 0.35f) * Color.alpha(extrusionColorInt)).roundToInt().coerceIn(40, 235)
+                    val sliceColor = Color.argb(
+                        sliceAlpha,
+                        Color.red(extrusionColorInt),
+                        Color.green(extrusionColorInt),
+                        Color.blue(extrusionColorInt),
+                    )
+                    drawAllLines({ paint, line ->
+                        paint.style = Paint.Style.FILL_AND_STROKE
+                        paint.strokeWidth = (line.fontSizePx * 0.055f).coerceAtLeast(2f)
+                        paint.strokeJoin = Paint.Join.ROUND
+                        paint.color = sliceColor
+                    }, subtleExtPx * 0.55f * frac, subtleExtPx * 0.90f * frac)
+                }
+            }
+
+            // 3. Crisp outline + front face
+            drawAllLines({ paint, line ->
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = (line.fontSizePx * 0.070f).coerceAtLeast(2.4f)
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.color = strokeColorInt
+            }, 0f, 0f)
+            drawAllLines({ paint, _ ->
+                paint.style = Paint.Style.FILL
+                paint.color = fillColorInt
+            }, 0f, 0f)
+
+            if (isSubtle3D) {
+                canvas.restore()
+            }
+        }
+
+        if (horizonClipSave >= 0) {
+            canvas.restoreToCount(horizonClipSave)
+        }
+        if (horizonTiltSave >= 0) {
+            canvas.restoreToCount(horizonTiltSave)
+        }
+        if (lighting != null) {
+            applyRoomOpticalIntegration(
+                bitmap = bitmap,
+                canvas = canvas,
+                bitmapOriginXInFrame = bmpOriginXInFrame,
+                bitmapOriginYInFrame = bmpOriginYInFrame,
+                frameWidth = frameWidth,
+                frameHeight = frameHeight,
+                lighting = lighting,
+                applyGrain = true,
+            )
+        }
         return bitmap
     }
 
@@ -1665,6 +2967,7 @@ class HookTitleVolumetricDropScene private constructor(
     private val tightHeight: Int,
     private val tightOriginX: Float,
     private val tightOriginY: Float,
+    private val horizonYInCanvas: Float,
     private val textSizePx: Float,
     private val solidDepthPx: Float,
     private val sliceCount: Int,
@@ -1687,9 +2990,13 @@ class HookTitleVolumetricDropScene private constructor(
         val path: Path,
         val boundsTop: Float,
         val boundsBottom: Float,
+        val footLeftLocal: Float,
+        val footRightLocal: Float,
         val restingPivotX: Float,
         val restingPivotY: Float,
         val startYNorm: Float,
+        val glyphTextSizePx: Float,
+        val glyphSolidDepthPx: Float,
         val timing: GlyphDropTiming,
     )
 
@@ -1709,6 +3016,10 @@ class HookTitleVolumetricDropScene private constructor(
     private val focalPx: Float = maxOf(canvasWidth, canvasHeight) * 1.95f
     private val camZUnits: Float = -(focalPx / 72f)
     private val isCinema3D: Boolean = config.style == HookTitleStyle.CINEMA_3D
+    private val horizonTiltDeg: Float = config.resolvedHorizonLineTiltDeg
+    private val horizonPivotX: Float = canvasWidth * 0.5f
+    private val maxLineIndex: Int = glyphs.maxOfOrNull { it.lineIndex } ?: 0
+    private val bottomRowGlyphs: List<SolidGlyph> = glyphs.filter { it.lineIndex == maxLineIndex }
 
     // Resting order: top line first, right-to-left within each line when baseYaw > 0 so rightward
     // 3D extrusion walls sit cleanly behind the neighboring letter's front face.
@@ -1787,9 +3098,62 @@ class HookTitleVolumetricDropScene private constructor(
         canvas.drawRoundRect(rect, cardCornerRadius, cardCornerRadius, cardBorderPaint)
     }
 
+    private fun drawHorizonGroundShadowIfNeeded(
+        canvas: Canvas,
+        alphaFactor: Float,
+        bottomGlyphStates: List<Triple<SolidGlyph, Float, Float>>? = null,
+    ) {
+        if (!config.isHorizonAligned || config.clipBehindHorizonLine || alphaFactor <= 0.02f) return
+        if (bottomRowGlyphs.isEmpty()) return
+        val bottomFontSize = bottomRowGlyphs.maxOf { it.glyphTextSizePx }
+        val shadowThickness = (bottomFontSize * 0.145f).coerceIn(7f, 30f)
+        val minX = bottomRowGlyphs.minOf { it.restingPivotX + it.footLeftLocal }
+        val maxX = bottomRowGlyphs.maxOf { it.restingPivotX + it.footRightLocal }
+        // Broad soft tabletop cast shadow across the seated base
+        HookTitleRenderer.drawHorizonContactShadow(
+            canvas = canvas,
+            leftX = minX,
+            rightX = maxX,
+            horizonY = horizonYInCanvas,
+            thicknessPx = shadowThickness,
+            alphaFactor = alphaFactor * 0.88f,
+            lighting = roomLighting,
+        )
+        // Per-letter crisp contact occlusion footprints hugging each bottom letter's true feet
+        if (bottomGlyphStates != null) {
+            for ((g, gAlpha, liftSpread) in bottomGlyphStates) {
+                if (gAlpha <= 0.02f) continue
+                HookTitleRenderer.drawGlyphSurfaceFootprint(
+                    canvas = canvas,
+                    footLeftX = g.restingPivotX + g.footLeftLocal,
+                    footRightX = g.restingPivotX + g.footRightLocal,
+                    horizonY = horizonYInCanvas,
+                    thicknessPx = (g.glyphTextSizePx * 0.145f).coerceIn(7f, 30f),
+                    alphaFactor = gAlpha,
+                    liftSpreadFraction = liftSpread,
+                    lighting = roomLighting,
+                )
+            }
+        } else {
+            for (g in bottomRowGlyphs) {
+                HookTitleRenderer.drawGlyphSurfaceFootprint(
+                    canvas = canvas,
+                    footLeftX = g.restingPivotX + g.footLeftLocal,
+                    footRightX = g.restingPivotX + g.footRightLocal,
+                    horizonY = horizonYInCanvas,
+                    thicknessPx = (g.glyphTextSizePx * 0.145f).coerceIn(7f, 30f),
+                    alphaFactor = alphaFactor,
+                    liftSpreadFraction = 0f,
+                    lighting = roomLighting,
+                )
+            }
+        }
+    }
+
     /**
-     * Renders volumetric 3D entrance transitions ([HookTitleEntranceTransition.WALL_SNAP] and
-     * [HookTitleEntranceTransition.WORD_POP]) at normalized [entranceProgress] (`0f..1f`).
+     * Renders volumetric 3D entrance transitions ([HookTitleEntranceTransition.DROP_IN],
+     * [HookTitleEntranceTransition.WALL_SNAP], and [HookTitleEntranceTransition.WORD_POP]) at
+     * normalized [entranceProgress] (`0f..1f`).
      */
     fun drawEntranceFrame(
         canvas: Canvas,
@@ -1798,8 +3162,51 @@ class HookTitleVolumetricDropScene private constructor(
         applyOpticalWrap: Boolean = true,
     ) {
         val clamped = entranceProgress.coerceIn(0f, 1f)
+        val totalLines = (maxLineIndex + 1).coerceAtLeast(1)
+        val tiltSave = if (abs(horizonTiltDeg) > 0.05f) {
+            canvas.save().also {
+                canvas.rotate(horizonTiltDeg, horizonPivotX, horizonYInCanvas)
+            }
+        } else {
+            -1
+        }
+        val clipSave = if (config.shouldClipBehindHorizon) {
+            canvas.save().also {
+                canvas.clipRect(0f, 0f, canvasWidth.toFloat(), horizonYInCanvas)
+            }
+        } else {
+            -1
+        }
         drawCinemaCard(canvas, (clamped / 0.35f).coerceIn(0f, 1f))
+        if (config.isHorizonAligned && !config.clipBehindHorizonLine) {
+            val bottomStates = ArrayList<Triple<SolidGlyph, Float, Float>>(bottomRowGlyphs.size)
+            var overallShadowAlpha = 0f
+            for (g in bottomRowGlyphs) {
+                val pose = HookTitleEntrancePhysics.evaluateGlyph(
+                    timing = g.timing,
+                    wordIndex = g.wordIndex,
+                    wordCount = wordCount,
+                    entranceProgress = clamped,
+                    transition = transition,
+                    startYNorm = g.startYNorm,
+                    lineIndex = g.lineIndex,
+                    lineCount = totalLines,
+                )
+                if (!pose.visible || pose.alpha <= 0.01f) continue
+                val liftDist = abs(pose.offsetYNorm) * 4.5f
+                val proxAlpha = (1f - liftDist * 0.45f).coerceIn(0f, 1f) * pose.alpha
+                bottomStates += Triple(g, proxAlpha, liftDist)
+                overallShadowAlpha += proxAlpha
+            }
+            val meanAlpha = if (bottomRowGlyphs.isNotEmpty()) {
+                (overallShadowAlpha / bottomRowGlyphs.size.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            drawHorizonGroundShadowIfNeeded(canvas, meanAlpha, bottomStates)
+        }
 
+        val enableDropInBlur = transition == HookTitleEntranceTransition.DROP_IN && config.dropMotionBlur
         for (glyph in restingGlyphOrder) {
             val pose = HookTitleEntrancePhysics.evaluateGlyph(
                 timing = glyph.timing,
@@ -1807,6 +3214,9 @@ class HookTitleVolumetricDropScene private constructor(
                 wordCount = wordCount,
                 entranceProgress = clamped,
                 transition = transition,
+                startYNorm = glyph.startYNorm,
+                lineIndex = glyph.lineIndex,
+                lineCount = totalLines,
             )
             if (!pose.visible || pose.alpha <= 0.01f) continue
             val compatPose = GlyphDropPose(
@@ -1822,6 +3232,58 @@ class HookTitleVolumetricDropScene private constructor(
                 frontDarken = pose.frontDarken,
                 topLightBoost = pose.topLightBoost,
             )
+            if (enableDropInBlur && !pose.landed && clamped > 0.03f) {
+                val shutterDt = 0.024f
+                val prevPose = HookTitleEntrancePhysics.evaluateGlyph(
+                    timing = glyph.timing,
+                    wordIndex = glyph.wordIndex,
+                    wordCount = wordCount,
+                    entranceProgress = (clamped - shutterDt).coerceAtLeast(0f),
+                    transition = transition,
+                    startYNorm = glyph.startYNorm,
+                    lineIndex = glyph.lineIndex,
+                    lineCount = totalLines,
+                )
+                if (prevPose.visible) {
+                    val dyPx = (pose.offsetYNorm - prevPose.offsetYNorm) * canvasHeight.toFloat()
+                    val speedPx = abs(dyPx)
+                    if (speedPx >= 6f) {
+                        val intensity = ((speedPx - 6f) / 28f).coerceIn(0.25f, 1f)
+                        val oldCompat = GlyphDropPose(
+                            visible = true,
+                            detached = true,
+                            localProgress = clamped,
+                            offsetXNorm = prevPose.offsetXNorm,
+                            offsetYNorm = prevPose.offsetYNorm,
+                            pitchXDeg = prevPose.pitchXDeg,
+                            yawYDeg = prevPose.yawYDeg,
+                            rollZDeg = prevPose.rollZDeg,
+                            shadowSeparation = prevPose.shadowSeparation,
+                            frontDarken = prevPose.frontDarken,
+                            topLightBoost = prevPose.topLightBoost,
+                        )
+                        val midPose = HookTitleEntrancePhysics.evaluateGlyph(
+                            timing = glyph.timing,
+                            wordIndex = glyph.wordIndex,
+                            wordCount = wordCount,
+                            entranceProgress = (clamped - shutterDt * 0.5f).coerceAtLeast(0f),
+                            transition = transition,
+                            startYNorm = glyph.startYNorm,
+                            lineIndex = glyph.lineIndex,
+                            lineCount = totalLines,
+                        )
+                        val midCompat = oldCompat.copy(
+                            offsetXNorm = midPose.offsetXNorm,
+                            offsetYNorm = midPose.offsetYNorm,
+                            pitchXDeg = midPose.pitchXDeg,
+                            yawYDeg = midPose.yawYDeg,
+                            rollZDeg = midPose.rollZDeg,
+                        )
+                        drawSolidGlyphMotionGhost(canvas, glyph, oldCompat, 0.14f * intensity)
+                        drawSolidGlyphMotionGhost(canvas, glyph, midCompat, 0.24f * intensity)
+                    }
+                }
+            }
             drawSolidGlyph(
                 canvas = canvas,
                 glyph = glyph,
@@ -1829,6 +3291,13 @@ class HookTitleVolumetricDropScene private constructor(
                 alphaScale = pose.alpha,
                 uniformScale = pose.scale,
             )
+        }
+
+        if (clipSave >= 0) {
+            canvas.restoreToCount(clipSave)
+        }
+        if (tiltSave >= 0) {
+            canvas.restoreToCount(tiltSave)
         }
 
         if (applyOpticalWrap && roomLighting != null) {
@@ -1855,7 +3324,50 @@ class HookTitleVolumetricDropScene private constructor(
         applyOpticalWrap: Boolean = true,
     ) {
         val clampedExit = exitProgress.coerceIn(0f, 1f)
+        val tiltSave = if (abs(horizonTiltDeg) > 0.05f) {
+            canvas.save().also {
+                canvas.rotate(horizonTiltDeg, horizonPivotX, horizonYInCanvas)
+            }
+        } else {
+            -1
+        }
+        val clipSave = if (config.shouldClipBehindHorizon) {
+            canvas.save().also {
+                canvas.clipRect(0f, 0f, canvasWidth.toFloat(), horizonYInCanvas)
+            }
+        } else {
+            -1
+        }
         drawCinemaCard(canvas, (1f - (clampedExit / 0.36f)).coerceIn(0f, 1f))
+        if (config.isHorizonAligned && !config.clipBehindHorizonLine) {
+            if (clampedExit <= 0.001f) {
+                drawHorizonGroundShadowIfNeeded(canvas, 1f)
+            } else {
+                val bottomStates = ArrayList<Triple<SolidGlyph, Float, Float>>(bottomRowGlyphs.size)
+                var sumAlpha = 0f
+                for (g in bottomRowGlyphs) {
+                    val pose = HookTitleDropPhysics.evaluateGlyph(
+                        timing = g.timing,
+                        exitProgress = clampedExit,
+                        startYNorm = g.startYNorm,
+                    )
+                    if (!pose.visible) continue
+                    val detachFade = if (!pose.detached) {
+                        1f
+                    } else {
+                        (1f - pose.shadowSeparation * 1.15f).coerceIn(0f, 1f)
+                    }
+                    bottomStates += Triple(g, detachFade, pose.shadowSeparation)
+                    sumAlpha += detachFade
+                }
+                val meanAlpha = if (bottomRowGlyphs.isNotEmpty()) {
+                    (sumAlpha / bottomRowGlyphs.size.toFloat()).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                drawHorizonGroundShadowIfNeeded(canvas, meanAlpha, bottomStates)
+            }
+        }
 
         // Evaluate poses once; render still-glued letters first, then detaching/falling letters
         // sorted by forward tip angle so closer letters naturally overlap letters behind them.
@@ -1904,6 +3416,13 @@ class HookTitleVolumetricDropScene private constructor(
             }
         }
 
+        if (clipSave >= 0) {
+            canvas.restoreToCount(clipSave)
+        }
+        if (tiltSave >= 0) {
+            canvas.restoreToCount(tiltSave)
+        }
+
         // Apply directional backlight wrap strictly inside drawn letter pixels (skip grain per-frame for speed)
         if (applyOpticalWrap && roomLighting != null) {
             HookTitleRenderer.applyRoomOpticalIntegration(
@@ -1933,11 +3452,12 @@ class HookTitleVolumetricDropScene private constructor(
         val totalYaw = baseYawDeg + pose.yawYDeg
         val totalPitch = basePitchDeg + pose.pitchXDeg
         val totalRoll = pose.rollZDeg
+        val gDepth = glyph.glyphSolidDepthPx
 
         val sideColor = HookTitleRenderer.scaleRgbCool(fillColorInt, 0.42f)
         val ghostSlices = arrayOf(
-            solidDepthPx to Color.argb((alphaByte * 0.65f).roundToInt(), Color.red(sideColor), Color.green(sideColor), Color.blue(sideColor)),
-            (solidDepthPx * 0.5f) to Color.argb((alphaByte * 0.80f).roundToInt(), Color.red(sideColor), Color.green(sideColor), Color.blue(sideColor)),
+            gDepth to Color.argb((alphaByte * 0.65f).roundToInt(), Color.red(sideColor), Color.green(sideColor), Color.blue(sideColor)),
+            (gDepth * 0.5f) to Color.argb((alphaByte * 0.80f).roundToInt(), Color.red(sideColor), Color.green(sideColor), Color.blue(sideColor)),
             0f to Color.argb(alphaByte, Color.red(fillColorInt), Color.green(fillColorInt), Color.blue(fillColorInt)),
         )
         for ((zDepth, color) in ghostSlices) {
@@ -1967,6 +3487,8 @@ class HookTitleVolumetricDropScene private constructor(
         uniformScale: Float = 1f,
     ) {
         val lighting = roomLighting
+        val gTextSize = glyph.glyphTextSizePx
+        val gDepth = glyph.glyphSolidDepthPx
         val pivotX = glyph.restingPivotX + pose.offsetXNorm * canvasWidth.toFloat()
         val pivotY = glyph.restingPivotY + pose.offsetYNorm * canvasHeight.toFloat()
         val totalYaw = baseYawDeg + pose.yawYDeg
@@ -1976,7 +3498,7 @@ class HookTitleVolumetricDropScene private constructor(
         // Keep multi-slice 3D extrusion visually solid while fading opacity in during entrances
         val needsLayerAlpha = alphaScale < 0.99f
         val layerSaveCount = if (needsLayerAlpha) {
-            val pad = (textSizePx * 1.6f + solidDepthPx * 2f).coerceAtLeast(80f)
+            val pad = (gTextSize * 1.6f + gDepth * 2f).coerceAtLeast(80f)
             canvas.saveLayerAlpha(
                 pivotX - pad,
                 pivotY - pad,
@@ -2013,21 +3535,27 @@ class HookTitleVolumetricDropScene private constructor(
             canvas.restore()
         }
 
-        // 1. Ambient wall shadow using the room's real black-level floor & key-light opposite offset
-        val shadowFade = (1f - pose.shadowSeparation * 0.42f).coerceIn(0f, 1f)
+        // 1. Ambient wall shadow using the room's real black-level floor & key-light opposite offset.
+        // For bottom-row letters resting ON a horizontal surface, soften downward wall shadow bleed
+        // so the grounded tabletop contact shadow cleanly anchors the letters onto the plane.
+        val isSeatedBottomGlyph = config.isHorizonAligned && !config.clipBehindHorizonLine &&
+            glyph.lineIndex == maxLineIndex && !pose.detached
+        val shadowFade = (1f - pose.shadowSeparation * 0.42f).coerceIn(0f, 1f) *
+            (if (isSeatedBottomGlyph) 0.52f else 1f)
         if (shadowFade > 0.04f) {
             val shadowAlpha = ((if (isDarkText) 125 else 195) * shadowFade).roundToInt().coerceIn(0, 220)
             val shadowDx = if (lighting != null) {
-                -lighting.keyLightX * solidDepthPx * 0.28f * lighting.keyLightStrength + solidDepthPx * 0.10f
+                -lighting.keyLightX * gDepth * 0.28f * lighting.keyLightStrength + gDepth * 0.10f
             } else {
-                solidDepthPx * 0.14f
+                gDepth * 0.14f
             }
-            val shadowDy = textSizePx * (0.10f + 0.12f * pose.shadowSeparation.coerceAtMost(1.5f)) +
-                if (lighting != null) -lighting.keyLightY * textSizePx * 0.05f * lighting.keyLightStrength else 0f
+            val baseDyScale = if (isSeatedBottomGlyph) 0.035f else 0.10f
+            val shadowDy = gTextSize * (baseDyScale + 0.12f * pose.shadowSeparation.coerceAtMost(1.5f)) +
+                if (lighting != null) -lighting.keyLightY * gTextSize * 0.04f * lighting.keyLightStrength else 0f
             val shadowBaseColor = lighting?.shadowFloorArgb ?: Color.BLACK
             shadowPaint.color = Color.TRANSPARENT
             shadowPaint.setShadowLayer(
-                textSizePx * (0.20f + 0.14f * pose.shadowSeparation.coerceAtMost(1.5f)),
+                gTextSize * ((if (isSeatedBottomGlyph) 0.11f else 0.20f) + 0.14f * pose.shadowSeparation.coerceAtMost(1.5f)),
                 shadowDx,
                 shadowDy,
                 if (isDarkText) {
@@ -2043,13 +3571,13 @@ class HookTitleVolumetricDropScene private constructor(
             )
             drawProjectedPath(
                 paint = shadowPaint,
-                zDepthPx = solidDepthPx * 1.05f,
+                zDepthPx = gDepth * 1.05f,
             )
         }
 
         // 2. Rigid multi-slice solid 3D extrusion walls (drawn back-to-front in local Z)
         // Side & top walls pick up room bounced wall color + key light warmth as the letter tips forward!
-        val sideStrokeW = (textSizePx * (if (isCinema3D) 0.024f else 0.036f)).coerceAtLeast(1.4f)
+        val sideStrokeW = (gTextSize * (if (isCinema3D) 0.024f else 0.036f)).coerceAtLeast(1.4f)
         slicePaint.style = Paint.Style.FILL_AND_STROKE
         slicePaint.strokeWidth = sideStrokeW
         slicePaint.strokeJoin = Paint.Join.MITER
@@ -2113,12 +3641,12 @@ class HookTitleVolumetricDropScene private constructor(
             )
             drawProjectedPath(
                 paint = slicePaint,
-                zDepthPx = solidDepthPx * t,
+                zDepthPx = gDepth * t,
             )
         }
 
         // 3. Crisp physical crease stroke right where the front face meets the solid extruded edge
-        creasePaint.strokeWidth = (textSizePx * (if (isCinema3D) 0.026f else 0.060f)).coerceAtLeast(1.6f)
+        creasePaint.strokeWidth = (gTextSize * (if (isCinema3D) 0.026f else 0.060f)).coerceAtLeast(1.6f)
         creasePaint.color = if (isCinema3D) {
             if (isDarkText) {
                 Color.argb(185, 210, 216, 226)
@@ -2133,7 +3661,7 @@ class HookTitleVolumetricDropScene private constructor(
 
         // 4. Machined specular bevel rim angled toward the room's dominant key light
         if (isCinema3D) {
-            val bevelShift = (textSizePx * 0.011f).coerceAtLeast(1f)
+            val bevelShift = (gTextSize * 0.011f).coerceAtLeast(1f)
             val bevelDx = if (lighting != null) {
                 (lighting.keyLightX * bevelShift * 1.4f).coerceIn(-bevelShift * 1.5f, bevelShift * 1.5f)
             } else {
@@ -2215,56 +3743,22 @@ class HookTitleVolumetricDropScene private constructor(
             val frameHeight = canvasHeight.coerceAtLeast(360)
             val rawText = config.trimmedText.take(HookTitleConfig.MAX_CHARS)
             val isCinema3D = config.style == HookTitleStyle.CINEMA_3D
-            val isSubtle3D = config.style == HookTitleStyle.SUBTLE_3D
             val displayText = if (isCinema3D) rawText.uppercase(Locale.getDefault()) else rawText
-            val minDim = minOf(frameWidth, frameHeight)
-            val sizeMultiplier = config.fontSizeScale.coerceIn(
-                HookTitleConfig.MIN_FONT_SIZE_SCALE,
-                HookTitleConfig.MAX_FONT_SIZE_SCALE,
+            val metrics = HookTitleRenderer.computeLayoutMetrics(
+                config = config,
+                displayText = displayText,
+                frameWidth = frameWidth,
+                frameHeight = frameHeight,
             )
-            val isChunkySize = sizeMultiplier >= 1.35f
-            val baseSizeScale = when {
-                displayText.length <= 16 -> 0.088f
-                displayText.length <= 32 -> 0.074f
-                else -> 0.062f
-            }
-            val textSizePx = (minDim * baseSizeScale * sizeMultiplier).coerceIn(30f, minDim * 0.28f)
-            val cinemaExtrusionPx = if (isCinema3D) {
-                (textSizePx * (if (isChunkySize) 0.28f else 0.25f)).coerceAtLeast(10f)
-            } else {
-                0f
-            }
-            val subtleExtrusionPx = if (isSubtle3D) {
-                (textSizePx * (if (isChunkySize) 0.125f else 0.11f)).roundToInt().coerceAtLeast(3)
-            } else {
-                0
-            }
-            val padH = if (isCinema3D) {
-                (textSizePx * 0.42f + cinemaExtrusionPx * 1.15f).roundToInt()
-            } else {
-                (textSizePx * 0.48f).roundToInt() + subtleExtrusionPx
-            }
-            val padV = if (isCinema3D) {
-                (textSizePx * 0.38f + cinemaExtrusionPx * 0.70f).roundToInt()
-            } else {
-                (textSizePx * 0.42f).roundToInt() + subtleExtrusionPx
-            }
-            val maxTextWidthPx = if (isCinema3D) {
-                (frameWidth - padH * 2).coerceIn(220, (frameWidth * 0.88f).roundToInt())
-            } else {
-                (frameWidth * (if (isChunkySize) 0.92f else 0.86f)).roundToInt().coerceAtLeast(240)
-            }
-            val lineSpacingMultiplier = when {
-                isCinema3D -> if (isChunkySize) 0.92f else 0.98f
-                isChunkySize -> 0.94f
-                else -> 1.04f
-            }
-            val sansHeavy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val weight = if (isChunkySize) 900 else 800
-                Typeface.create(Typeface.SANS_SERIF, weight, false)
-            } else {
-                Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            }
+            val textSizePx = metrics.textSizePx
+            val cinemaExtrusionPx = metrics.cinemaExtrusionPx
+            val subtleExtrusionPx = metrics.subtleExtrusionPx
+            val padH = metrics.padH
+            val padV = metrics.padV
+            val maxTextWidthPx = metrics.maxTextWidthPx
+            val lineSpacingMultiplier = metrics.lineSpacingMultiplier
+            val isChunkySize = metrics.isChunkySize
+            val measurePaint = metrics.measurePaint
             val isDarkText = HookTitleConfig.isDarkColor(config.textColorArgb)
             val fillColorInt = HookTitleRenderer.harmonizeFrontColor(
                 rawColorInt = config.textColorArgb.toInt(),
@@ -2278,104 +3772,271 @@ class HookTitleVolumetricDropScene private constructor(
                 Color.argb(230, Color.red(base), Color.green(base), Color.blue(base))
             }
 
-            val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = textSizePx
-                typeface = sansHeavy
-                letterSpacing = when {
-                    isCinema3D -> if (isChunkySize) 0.03f else 0.055f
-                    isChunkySize -> -0.035f
-                    else -> -0.02f
+            val isWordStack = config.layoutMode == HookTitleLayoutMode.WORD_STACK
+            val minDim = minOf(frameWidth, frameHeight)
+
+            fun depthForGlyphSize(gSize: Float): Float = when (config.style) {
+                HookTitleStyle.CINEMA_3D -> {
+                    val ext = (gSize * (if (isChunkySize) 0.26f else 0.24f)).coerceIn(9f, minDim * 0.11f)
+                    (ext * 1.75f).coerceAtLeast(16f)
                 }
-                isFakeBoldText = isChunkySize && !isCinema3D
+                HookTitleStyle.SUBTLE_3D -> {
+                    val ext = (gSize * (if (isChunkySize) 0.12f else 0.11f)).coerceIn(3f, minDim * 0.055f)
+                    (ext * 1.75f).coerceAtLeast(10f)
+                }
+                HookTitleStyle.FLAT_BOLD, HookTitleStyle.CINEMATIC_PILL -> (gSize * 0.11f).coerceAtLeast(7f)
             }
-
-            val layout = StaticLayout.Builder
-                .obtain(displayText, 0, displayText.length, measurePaint, maxTextWidthPx)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER)
-                .setIncludePad(false)
-                .setLineSpacing(0f, lineSpacingMultiplier)
-                .setMaxLines(3)
-                .build()
-
-            var maxLineW = 0f
-            for (i in 0 until layout.lineCount) {
-                maxLineW = maxOf(maxLineW, layout.getLineWidth(i))
-            }
-            val textBlockWidth = maxLineW.roundToInt().coerceIn(64, maxTextWidthPx)
-            val textBlockHeight = layout.height.coerceAtLeast(36)
-            val tightBmpW = (textBlockWidth + padH * 2).coerceAtMost(frameWidth)
-            val tightBmpH = (textBlockHeight + padV * 2).coerceAtMost((frameHeight * 0.78f).roundToInt())
-
-            // Exact same safe vertical placement as HookTitleBitmapOverlay.resolveSafeAnchorY
-            val halfNdcHeight = tightBmpH.toFloat() / frameHeight.toFloat()
-            val maxSafeAnchorY = (0.98f - halfNdcHeight).coerceAtLeast(0f)
-            val safeAnchorY = config.position.ndcAnchorY.coerceIn(-0.9f, maxSafeAnchorY)
-            val centerY = frameHeight * (1f - safeAnchorY) * 0.5f
-            val tightOriginX = (frameWidth - tightBmpW) * 0.5f
-            val tightOriginY = centerY - tightBmpH * 0.5f
-
-            val textOriginX = tightOriginX + (tightBmpW - layout.width) * 0.5f -
-                (if (isCinema3D) cinemaExtrusionPx * 0.22f else 0f)
-            val textOriginY = tightOriginY + (tightBmpH - textBlockHeight) * 0.5f -
-                (if (isCinema3D) cinemaExtrusionPx * 0.06f else 0f)
 
             // Collect all non-whitespace glyph descriptors in reading order, grouped by word index
             data class RawGlyph(
                 val lineIndex: Int,
                 val charIndexInLine: Int,
                 val wordIndex: Int,
-                val charIndex: Int,
+                val lineText: String,
+                val charIndexInLineText: Int,
+                val lineFontSizePx: Float,
                 val xLeft: Float,
                 val baselineY: Float,
             )
+
             val rawGlyphs = ArrayList<RawGlyph>(displayText.length)
-            var currentWordIdx = 0
-            var inWord = false
-            for (lineIdx in 0 until layout.lineCount) {
-                val start = layout.getLineStart(lineIdx)
-                val end = layout.getLineEnd(lineIdx)
-                val baseline = textOriginY + layout.getLineBaseline(lineIdx).toFloat()
-                if (inWord) {
-                    currentWordIdx++
-                    inWord = false
+            val textBlockWidth: Int
+            val textBlockHeight: Int
+            val tightBmpW: Int
+            val tightBmpH: Int
+            val tightOriginX: Float
+            val tightOriginY: Float
+            val textOriginY: Float
+            val sceneTextSizePx: Float
+
+            val tiltSin = sin(Math.toRadians(abs(config.resolvedHorizonLineTiltDeg).toDouble())).toFloat()
+            val resolvedHorizonYInCanvas: Float
+            if (isWordStack) {
+                val plan = HookTitleRenderer.buildWordStackPlan(
+                    config = config,
+                    displayText = displayText,
+                    frameWidth = frameWidth,
+                    frameHeight = frameHeight,
+                    baseMetrics = metrics,
+                )
+                sceneTextSizePx = plan.averageFontSizePx.coerceAtLeast(28f)
+                val stackCinemaExt = if (isCinema3D) (sceneTextSizePx * 0.24f).coerceIn(10f, minDim * 0.105f) else 0f
+                val stackPadH = if (isCinema3D) {
+                    (sceneTextSizePx * 0.28f + stackCinemaExt * 1.05f).roundToInt().coerceAtMost((frameWidth * 0.10f).roundToInt())
+                } else {
+                    (sceneTextSizePx * 0.28f + subtleExtrusionPx).roundToInt().coerceAtMost((frameWidth * 0.08f).roundToInt())
                 }
-                for (c in start until end) {
-                    if (displayText[c].isWhitespace()) {
-                        if (inWord) {
-                            currentWordIdx++
-                            inWord = false
-                        }
-                        continue
+                val stackPadV = if (isCinema3D) {
+                    (sceneTextSizePx * 0.26f + stackCinemaExt * 0.60f).roundToInt().coerceAtMost((frameHeight * 0.08f).roundToInt())
+                } else {
+                    (sceneTextSizePx * 0.28f + subtleExtrusionPx).roundToInt().coerceAtMost((frameHeight * 0.07f).roundToInt())
+                }
+                textBlockWidth = plan.totalWidthPx.roundToInt().coerceIn(64, (frameWidth - stackPadH * 2).coerceAtLeast(64))
+                textBlockHeight = plan.totalHeightPx.roundToInt().coerceAtLeast(36)
+                val tiltPadH = if (tiltSin > 0.001f) ceil(textBlockHeight * tiltSin).toInt() else 0
+                val tiltPadV = if (tiltSin > 0.001f) ceil(textBlockWidth * 0.5f * tiltSin).toInt() else 0
+                tightBmpW = (textBlockWidth + (stackPadH + tiltPadH) * 2).coerceAtMost(frameWidth)
+                tightBmpH = (textBlockHeight + (stackPadV + tiltPadV) * 2).coerceAtMost((frameHeight * 0.94f).roundToInt())
+
+                val safeAnchorY = HookTitleRenderer.resolveSafeAnchorY(
+                    config = config,
+                    overlayHeightPx = tightBmpH,
+                    frameHeightPx = frameHeight,
+                    overlayWidthPx = tightBmpW,
+                )
+                val centerY = frameHeight * (1f - safeAnchorY) * 0.5f
+                tightOriginX = (frameWidth - tightBmpW) * 0.5f
+                tightOriginY = centerY - tightBmpH * 0.5f
+                val horizonInset = if (config.isHorizonAligned) {
+                    HookTitleRenderer.horizonBottomInsetPx(tightBmpH, config, tightBmpW)
+                } else {
+                    0f
+                }
+                resolvedHorizonYInCanvas = if (config.isHorizonAligned) {
+                    tightOriginY + tightBmpH - horizonInset
+                } else {
+                    config.resolvedHorizonLineYFraction * frameHeight.toFloat()
+                }
+                textOriginY = if (config.isHorizonAligned) {
+                    tightOriginY + (tightBmpH - horizonInset - plan.totalHeightPx).coerceAtLeast(4f)
+                } else {
+                    tightOriginY + (tightBmpH - plan.totalHeightPx) * 0.5f - (if (isCinema3D) stackCinemaExt * 0.05f else 0f)
+                }
+
+                val linePaint = TextPaint(measurePaint)
+                var currentWordIdx = 0
+                var inWord = false
+                for (lineIdx in plan.lines.indices) {
+                    val spec = plan.lines[lineIdx]
+                    linePaint.textSize = spec.fontSizePx
+                    val fullLineW = linePaint.measureText(spec.text)
+                    val lineLeftX = tightOriginX + (tightBmpW - fullLineW) * 0.5f -
+                        (if (isCinema3D) stackCinemaExt * 0.22f else 0f)
+                    val baseline = textOriginY + spec.baselineY
+                    if (inWord) {
+                        currentWordIdx++
+                        inWord = false
                     }
-                    inWord = true
-                    val xLeft = textOriginX + layout.getPrimaryHorizontal(c)
-                    rawGlyphs += RawGlyph(
-                        lineIndex = lineIdx,
-                        charIndexInLine = c - start,
-                        wordIndex = currentWordIdx,
-                        charIndex = c,
-                        xLeft = xLeft,
-                        baselineY = baseline,
-                    )
+                    for (c in spec.text.indices) {
+                        if (spec.text[c].isWhitespace()) {
+                            if (inWord) {
+                                currentWordIdx++
+                                inWord = false
+                            }
+                            continue
+                        }
+                        inWord = true
+                        val advanceBefore = if (c == 0) 0f else linePaint.measureText(spec.text, 0, c)
+                        rawGlyphs += RawGlyph(
+                            lineIndex = lineIdx,
+                            charIndexInLine = c,
+                            wordIndex = currentWordIdx,
+                            lineText = spec.text,
+                            charIndexInLineText = c,
+                            lineFontSizePx = spec.fontSizePx,
+                            xLeft = lineLeftX + advanceBefore,
+                            baselineY = baseline,
+                        )
+                    }
+                }
+            } else {
+                sceneTextSizePx = textSizePx
+                val layout = StaticLayout.Builder
+                    .obtain(displayText, 0, displayText.length, measurePaint, maxTextWidthPx)
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setIncludePad(false)
+                    .setLineSpacing(0f, lineSpacingMultiplier)
+                    .setMaxLines(3)
+                    .build()
+
+                var maxLineW = 0f
+                for (i in 0 until layout.lineCount) {
+                    maxLineW = maxOf(maxLineW, layout.getLineWidth(i))
+                }
+                textBlockWidth = maxLineW.roundToInt().coerceIn(64, maxTextWidthPx)
+                textBlockHeight = layout.height.coerceAtLeast(36)
+                val tiltPadH = if (tiltSin > 0.001f) ceil(textBlockHeight * tiltSin).toInt() else 0
+                val tiltPadV = if (tiltSin > 0.001f) ceil(textBlockWidth * 0.5f * tiltSin).toInt() else 0
+                tightBmpW = (textBlockWidth + (padH + tiltPadH) * 2).coerceAtMost(frameWidth)
+                tightBmpH = (textBlockHeight + (padV + tiltPadV) * 2).coerceAtMost((frameHeight * 0.92f).roundToInt())
+
+                val safeAnchorY = HookTitleRenderer.resolveSafeAnchorY(
+                    config = config,
+                    overlayHeightPx = tightBmpH,
+                    frameHeightPx = frameHeight,
+                    overlayWidthPx = tightBmpW,
+                )
+                val centerY = frameHeight * (1f - safeAnchorY) * 0.5f
+                tightOriginX = (frameWidth - tightBmpW) * 0.5f
+                tightOriginY = centerY - tightBmpH * 0.5f
+
+                val textOriginX = tightOriginX + (tightBmpW - layout.width) * 0.5f -
+                    (if (isCinema3D) cinemaExtrusionPx * 0.22f else 0f)
+                val horizonInset = if (config.isHorizonAligned) {
+                    HookTitleRenderer.horizonBottomInsetPx(tightBmpH, config, tightBmpW)
+                } else {
+                    0f
+                }
+                resolvedHorizonYInCanvas = if (config.isHorizonAligned) {
+                    tightOriginY + tightBmpH - horizonInset
+                } else {
+                    config.resolvedHorizonLineYFraction * frameHeight.toFloat()
+                }
+                textOriginY = if (config.isHorizonAligned) {
+                    tightOriginY + (tightBmpH - horizonInset - textBlockHeight).coerceAtLeast(4f)
+                } else {
+                    tightOriginY + (tightBmpH - textBlockHeight) * 0.5f -
+                        (if (isCinema3D) cinemaExtrusionPx * 0.06f else 0f)
+                }
+
+                var currentWordIdx = 0
+                var inWord = false
+                for (lineIdx in 0 until layout.lineCount) {
+                    val start = layout.getLineStart(lineIdx)
+                    val end = layout.getLineEnd(lineIdx)
+                    val baseline = textOriginY + layout.getLineBaseline(lineIdx).toFloat()
+                    if (inWord) {
+                        currentWordIdx++
+                        inWord = false
+                    }
+                    for (c in start until end) {
+                        if (displayText[c].isWhitespace()) {
+                            if (inWord) {
+                                currentWordIdx++
+                                inWord = false
+                            }
+                            continue
+                        }
+                        inWord = true
+                        val xLeft = textOriginX + layout.getPrimaryHorizontal(c)
+                        rawGlyphs += RawGlyph(
+                            lineIndex = lineIdx,
+                            charIndexInLine = c - start,
+                            wordIndex = currentWordIdx,
+                            lineText = displayText,
+                            charIndexInLineText = c,
+                            lineFontSizePx = textSizePx,
+                            xLeft = xLeft,
+                            baselineY = baseline,
+                        )
+                    }
                 }
             }
             val totalWordCount = (rawGlyphs.maxOfOrNull { it.wordIndex }?.plus(1) ?: 1).coerceAtLeast(1)
 
             val schedule = HookTitleDropPhysics.buildSchedule(displayText, rawGlyphs.size)
             val tempBounds = RectF()
-            val solidGlyphs = rawGlyphs.mapIndexed { idx, raw ->
+            val glyphPaint = TextPaint(measurePaint)
+            var solidGlyphs = rawGlyphs.mapIndexed { idx, raw ->
                 val timing = schedule[idx]
+                glyphPaint.textSize = raw.lineFontSizePx
                 val path = Path()
-                measurePaint.getTextPath(displayText, raw.charIndex, raw.charIndex + 1, 0f, 0f, path)
+                glyphPaint.getTextPath(
+                    raw.lineText,
+                    raw.charIndexInLineText,
+                    raw.charIndexInLineText + 1,
+                    0f,
+                    0f,
+                    path,
+                )
                 path.computeBounds(tempBounds, true)
                 if (tempBounds.isEmpty) {
-                    val adv = measurePaint.measureText(displayText, raw.charIndex, raw.charIndex + 1)
-                    tempBounds.set(0f, -textSizePx * 0.72f, adv.coerceAtLeast(8f), 0f)
+                    val adv = glyphPaint.measureText(
+                        raw.lineText,
+                        raw.charIndexInLineText,
+                        raw.charIndexInLineText + 1,
+                    )
+                    tempBounds.set(0f, -raw.lineFontSizePx * 0.72f, adv.coerceAtLeast(8f), 0f)
                 }
                 // Place (0, 0) at the lower corner adhesive hinge so top tips cleanly toward camera
                 val localPivotX = tempBounds.centerX() + timing.cornerSign * tempBounds.width() * 0.26f
                 val localPivotY = tempBounds.bottom
                 path.offset(-localPivotX, -localPivotY)
+
+                val localTop = tempBounds.top - localPivotY
+                val localBottom = tempBounds.bottom - localPivotY
+                // Measure the true bottom 22% contact footprint of the glyph path so letters like
+                // 'Y', 'T', 'P' cast tight shadows directly under their stem rather than empty air.
+                var footMinX = Float.POSITIVE_INFINITY
+                var footMaxX = Float.NEGATIVE_INFINITY
+                val footCutoffY = localTop * 0.22f
+                val approx = runCatching { path.approximate(1.5f) }.getOrNull()
+                if (approx != null && approx.size >= 3) {
+                    var i = 0
+                    while (i + 2 < approx.size) {
+                        val px = approx[i + 1]
+                        val py = approx[i + 2]
+                        if (py >= footCutoffY) {
+                            if (px < footMinX) footMinX = px
+                            if (px > footMaxX) footMaxX = px
+                        }
+                        i += 3
+                    }
+                }
+                if (!footMinX.isFinite() || !footMaxX.isFinite() || footMaxX <= footMinX) {
+                    footMinX = tempBounds.left - localPivotX
+                    footMaxX = tempBounds.right - localPivotX
+                }
 
                 val restingPivotX = raw.xLeft + localPivotX
                 val restingPivotY = raw.baselineY + localPivotY
@@ -2385,21 +4046,37 @@ class HookTitleVolumetricDropScene private constructor(
                     charIndexInLine = raw.charIndexInLine,
                     wordIndex = raw.wordIndex,
                     path = path,
-                    boundsTop = tempBounds.top - localPivotY,
-                    boundsBottom = tempBounds.bottom - localPivotY,
+                    boundsTop = localTop,
+                    boundsBottom = localBottom,
+                    footLeftLocal = footMinX,
+                    footRightLocal = footMaxX,
                     restingPivotX = restingPivotX,
                     restingPivotY = restingPivotY,
                     startYNorm = (restingPivotY / frameHeight.toFloat()).coerceIn(0.05f, 0.95f),
+                    glyphTextSizePx = raw.lineFontSizePx,
+                    glyphSolidDepthPx = depthForGlyphSize(raw.lineFontSizePx),
                     timing = timing,
                 )
             }
 
-            // Physical solid depth and resting 3D orientation per style
-            val solidDepthPx = when (config.style) {
-                HookTitleStyle.CINEMA_3D -> (cinemaExtrusionPx * 1.75f).coerceAtLeast(18f)
-                HookTitleStyle.SUBTLE_3D -> (subtleExtrusionPx * 1.75f).coerceAtLeast(10f)
-                HookTitleStyle.FLAT_BOLD, HookTitleStyle.CINEMATIC_PILL -> (textSizePx * 0.11f).coerceAtLeast(7f)
+            // Fine-snap the true vector bottom of the bottom-most letters flush onto the horizon line
+            if (config.isHorizonAligned && solidGlyphs.isNotEmpty()) {
+                val actualMaxBottom = solidGlyphs.maxOf { it.restingPivotY }
+                val deltaY = (resolvedHorizonYInCanvas - actualMaxBottom)
+                    .coerceIn(-sceneTextSizePx * 0.45f, sceneTextSizePx * 0.45f)
+                if (abs(deltaY) > 0.5f) {
+                    solidGlyphs = solidGlyphs.map { g ->
+                        val nextY = g.restingPivotY + deltaY
+                        g.copy(
+                            restingPivotY = nextY,
+                            startYNorm = (nextY / frameHeight.toFloat()).coerceIn(0.05f, 0.95f),
+                        )
+                    }
+                }
             }
+
+            // Physical solid depth and resting 3D orientation per style
+            val solidDepthPx = depthForGlyphSize(sceneTextSizePx)
             val sliceCount = when (config.style) {
                 HookTitleStyle.CINEMA_3D -> 20
                 HookTitleStyle.SUBTLE_3D -> 14
@@ -2410,15 +4087,11 @@ class HookTitleVolumetricDropScene private constructor(
                 HookTitleStyle.SUBTLE_3D -> -6.5f
                 HookTitleStyle.FLAT_BOLD, HookTitleStyle.CINEMATIC_PILL -> 0f
             }
-            val basePitchDeg = when (config.style) {
-                HookTitleStyle.CINEMA_3D -> 4.2f
-                HookTitleStyle.SUBTLE_3D -> 4.0f
-                HookTitleStyle.FLAT_BOLD, HookTitleStyle.CINEMATIC_PILL -> 0f
-            }
+            val basePitchDeg = HookTitleRenderer.resolveSurfaceAwareBasePitchDeg(config)
 
             val cardRect = if (config.style == HookTitleStyle.CINEMATIC_PILL) {
-                val cardPadH = textSizePx * 0.44f
-                val cardPadV = textSizePx * 0.28f
+                val cardPadH = sceneTextSizePx * 0.40f
+                val cardPadV = sceneTextSizePx * 0.24f
                 val cardLeft = (tightOriginX + (tightBmpW - textBlockWidth) * 0.5f - cardPadH)
                     .coerceAtLeast(tightOriginX + 10f)
                 val cardRight = (tightOriginX + (tightBmpW + textBlockWidth) * 0.5f + cardPadH)
@@ -2439,7 +4112,8 @@ class HookTitleVolumetricDropScene private constructor(
                 tightHeight = tightBmpH,
                 tightOriginX = tightOriginX,
                 tightOriginY = tightOriginY,
-                textSizePx = textSizePx,
+                horizonYInCanvas = resolvedHorizonYInCanvas,
+                textSizePx = sceneTextSizePx,
                 solidDepthPx = solidDepthPx,
                 sliceCount = sliceCount,
                 baseYawDeg = baseYawDeg,
@@ -2448,7 +4122,7 @@ class HookTitleVolumetricDropScene private constructor(
                 strokeColorInt = strokeColorInt,
                 isDarkText = isDarkText,
                 cardRect = cardRect,
-                cardCornerRadius = textSizePx * 0.30f,
+                cardCornerRadius = sceneTextSizePx * 0.28f,
                 glyphs = solidGlyphs,
                 wordCount = totalWordCount,
                 roomLighting = roomLighting,

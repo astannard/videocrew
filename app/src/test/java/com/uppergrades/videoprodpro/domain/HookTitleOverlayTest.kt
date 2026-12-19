@@ -176,6 +176,24 @@ class HookTitleOverlayTest {
     }
 
     @Test
+    fun `Gigantic size preset reaches 2x Chunky scale and Quick Looks preserve text`() {
+        val chunky = HookTitleConfig.SIZE_PRESETS.first { it.label == "Chunky" }
+        val gigantic = HookTitleConfig.SIZE_PRESETS.first { it.label == "Gigantic" }
+        assertThat(gigantic.scale).isWithin(0.001f).of(chunky.scale * 2f)
+        assertThat(HookTitleConfig.MAX_FONT_SIZE_SCALE).isAtLeast(gigantic.scale)
+
+        val base = HookTitleConfig(enabled = true, text = "STOP DOING THIS")
+        val applied = HookTitleLookPreset.GIGANTIC_POSTER.applyTo(base)
+        assertThat(applied.enabled).isTrue()
+        assertThat(applied.text).isEqualTo("STOP DOING THIS")
+        assertThat(applied.fontSizeScale).isWithin(0.001f).of(4.0f)
+        assertThat(applied.placeBehindPerson).isTrue()
+        assertThat(applied.castSubjectShadow).isTrue()
+        assertThat(HookTitleLookPreset.GIGANTIC_POSTER.matches(applied)).isTrue()
+        assertThat(HookTitleLookPreset.CLEAN_EDITORIAL.matches(applied)).isFalse()
+    }
+
+    @Test
     fun `RoomLightingAnalyzer detects top-left warm lamp direction, bounce tint, black floor, and backlight wrap`() {
         val w = 96
         val h = 128
@@ -427,5 +445,338 @@ class HookTitleOverlayTest {
         // Far right (well outside person & shadow) -> untouched bright white
         val farPx = outPixels[50 * w + 88]
         assertThat((farPx ushr 16) and 0xFF).isEqualTo(240)
+    }
+
+    @Test
+    fun `WordStackPlanner splits words, honors manual newlines, equalizes widths, and caps tiny words`() {
+        assertThat(WordStackPlanner.splitIntoLines("STOP DOING THIS"))
+            .containsExactly("STOP", "DOING", "THIS")
+            .inOrder()
+        assertThat(WordStackPlanner.splitIntoLines("3 TIPS\nFOR\nBETTER VIDEO"))
+            .containsExactly("3 TIPS", "FOR", "BETTER VIDEO")
+            .inOrder()
+        assertThat(WordStackPlanner.splitIntoLines("ONE TWO THREE FOUR FIVE SIX SEVEN", maxLines = 4))
+            .containsExactly("ONE", "TWO", "THREE", "FOUR FIVE SIX SEVEN")
+            .inOrder()
+
+        // Synthetic proportional font metric: width = 0.60 * refSize * chars, visual height = 0.72 * refSize
+        val plan = WordStackPlanner.plan(
+            lines = listOf("I", "STOP", "RECORDING"),
+            targetWidthPx = 900f,
+            maxHeightPx = 1200f,
+            maxSingleLineHeightPx = 300f,
+            minFontSizePx = 24f,
+        ) { text, refSize ->
+            WordStackGlyphMetrics(
+                widthPx = text.length * refSize * 0.60f,
+                topPx = -refSize * 0.72f,
+                bottomPx = 0f,
+            )
+        }
+        assertThat(plan.lines).hasSize(3)
+        // "STOP" and "RECORDING" both scale to span the full 900px target width despite different lengths
+        val stopLine = plan.lines[1]
+        val recordingLine = plan.lines[2]
+        assertThat(stopLine.fontSizePx).isGreaterThan(recordingLine.fontSizePx * 1.8f)
+        assertThat(stopLine.measuredWidthPx).isWithin(5f).of(recordingLine.measuredWidthPx)
+        // Single-letter "I" is capped by maxSingleLineHeightPx rather than blowing up to 1500px tall
+        assertThat(plan.lines[0].visualHeightPx).isAtMost(301f)
+        // Total height obeys vertical budget and bottom of last line equals totalHeightPx
+        assertThat(plan.totalHeightPx).isAtMost(1201f)
+        val lastLine = plan.lines.last()
+        assertThat(lastLine.baselineY + lastLine.glyphBottomPx).isWithin(1f).of(plan.totalHeightPx)
+    }
+
+    @Test
+    fun `HorizonLineMath detects strong horizontal wall edge and ignores foreground person edges`() {
+        val w = 160
+        val h = 120
+        val luma = ByteArray(w * h)
+        val wallRow = 72 // 0.60 * h
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                // Bright sky above wallRow, dark wall below wallRow
+                val base = if (y < wallRow) 210 else 45
+                luma[y * w + x] = base.toByte()
+            }
+        }
+        // Add a strong horizontal shirt collar strictly inside the center person silhouette at y = 42
+        val collarRow = 42
+        val maskBytes = ByteArray(w * h)
+        for (y in 20..115) {
+            for (x in 52..108) {
+                maskBytes[y * w + x] = 255.toByte()
+                if (y >= collarRow && y < wallRow) {
+                    luma[y * w + x] = 20.toByte()
+                }
+            }
+        }
+        val personMask = SubjectMaskFrame(w, h, maskBytes)
+
+        val candidates = HorizonLineMath.detectCandidates(
+            lumaBytes = luma,
+            width = w,
+            height = h,
+            personMask = personMask,
+            maxCandidates = 3,
+        )
+        assertThat(candidates).isNotEmpty()
+        // Strongest candidate should lock onto the background wall at y = 0.60, not the shirt collar at 0.35
+        assertThat(candidates.first().yFraction).isWithin(0.03f).of(0.60f)
+        assertThat(candidates.first().label).isEqualTo("Line 1")
+    }
+
+    @Test
+    fun `HookTitleRenderer aligns HORIZON bottom edge flush onto horizonLineYFraction`() {
+        val frameH = 1000
+        val overlayH = 260
+        val config = HookTitleConfig(
+            enabled = true,
+            text = "WALL LINE",
+            position = HookTitlePosition.HORIZON,
+            horizonLineYFraction = 0.65f,
+        )
+        val ndcY = HookTitleRenderer.resolveSafeAnchorY(
+            config = config,
+            overlayHeightPx = overlayH,
+            frameHeightPx = frameH,
+        )
+        val centerY = frameH * (1f - ndcY) * 0.5f
+        val bottomInset = HookTitleRenderer.horizonBottomInsetPx(overlayH)
+        val actualLettersBottomY = centerY + overlayH * 0.5f - bottomInset
+        assertThat(actualLettersBottomY).isWithin(1.5f).of(650f)
+    }
+
+    @Test
+    fun `HorizonLineMath detects tilted tabletop surface band and seats onto surface instead of far edge`() {
+        val w = 200
+        val h = 200
+        val luma = ByteArray(w * h)
+        // Simulate a bright ironing board / tabletop sloped upward left-to-right (~ -3.5 deg),
+        // with far edge centered at y = 112 (56%) and near edge centered at y = 124 (62%)
+        val slope = kotlin.math.tan(Math.toRadians(-3.5)).toFloat()
+        val centerX = w * 0.5f
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val farEdge = 112f + (x - centerX) * slope
+                val nearEdge = 124f + (x - centerX) * slope
+                val v = if (y >= farEdge && y <= nearEdge) 225 else 35
+                luma[y * w + x] = v.toByte()
+            }
+        }
+
+        val candidates = HorizonLineMath.detectCandidates(
+            lumaBytes = luma,
+            width = w,
+            height = h,
+            personMask = null,
+            maxCandidates = 3,
+        )
+        assertThat(candidates).isNotEmpty()
+        val top = candidates.first()
+        // Should detect the slight negative tilt (~ -3.5 deg)
+        assertThat(top.tiltDeg).isWithin(1.2f).of(-3.5f)
+        // Should detect the flat tabletop band and seat onto the middle (~59%) rather than perched on the far lip (56%)
+        assertThat(top.isSurfaceBand).isTrue()
+        assertThat(top.yFraction).isGreaterThan(0.575f)
+        assertThat(top.yFraction).isLessThan(0.615f)
+    }
+
+    @Test
+    fun `HookTitleRenderer aligns tilted HORIZON pivot and adapts 3D pitch for lower tabletop surfaces`() {
+        val frameH = 1200
+        val overlayW = 600
+        val overlayH = 360
+        val tiltedConfig = HookTitleConfig(
+            enabled = true,
+            text = "GETTING MOCK READY",
+            style = HookTitleStyle.CINEMA_3D,
+            position = HookTitlePosition.HORIZON,
+            horizonLineYFraction = 0.60f,
+            horizonLineTiltDeg = -4.0f,
+            clipBehindHorizonLine = false,
+        )
+        val ndcY = HookTitleRenderer.resolveSafeAnchorY(
+            config = tiltedConfig,
+            overlayHeightPx = overlayH,
+            frameHeightPx = frameH,
+            overlayWidthPx = overlayW,
+        )
+        val centerY = frameH * (1f - ndcY) * 0.5f
+        val bottomInset = HookTitleRenderer.horizonBottomInsetPx(overlayH, tiltedConfig, overlayW)
+        val pivotY = centerY + overlayH * 0.5f - bottomInset
+        assertThat(pivotY).isWithin(1.5f).of(720f)
+        // Seated ON a lower-half surface -> negative pitch so top face catches room light
+        assertThat(HookTitleRenderer.resolveSurfaceAwareBasePitchDeg(tiltedConfig)).isLessThan(-3.5f)
+        // Tucked behind a wall -> keeps upright billboard pitch
+        val tuckedConfig = tiltedConfig.copy(clipBehindHorizonLine = true)
+        assertThat(HookTitleRenderer.resolveSurfaceAwareBasePitchDeg(tuckedConfig)).isGreaterThan(3.5f)
+    }
+
+    @Test
+    fun `WalkOutMath detects walk-out onset and direction while ignoring stationary speakers`() {
+        // Stationary speaker across 10s -> no false positive walk-out
+        val stationary = (0..50).map { i ->
+            SubjectPresenceSample(
+                timeMs = i * 200L,
+                coverageFraction = 0.28f + (if (i % 2 == 0) 0.01f else -0.01f),
+                centroidXNorm = 0.50f,
+                leftEdgeTouchFraction = 0f,
+                rightEdgeTouchFraction = 0f,
+            )
+        }
+        val noExit = WalkOutMath.detectWalkOut(stationary, clipDurationMs = 10_000L)
+        assertThat(noExit.detected).isFalse()
+        assertThat(noExit.walkOutStartMs).isNull()
+
+        // Speaker talks steadily 0..6.4s, then walks out to the right from 6.4s..8.2s
+        val walkOutRight = (0..45).map { i ->
+            val tMs = i * 200L
+            when {
+                tMs < 6_400L -> SubjectPresenceSample(tMs, 0.30f, 0.50f, 0f, 0f)
+                tMs < 7_200L -> {
+                    val p = (tMs - 6_400L) / 800f
+                    SubjectPresenceSample(tMs, 0.30f - 0.14f * p, 0.50f + 0.28f * p, 0f, 0.35f * p)
+                }
+                else -> SubjectPresenceSample(tMs, 0.01f, 0.92f, 0f, 0.05f)
+            }
+        }
+        val detected = WalkOutMath.detectWalkOut(walkOutRight, clipDurationMs = 9_000L)
+        assertThat(detected.detected).isTrue()
+        assertThat(detected.direction).isEqualTo(WalkOutDirection.RIGHT)
+        assertThat(detected.walkOutStartMs).isNotNull()
+        assertThat(detected.walkOutStartMs!!).isIn(5_900L..6_800L)
+    }
+
+    @Test
+    fun `Walk-Out animator holds title past 10s and collapses at exact walkOutTriggerMs`() {
+        val config = HookTitleConfig(
+            enabled = true,
+            text = "WAIT FOR IT",
+            layoutMode = HookTitleLayoutMode.WORD_STACK,
+            exitTrigger = HookTitleExitTrigger.ON_WALK_OUT,
+            exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+            walkOutTriggerMs = 14_000L,
+        )
+        val exitStart = config.resolveExitStartMs(clipKeptDurationMs = 18_000L)
+        val effDur = config.resolveEffectiveDurationMs(clipKeptDurationMs = 18_000L)
+        assertThat(exitStart).isEqualTo(14_000L)
+        assertThat(effDur).isGreaterThan(15_000L)
+
+        // At 12.0s (well beyond standard 10s cap), title is still holding rock-solid
+        val holdingAt12s = HookTitleAnimator.evaluate(
+            presentationTimeMs = 12_000L,
+            startTimeMs = 0L,
+            durationMs = effDur,
+            exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+            explicitExitStartMs = exitStart,
+            maxDurationMs = HookTitleConfig.MAX_WALK_OUT_DURATION_MS,
+        )
+        assertThat(holdingAt12s.visible).isTrue()
+        assertThat(holdingAt12s.exitProgress).isEqualTo(0f)
+        assertThat(holdingAt12s.alpha).isEqualTo(1f)
+
+        // At 14.6s (600ms after walk-out onset), Peel & Drop collapse is actively running
+        val collapsing = HookTitleAnimator.evaluate(
+            presentationTimeMs = 14_600L,
+            startTimeMs = 0L,
+            durationMs = effDur,
+            exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+            explicitExitStartMs = exitStart,
+            maxDurationMs = HookTitleConfig.MAX_WALK_OUT_DURATION_MS,
+        )
+        assertThat(collapsing.visible).isTrue()
+        assertThat(collapsing.exitProgress).isGreaterThan(0.3f)
+        assertThat(collapsing.exitProgress).isLessThan(0.95f)
+
+        // Poster Stack Quick Look enables Word Stack cleanly
+        val poster = HookTitleLookPreset.POSTER_STACK.applyTo(HookTitleConfig(enabled = true, text = "STOP NOW"))
+        assertThat(poster.layoutMode).isEqualTo(HookTitleLayoutMode.WORD_STACK)
+        assertThat(HookTitleLookPreset.POSTER_STACK.matches(poster)).isTrue()
+    }
+
+    @Test
+    fun `DROP_IN entrance falls from above frame, lands bottom-line first, bounces above floor, and settles at zero`() {
+        assertThat(HookTitleEntranceTransition.fromKey("DROP_IN"))
+            .isEqualTo(HookTitleEntranceTransition.DROP_IN)
+        val schedule = HookTitleDropPhysics.buildSchedule("DROP IN", glyphCount = 6)
+        val startY = 0.58f
+
+        // Early in fall: letters start well above resting position (negative offsetYNorm)
+        val midFallBottomLine = HookTitleEntrancePhysics.evaluateGlyph(
+            timing = schedule[0],
+            wordIndex = 0,
+            wordCount = 2,
+            entranceProgress = 0.25f,
+            transition = HookTitleEntranceTransition.DROP_IN,
+            startYNorm = startY,
+            lineIndex = 1,
+            lineCount = 2,
+        )
+        assertThat(midFallBottomLine.visible).isTrue()
+        assertThat(midFallBottomLine.offsetYNorm).isLessThan(-0.10f)
+
+        // Bottom line (lineIndex = 1) begins falling earlier than top line (lineIndex = 0)
+        val topLineAtSameTime = HookTitleEntrancePhysics.evaluateGlyph(
+            timing = schedule[0],
+            wordIndex = 0,
+            wordCount = 2,
+            entranceProgress = 0.25f,
+            transition = HookTitleEntranceTransition.DROP_IN,
+            startYNorm = startY,
+            lineIndex = 0,
+            lineCount = 2,
+        )
+        if (topLineAtSameTime.visible) {
+            assertThat(topLineAtSameTime.offsetYNorm).isLessThan(midFallBottomLine.offsetYNorm)
+        }
+
+        // Throughout the entire fall + bounce, offsetYNorm never penetrates below the resting line (> 0)
+        for (step in 0..100) {
+            val p = step / 100f
+            val pose = HookTitleEntrancePhysics.evaluateGlyph(
+                timing = schedule[0],
+                wordIndex = 0,
+                wordCount = 1,
+                entranceProgress = p,
+                transition = HookTitleEntranceTransition.DROP_IN,
+                startYNorm = startY,
+                lineIndex = 0,
+                lineCount = 1,
+            )
+            if (pose.visible) {
+                assertThat(pose.offsetYNorm).isAtMost(0.001f)
+            }
+        }
+
+        // At entranceProgress = 1.0, every glyph is cleanly landed with 0px offset & 0° tilt
+        for (timing in schedule) {
+            val landed = HookTitleEntrancePhysics.evaluateGlyph(
+                timing = timing,
+                wordIndex = 0,
+                wordCount = 2,
+                entranceProgress = 1.0f,
+                transition = HookTitleEntranceTransition.DROP_IN,
+                startYNorm = startY,
+                lineIndex = 0,
+                lineCount = 2,
+            )
+            assertThat(landed.visible).isTrue()
+            assertThat(landed.landed).isTrue()
+            assertThat(landed.offsetYNorm).isEqualTo(0f)
+            assertThat(landed.pitchXDeg).isEqualTo(0f)
+            assertThat(landed.alpha).isEqualTo(1f)
+        }
+
+        // Animator reports enterProgress < 1 during DROP_IN window
+        val animFrame = HookTitleAnimator.evaluate(
+            presentationTimeMs = 300L,
+            startTimeMs = 0L,
+            durationMs = 4_000L,
+            entranceTransition = HookTitleEntranceTransition.DROP_IN,
+        )
+        assertThat(animFrame.visible).isTrue()
+        assertThat(animFrame.enterProgress).isGreaterThan(0f)
+        assertThat(animFrame.enterProgress).isLessThan(1f)
     }
 }

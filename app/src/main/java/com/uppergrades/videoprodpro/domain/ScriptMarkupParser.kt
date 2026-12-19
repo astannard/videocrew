@@ -24,6 +24,7 @@ data class ParsedScript(
     val preserveSilence: Boolean = false,
     val timelineActions: List<TimelineAction> = emptyList(),
     val voiceId: String? = null,
+    val defaultHookText: String? = null,
 )
 
 data class ParsedShot(
@@ -186,6 +187,7 @@ object ScriptMarkupParser {
                 wpm = shotWpm,
                 preserveSilence = shotPreserveSilence,
                 voiceId = sceneHeader.voiceId,
+                defaultHookText = sceneHeader.defaultHookText,
                 body = innerBody,
             )
             val parsedShot = parse(standaloneRaw, transitionCatalog)
@@ -222,6 +224,7 @@ object ScriptMarkupParser {
         var endHoldSeconds = 0f
         var preserveSilence = false
         var voiceId: String? = null
+        var defaultHookText: String? = null
 
         val startDirections = mutableListOf<String>()
         val endDirections = mutableListOf<String>()
@@ -240,6 +243,11 @@ object ScriptMarkupParser {
                     "title", "scene" -> if (title == null) title = value
                     "topic", "subject" -> if (topic == null) topic = value
                     "voice", "voice_id", "script_voice" -> if (voiceId == null) voiceId = value
+                    "hook_title", "hook-title", "hook_text", "hook-text", "hook" -> {
+                        if (defaultHookText == null) {
+                            defaultHookText = value.take(HookTitleConfig.MAX_CHARS).trim()
+                        }
+                    }
                     "output", "target_file", "target_video_file", "target video file", "file" -> {
                         if (targetFileName == null) targetFileName = value
                     }
@@ -710,6 +718,7 @@ object ScriptMarkupParser {
             preserveSilence = preserveSilence,
             timelineActions = resolvedTimeline,
             voiceId = voiceId?.takeIf { it.isNotBlank() },
+            defaultHookText = defaultHookText?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -904,10 +913,12 @@ object ScriptMarkupParser {
         wpm: Int?,
         preserveSilence: Boolean = false,
         voiceId: String? = null,
+        defaultHookText: String? = null,
         body: String,
     ): String {
         val fm = buildList {
             add("title: $title")
+            defaultHookText?.takeIf { it.isNotBlank() }?.let { add("hook_title: $it") }
             topic?.takeIf { it.isNotBlank() }?.let { add("topic: $it") }
             voiceId?.takeIf { it.isNotBlank() }?.let { add("voice: $it") }
             outputFileName?.takeIf { it.isNotBlank() }?.let { add("output: $it") }

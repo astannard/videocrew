@@ -149,6 +149,7 @@ fun TeleprompterScreen(
     sceneId: String,
     onBack: () -> Unit,
     onOpenTakes: (String) -> Unit,
+    onAssembleScene: (String) -> Unit = {},
     viewModel: TeleprompterViewModel = viewModel(),
 ) {
     val context = LocalContext.current
@@ -164,9 +165,22 @@ fun TeleprompterScreen(
     val nextShotScene = remember(scenes, sceneIndex) {
         if (sceneIndex < 0) null else scenes.getOrNull(sceneIndex + 1)
     }
-    val nextSceneActionLabel = remember(scene, nextShotScene) {
+    val isEndOfMultiShotGroup = remember(scene, nextShotScene) {
+        scene?.parentSceneTitle != null && nextShotScene?.parentSceneTitle != scene.parentSceneTitle
+    }
+    val currentGroup = remember(scenes, activeSceneId) {
+        if (scenes.isEmpty()) null else ScriptReaderFormatter.resolveSceneGroup(scenes, activeSceneId)
+    }
+    val allGroupShotsFilmed = remember(currentGroup) {
+        currentGroup != null && currentGroup.shots.isNotEmpty() &&
+            currentGroup.filmedShotCount == currentGroup.shots.size
+    }
+    val showAssembleCta = scene != null &&
+        scene.takes.isNotEmpty() &&
+        (nextShotScene == null || isEndOfMultiShotGroup)
+    val nextSceneActionLabel = remember(scene, nextShotScene, isEndOfMultiShotGroup) {
         when {
-            nextShotScene == null -> null
+            nextShotScene == null || isEndOfMultiShotGroup -> null
             scene?.parentSceneTitle != null && nextShotScene.parentSceneTitle == scene.parentSceneTitle -> "Next Shot →"
             nextShotScene.shotNumber != null -> "Next Shot →"
             else -> "Next Scene →"
@@ -1055,7 +1069,20 @@ fun TeleprompterScreen(
                             ) {
                                 Text("Review", color = StudioTertiary, fontWeight = FontWeight.Bold)
                             }
-                            if (nextShotScene != null && nextSceneActionLabel != null) {
+                            if (showAssembleCta) {
+                                TextButton(
+                                    onClick = {
+                                        viewModel.dismissSavedTakePill()
+                                        onAssembleScene(activeSceneId)
+                                    },
+                                ) {
+                                    Text(
+                                        text = "Assemble →",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
+                            } else if (nextShotScene != null && nextSceneActionLabel != null) {
                                 TextButton(
                                     onClick = {
                                         viewModel.dismissSavedTakePill()
@@ -1073,49 +1100,93 @@ fun TeleprompterScreen(
                     }
                 }
 
-                // Quick Next Shot / Next Scene bar when this shot already has a recorded take (even if saved pill was dismissed)
+                // Quick Next Shot / Assemble bar when this shot already has a recorded take (even if saved pill was dismissed)
                 if (uiState.lastSavedTakeName == null &&
                     !uiState.isRecording &&
                     !uiState.isCountingDown &&
-                    scene?.takes?.isNotEmpty() == true &&
-                    nextShotScene != null &&
-                    nextSceneActionLabel != null
+                    scene?.takes?.isNotEmpty() == true
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { activeSceneId = nextShotScene.id },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                    if (showAssembleCta) {
+                        val assembleSubtitle = scene.parentSceneTitle ?: scene.title
+                        val statusTitle = if (allGroupShotsFilmed && (currentGroup?.shots?.size ?: 0) > 1) {
+                            "All ${currentGroup?.shots?.size} shots filmed"
+                        } else {
+                            "Take filmed (${scene.takes.size})"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StudioTertiary.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onAssembleScene(activeSceneId) },
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = statusTitle,
+                                        color = StudioTertiary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = assembleSubtitle,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "Take filmed (${scene.takes.size})",
+                                    text = "Assemble →",
                                     color = StudioTertiary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = nextShotScene.title,
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
                                 )
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = nextSceneActionLabel,
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
+                        }
+                    } else if (nextShotScene != null && nextSceneActionLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { activeSceneId = nextShotScene.id },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Take filmed (${scene.takes.size})",
+                                        color = StudioTertiary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = nextShotScene.title,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = nextSceneActionLabel,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
                         }
                     }
                 }
