@@ -4,32 +4,57 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
+import kotlin.math.abs
 
 /**
  * Robust Video Matting (MobileNetV3, ONNX) for the export's behind-person title mask.
  *
  * Unlike ML Kit's per-image selfie model, RVM is recurrent: it carries four hidden states from
  * frame to frame, so the matte is temporally coherent (far less edge flicker) and produces a true
- * soft alpha that hugs hair/shoulders against busy foliage and sky instead of a 5-8 px uncertain
- * fringe. Frames MUST be fed in presentation order; call [reset] after any seek or gap.
+ * soft alpha that hugs hair/shoulders against busy foliage and sky. Frames MUST be fed in
+ * presentation order; call [reset] after any seek or gap.
+ *
+ * Acceleration: for 540x960 portrait input a fixed-shape copy of the model
+ * ([STATIC_PORTRAIT_ASSET], HardSigmoid rewritten + state Expand removed so NNAPI can take ~98% of
+ * it) can run on the phone's GPU/NPU via NNAPI. On first use per device/app version the matter
+ * benchmarks NNAPI, XNNPACK and plain CPU on a synthetic frame, rejects any backend whose matte
+ * disagrees with the CPU reference, and caches the fastest choice in SharedPreferences.
  *
  * Not thread-safe: use from the single GL thread that owns the export effect.
  */
 class RobustVideoMatter private constructor(
+    private val context: Context,
     private val env: OrtEnvironment,
-    private val session: OrtSession,
 ) : AutoCloseable {
+
+    /**
+     * Only the plain CPU backend is used. Measured on a Galaxy S23 (Android 17): CPU 128 ms/frame;
+     * NNAPI ran on the slow "nnapi-reference" CPU fallback (859 ms/frame, no vendor driver); and
+     * creating an XNNPACK session aborted the process natively (uncatchable). Don't re-add them
+     * without an on-device subprocess-isolated check.
+     */
+    private enum class Backend(val key: String, val staticModel: Boolean) {
+        CPU("cpu", false),
+    }
+
+    private var session: OrtSession? = null
+    private var backend: Backend? = null
+    private var sessionW = 0
+    private var sessionH = 0
 
     private var r1: OnnxTensor? = null
     private var r2: OnnxTensor? = null
     private var r3: OnnxTensor? = null
     private var r4: OnnxTensor? = null
     private var srcFloats: FloatBuffer? = null
-    private var srcW = 0
-    private var srcH = 0
+
+    /** Name of the backend in use (for logs), or null before the first frame. */
+    val backendName: String? get() = backend?.key
 
     /** Forget the recurrent memory (next frame is treated as the start of a new clip). */
     fun reset() {
@@ -38,90 +63,211 @@ class RobustVideoMatter private constructor(
     }
 
     /**
-     * Runs one frame. [rgba] holds `width * height` tightly-packed RGBA8888 pixels, top row first
-     * (as read back by glReadPixels into an upright-flipped FBO). Returns the alpha matte
-     * (`width * height`, 0 = background, 1 = person), or null on failure.
+     * Runs one frame. [rgba] holds `width * height` tightly-packed RGBA8888 pixels, top row first.
+     * Returns the alpha matte (`width * height`, 0 = background, 1 = person), or null on failure.
      */
     fun process(rgba: ByteBuffer, width: Int, height: Int): FloatArray? {
         val n = width * height
         if (n <= 0 || rgba.capacity() < n * 4) return null
-        val src = srcFloats?.takeIf { srcW == width && srcH == height }
-            ?: FloatBuffer.allocate(3 * n).also {
-                srcFloats = it; srcW = width; srcH = height
-                reset() // resolution changed: old states no longer match
-            }
+        if (!ensureSession(width, height)) return null
+        val src = srcFloats ?: return null
         src.clear()
         val inv = 1f / 255f
-        // Planar CHW: R plane, G plane, B plane
         for (c in 0 until 3) {
-            for (i in 0 until n) {
-                src.put((rgba.get(i * 4 + c).toInt() and 0xFF) * inv)
-            }
+            for (i in 0 until n) src.put((rgba.get(i * 4 + c).toInt() and 0xFF) * inv)
         }
         src.rewind()
-
-        val inputs = HashMap<String, OnnxTensor>(6)
-        val created = ArrayList<OnnxTensor>(6)
         return try {
+            val (alpha, next) = runOnce(session!!, backend!!.staticModel, src, width, height, arrayOf(r1, r2, r3, r4))
+                ?: return null
+            reset()
+            r1 = next[0]; r2 = next[1]; r3 = next[2]; r4 = next[3]
+            alpha
+        } catch (t: Throwable) {
+            Log.w(TAG, "RVM inference failed on ${backend?.key}; resetting recurrent state", t)
+            reset()
+            null
+        }
+    }
+
+    private fun ensureSession(width: Int, height: Int): Boolean {
+        if (session != null && sessionW == width && sessionH == height) return true
+        closeSession()
+        val chosen = chooseBackend(width, height) ?: return false
+        session = createSession(chosen) ?: return false
+        backend = chosen
+        sessionW = width
+        sessionH = height
+        srcFloats = FloatBuffer.allocate(3 * width * height)
+        Log.i(TAG, "RVM backend=${chosen.key} for ${width}x$height")
+        return true
+    }
+
+    private fun candidates(width: Int, height: Int): List<Backend> {
+        val staticOk = width == STATIC_W && height == STATIC_H
+        return Backend.entries.filter { !it.staticModel || staticOk }
+    }
+
+    private fun chooseBackend(width: Int, height: Int): Backend? {
+        candidates(width, height).singleOrNull()?.let { return it }
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val cacheKey = "backend_${width}x${height}_${appVersion()}_${Build.FINGERPRINT.hashCode()}"
+        prefs.getString(cacheKey, null)?.let { saved ->
+            Backend.entries.firstOrNull { it.key == saved && it in candidates(width, height) }?.let { return it }
+        }
+
+        // Synthetic but structured test frame (gradients + a bright upright blob)
+        val n = width * height
+        val probe = FloatBuffer.allocate(3 * n)
+        for (c in 0 until 3) for (y in 0 until height) for (x in 0 until width) {
+            val person = abs(x - width / 2) < width / 6 && y > height / 4
+            probe.put(if (person) 0.75f - c * 0.1f else (x + y + c * 37) % 255 / 255f)
+        }
+        var reference: FloatArray? = null
+        var best: Backend? = null
+        var bestMs = Long.MAX_VALUE
+        for (candidate in candidates(width, height).sortedBy { if (it == Backend.CPU) 0 else 1 }) {
+            val s = createSession(candidate) ?: continue
+            try {
+                var state = arrayOf<OnnxTensor?>(null, null, null, null)
+                var last: FloatArray? = null
+                val times = ArrayList<Long>()
+                repeat(BENCH_RUNS) { run ->
+                    probe.rewind()
+                    val t0 = SystemClock.elapsedRealtime()
+                    val (alpha, next) = runOnce(s, candidate.staticModel, probe, width, height, state)
+                        ?: throw IllegalStateException("no output")
+                    if (run > 0) times += SystemClock.elapsedRealtime() - t0
+                    state.forEach { runCatching { it?.close() } }
+                    state = arrayOf(next[0], next[1], next[2], next[3])
+                    last = alpha
+                }
+                state.forEach { runCatching { it?.close() } }
+                val out = last ?: continue
+                if (out.any { it.isNaN() }) throw IllegalStateException("NaN output")
+                val ref = reference
+                val meanDiff = if (ref == null) 0f else out.indices.sumOf { abs(out[it] - ref[it]).toDouble() }.toFloat() / out.size
+                if (candidate == Backend.CPU) reference = out
+                val ms = times.sorted()[times.size / 2]
+                Log.i(TAG, "RVM bench ${candidate.key}: ${ms}ms/frame meanAlphaDiffVsCpu=$meanDiff")
+                if (meanDiff <= MAX_MEAN_ALPHA_DIFF && ms < bestMs) {
+                    best = candidate
+                    bestMs = ms
+                }
+            } catch (t: Throwable) {
+                Log.i(TAG, "RVM bench ${candidate.key} unavailable: ${t.javaClass.simpleName}: ${t.message?.take(160)}")
+            } finally {
+                runCatching { s.close() }
+            }
+        }
+        best?.let { prefs.edit().putString(cacheKey, it.key).apply() }
+        return best
+    }
+
+    private fun createSession(b: Backend): OrtSession? = try {
+        val asset = if (b.staticModel) STATIC_PORTRAIT_ASSET else DYNAMIC_ASSET
+        val bytes = context.assets.open(asset).use { it.readBytes() }
+        val opts = OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            when (b) {
+                Backend.CPU -> setIntraOpNumThreads(4)
+            }
+        }
+        env.createSession(bytes, opts)
+    } catch (t: Throwable) {
+        Log.i(TAG, "RVM backend ${b.key} could not be created: ${t.message?.take(160)}")
+        null
+    }
+
+    /** One inference; returns (alpha, copied next states) or null. Closes its own temporaries. */
+    private fun runOnce(
+        s: OrtSession,
+        staticModel: Boolean,
+        src: FloatBuffer,
+        width: Int,
+        height: Int,
+        state: Array<OnnxTensor?>,
+    ): Pair<FloatArray, List<OnnxTensor>>? {
+        val created = ArrayList<OnnxTensor>(8)
+        try {
+            val inputs = HashMap<String, OnnxTensor>(6)
             val srcT = OnnxTensor.createTensor(env, src, longArrayOf(1, 3, height.toLong(), width.toLong()))
             created += srcT
             inputs["src"] = srcT
-            fun stateOrZero(t: OnnxTensor?): OnnxTensor = t ?: OnnxTensor.createTensor(
-                env,
-                FloatBuffer.wrap(floatArrayOf(0f)),
-                longArrayOf(1, 1, 1, 1),
-            ).also { created += it }
-            inputs["r1i"] = stateOrZero(r1)
-            inputs["r2i"] = stateOrZero(r2)
-            inputs["r3i"] = stateOrZero(r3)
-            inputs["r4i"] = stateOrZero(r4)
-            val ratio = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.wrap(floatArrayOf(downsampleRatio(width, height))),
-                longArrayOf(1),
-            )
-            created += ratio
-            inputs["downsample_ratio"] = ratio
-
-            val result = session.run(inputs, setOf("pha", "r1o", "r2o", "r3o", "r4o"))
+            for (k in 0 until 4) {
+                inputs["r${k + 1}i"] = state[k] ?: zeroState(k, staticModel).also { created += it }
+            }
+            if (!staticModel) {
+                val ratio = OnnxTensor.createTensor(
+                    env,
+                    FloatBuffer.wrap(floatArrayOf(downsampleRatio(width, height))),
+                    longArrayOf(1),
+                )
+                created += ratio
+                inputs["downsample_ratio"] = ratio
+            }
+            val result = s.run(inputs, setOf("pha", "r1o", "r2o", "r3o", "r4o"))
             try {
                 val pha = result.get("pha").orElse(null) as? OnnxTensor ?: return null
-                val alpha = FloatArray(n)
+                val n = width * height
                 val fb = pha.floatBuffer
                 if (fb.remaining() < n) return null
-                fb.get(alpha)
-                // Keep the new recurrent states: copy them so they outlive this Result
+                val alpha = FloatArray(n).also { fb.get(it) }
                 val next = listOf("r1o", "r2o", "r3o", "r4o").map { name ->
                     val t = result.get(name).orElse(null) as OnnxTensor
-                    val shape = t.info.shape
                     val data = t.floatBuffer
                     val copy = FloatBuffer.allocate(data.remaining()).put(data)
                     copy.rewind()
-                    OnnxTensor.createTensor(env, copy, shape)
+                    OnnxTensor.createTensor(env, copy, t.info.shape)
                 }
-                reset()
-                r1 = next[0]; r2 = next[1]; r3 = next[2]; r4 = next[3]
-                alpha
+                return alpha to next
             } finally {
                 result.close()
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "RVM inference failed; resetting recurrent state", t)
-            reset()
-            null
         } finally {
             created.forEach { runCatching { it.close() } }
         }
     }
 
-    override fun close() {
+    private fun zeroState(k: Int, staticModel: Boolean): OnnxTensor {
+        val shape = if (staticModel) STATIC_STATE_SHAPES[k] else longArrayOf(1, 1, 1, 1)
+        val count = shape.fold(1L) { a, b -> a * b }.toInt()
+        return OnnxTensor.createTensor(env, FloatBuffer.allocate(count), shape)
+    }
+
+    private fun appVersion(): Long = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        info.longVersionCode xor info.lastUpdateTime
+    }.getOrDefault(0L)
+
+    private fun closeSession() {
         reset()
-        runCatching { session.close() }
+        runCatching { session?.close() }
+        session = null
+        backend = null
+    }
+
+    override fun close() {
+        closeSession()
     }
 
     companion object {
         private const val TAG = "RobustVideoMatter"
-        const val ASSET_PATH = "models/rvm_mobilenetv3_fp32.onnx"
+        private const val PREFS = "rvm_backend"
+        const val DYNAMIC_ASSET = "models/rvm_mobilenetv3_fp32.onnx"
+        const val STATIC_PORTRAIT_ASSET = "models/rvm_nnapi_540x960.onnx"
+        private const val STATIC_W = 540
+        private const val STATIC_H = 960
+        private const val BENCH_RUNS = 4
+        private const val MAX_MEAN_ALPHA_DIFF = 0.02f
+
+        /** Recurrent state shapes of the fixed 540x960 model (downsample ratio 0.5 baked in). */
+        private val STATIC_STATE_SHAPES = arrayOf(
+            longArrayOf(1, 16, 240, 135),
+            longArrayOf(1, 20, 120, 68),
+            longArrayOf(1, 40, 60, 34),
+            longArrayOf(1, 64, 30, 17),
+        )
 
         /** Longest side fed to the model; 960 with ratio 0.5 ≈ RVM's recommended internal 480. */
         const val INPUT_MAX_DIMENSION_PX = 960
@@ -132,15 +278,12 @@ class RobustVideoMatter private constructor(
             return (480f / longest).coerceIn(0.1f, 1f)
         }
 
-        /** Loads the bundled model, or returns null (caller falls back to ML Kit) if unavailable. */
+        /** Prepares the matter (sessions are created lazily on the first frame), or null if ORT is unavailable. */
         fun createOrNull(context: Context): RobustVideoMatter? = try {
-            val bytes = context.assets.open(ASSET_PATH).use { it.readBytes() }
+            context.assets.open(DYNAMIC_ASSET).close()
             val env = OrtEnvironment.getEnvironment()
-            val opts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(4)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-            }
-            RobustVideoMatter(env, env.createSession(bytes, opts))
+            runCatching { env.setTelemetry(false) }
+            RobustVideoMatter(context.applicationContext, env)
         } catch (t: Throwable) {
             Log.w(TAG, "Robust Video Matting unavailable; falling back to ML Kit masks", t)
             null

@@ -676,9 +676,14 @@ class SceneVideoAssembler(private val context: Context) {
         val composition = compositionBuilder.build()
 
         outputFile.parentFile?.mkdirs()
-        if (outputFile.exists()) {
-            runCatching { outputFile.delete() }
+        // Render into a temp file and only move it into place on success, so an export that is
+        // killed (app update, OOM, user swipe) or fails never leaves a truncated "Full Video"
+        // behind — the previous good export stays intact until the new one is complete.
+        val partialDir = File(context.cacheDir, "export-partial").apply { mkdirs() }
+        partialDir.listFiles()?.forEach { stale ->
+            if (System.currentTimeMillis() - stale.lastModified() > 60_000L) runCatching { stale.delete() }
         }
+        val partialFile = File(partialDir, "${System.currentTimeMillis()}-${outputFile.name}")
 
         withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
@@ -719,6 +724,7 @@ class SceneVideoAssembler(private val context: Context) {
                                         "burnCaptions=$shouldBurnCaptions, colorEffect=$anyColorEffect)",
                                     exportException,
                                 )
+                                runCatching { partialFile.delete() }
                                 if (cont.isActive) {
                                     cont.resumeWithException(exportException)
                                 }
@@ -730,10 +736,10 @@ class SceneVideoAssembler(private val context: Context) {
                 cont.invokeOnCancellation {
                     pollJob?.cancel()
                     runCatching { transformer.cancel() }
-                    runCatching { outputFile.delete() }
+                    runCatching { partialFile.delete() }
                 }
 
-                transformer.start(composition, outputFile.absolutePath)
+                transformer.start(composition, partialFile.absolutePath)
 
                 val progressHolder = ProgressHolder()
                 pollJob = kotlinx.coroutines.CoroutineScope(Dispatchers.Main).launch {
@@ -754,6 +760,14 @@ class SceneVideoAssembler(private val context: Context) {
                         delay(150L)
                     }
                 }
+            }
+        }
+
+        withContext(Dispatchers.IO) {
+            if (outputFile.exists()) outputFile.delete()
+            if (!partialFile.renameTo(outputFile)) {
+                partialFile.copyTo(outputFile, overwrite = true)
+                partialFile.delete()
             }
         }
 

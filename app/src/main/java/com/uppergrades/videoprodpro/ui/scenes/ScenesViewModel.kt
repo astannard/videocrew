@@ -56,6 +56,7 @@ import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTrigger
+import com.uppergrades.videoprodpro.domain.HookTitleFont
 import com.uppergrades.videoprodpro.domain.HookTitleLayoutMode
 import com.uppergrades.videoprodpro.domain.HookTitleLookPreset
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
@@ -847,6 +848,14 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 dropMotionBlur = saved.hookTitleDropMotionBlur,
                 matchRoomLighting = saved.hookTitleMatchRoomLighting,
                 soundFxEnabled = saved.hookTitleSoundFxEnabled,
+                sideColorArgb = saved.hookTitleSideColorArgb,
+                outlineColorArgb = saved.hookTitleOutlineColorArgb,
+                shadowColorArgb = saved.hookTitleShadowColorArgb,
+                font = HookTitleFont.fromKey(saved.hookTitleFontKey),
+                castShadowStrength = saved.hookTitleCastShadowStrength.coerceIn(0f, 1f),
+                castShadowDistance = saved.hookTitleCastShadowDistance.coerceIn(0f, 1f),
+                castShadowSoftness = saved.hookTitleCastShadowSoftness.coerceIn(0f, 1f),
+                castShadowAngleDeg = saved.hookTitleCastShadowAngleDeg,
             )
         } else {
             HookTitleConfig(
@@ -1274,6 +1283,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 text = text.take(HookTitleConfig.MAX_CHARS),
             ),
         )
+    }
+
+    /** Generic hook-title edit (colour scheme parts, font, cast-shadow tuning). */
+    fun editHookTitle(transform: (HookTitleConfig) -> HookTitleConfig) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(hookTitle = transform(current.hookTitle))
     }
 
     fun updateHookTitleColor(argb: Long) {
@@ -1721,6 +1736,14 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             hookTitleClipBehindHorizon = state.hookTitle.clipBehindHorizonLine,
             hookTitleExitTriggerKey = state.hookTitle.exitTrigger.key,
             hookTitleWalkOutTriggerMs = state.hookTitle.walkOutTriggerMs,
+            hookTitleSideColorArgb = state.hookTitle.sideColorArgb,
+            hookTitleOutlineColorArgb = state.hookTitle.outlineColorArgb,
+            hookTitleShadowColorArgb = state.hookTitle.shadowColorArgb,
+            hookTitleFontKey = state.hookTitle.font.key,
+            hookTitleCastShadowStrength = state.hookTitle.castShadowStrength,
+            hookTitleCastShadowDistance = state.hookTitle.castShadowDistance,
+            hookTitleCastShadowSoftness = state.hookTitle.castShadowSoftness,
+            hookTitleCastShadowAngleDeg = state.hookTitle.castShadowAngleDeg,
             excludedSceneIds = state.shots.filterNot { it.included }.map { it.sceneId },
             customTrimsByTakeId = trimsByTakeId,
         )

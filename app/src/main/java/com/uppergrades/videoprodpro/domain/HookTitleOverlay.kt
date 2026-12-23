@@ -42,6 +42,74 @@ data class HookTitleColorSwatch(
     val argb: Long,
 )
 
+/** Display font family for the hook title (system families, so no font files to bundle). */
+enum class HookTitleFont(val key: String, val label: String, private val family: String) {
+    HEAVY_SANS("HEAVY_SANS", "Heavy Sans", "sans-serif"),
+    CONDENSED("CONDENSED", "Condensed", "sans-serif-condensed"),
+    SERIF("SERIF", "Serif", "serif"),
+    MONO("MONO", "Mono", "monospace"),
+    CASUAL("CASUAL", "Casual", "casual"),
+    SCRIPT("SCRIPT", "Script", "cursive"),
+    ;
+
+    /** Heavy weight where the family supports it (API 28+), bold otherwise. */
+    fun typeface(weight: Int): Typeface {
+        val base = Typeface.create(family, Typeface.NORMAL)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val w = if (this == HEAVY_SANS) weight else weight.coerceAtMost(700)
+            Typeface.create(base, w, false)
+        } else {
+            Typeface.create(base, Typeface.BOLD)
+        }
+    }
+
+    companion object {
+        fun fromKey(key: String?): HookTitleFont =
+            entries.firstOrNull { it.key.equals(key?.trim(), ignoreCase = true) } ?: HEAVY_SANS
+    }
+}
+
+/**
+ * A complete hook-title colour scheme: front face, 3D side/depth walls, outline and the title's
+ * own drop shadow. `null` parts mean "automatic" (derived from the face colour + room lighting).
+ */
+enum class HookTitleColorScheme(
+    val key: String,
+    val label: String,
+    val faceArgb: Long,
+    val sideArgb: Long?,
+    val outlineArgb: Long?,
+    val shadowArgb: Long?,
+) {
+    CLASSIC_CREAM("CLASSIC_CREAM", "Classic Cream", HookTitleConfig.DEFAULT_OFF_WHITE_ARGB, null, null, null),
+    SILVER_CHROME("SILVER_CHROME", "Silver Chrome", 0xFFE6EBF2L, 0xFF7C8796L, 0xFF1B2029L, 0xFF0B0E14L),
+    EXAM_RED("EXAM_RED", "Exam Red", 0xFFF2F2F2L, 0xFFD62828L, 0xFF5C0A0AL, 0xFF2A0505L),
+    GOLD_RUSH("GOLD_RUSH", "Gold Rush", 0xFFFFD166L, 0xFFB7791FL, 0xFF3D2604L, 0xFF1F1402L),
+    NEON_POP("NEON_POP", "Neon Pop", 0xFF67E8F9L, 0xFFD946EFL, 0xFF1E0B3AL, 0xFF3B0764L),
+    CHALKBOARD("CHALKBOARD", "Chalkboard", 0xFFF8FAFCL, 0xFF2F5D50L, 0xFF0F2A22L, 0xFF06140FL),
+    MIDNIGHT("MIDNIGHT", "Midnight", 0xFF1E293BL, 0xFF94A3B8L, 0xFFF1F5F9L, 0xFFFFFFFFL),
+    SUNSET("SUNSET", "Sunset", 0xFFFFB86BL, 0xFFE4572EL, 0xFF3B1205L, 0xFF2B0A02L),
+    ;
+
+    fun applyTo(current: HookTitleConfig): HookTitleConfig = current.copy(
+        textColorArgb = faceArgb,
+        sideColorArgb = sideArgb,
+        outlineColorArgb = outlineArgb,
+        shadowColorArgb = shadowArgb,
+    )
+
+    fun matches(config: HookTitleConfig): Boolean =
+        config.textColorArgb == faceArgb &&
+            config.sideColorArgb == sideArgb &&
+            config.outlineColorArgb == outlineArgb &&
+            config.shadowColorArgb == shadowArgb
+
+    companion object {
+        fun fromKey(key: String?): HookTitleColorScheme? =
+            entries.firstOrNull { it.key.equals(key?.trim(), ignoreCase = true) }
+    }
+}
+
 enum class HookTitleStyle(val key: String, val label: String) {
     CINEMA_3D("CINEMA_3D", "3D Block"),
     SUBTLE_3D("SUBTLE_3D", "Subtle 3D"),
@@ -270,6 +338,21 @@ data class HookTitleConfig(
     val dropMotionBlur: Boolean = true,
     val matchRoomLighting: Boolean = true,
     val soundFxEnabled: Boolean = true,
+    /** 3D side/depth wall colour; null = automatic (derived from the face colour). */
+    val sideColorArgb: Long? = null,
+    /** Letter outline colour; null = automatic contrast. */
+    val outlineColorArgb: Long? = null,
+    /** The title's own drop-shadow colour; null = automatic (room shadow floor). */
+    val shadowColorArgb: Long? = null,
+    val font: HookTitleFont = HookTitleFont.HEAVY_SANS,
+    /** How dark the speaker's cast shadow on the letters is (0..1). */
+    val castShadowStrength: Float = DEFAULT_CAST_SHADOW_STRENGTH,
+    /** How far the cast shadow falls from the speaker (0 = touching, 1 = far wall). */
+    val castShadowDistance: Float = DEFAULT_CAST_SHADOW_DISTANCE,
+    /** Penumbra softness (0 = crisp sun, 1 = soft overcast). */
+    val castShadowSoftness: Float = DEFAULT_CAST_SHADOW_SOFTNESS,
+    /** Screen direction the shadow falls toward (0° = right, 90° = down); null = automatic from lighting. */
+    val castShadowAngleDeg: Float? = null,
 ) {
     val trimmedText: String
         get() = text.trim()
@@ -392,6 +475,10 @@ data class HookTitleConfig(
             HookTitleSizePreset("Massive", 3.0f),
             HookTitleSizePreset("Gigantic", 4.0f),
         )
+
+        const val DEFAULT_CAST_SHADOW_STRENGTH = 0.55f
+        const val DEFAULT_CAST_SHADOW_DISTANCE = 0.30f
+        const val DEFAULT_CAST_SHADOW_SOFTNESS = 0.45f
 
         val COLOR_SWATCHES: List<HookTitleColorSwatch> = listOf(
             HookTitleColorSwatch("Off-White", DEFAULT_OFF_WHITE_ARGB),
@@ -1199,7 +1286,7 @@ class HookTitleBitmapOverlay(
 
     private val activeSubjectShadowConfig: SubjectMaskMath.SubjectCastShadowConfig? by lazy {
         if (config.placeBehindPerson && config.castSubjectShadow) {
-            SubjectMaskMath.SubjectCastShadowConfig.fromRoomLighting(activeRoomLighting)
+            SubjectMaskMath.SubjectCastShadowConfig.forTitle(config, activeRoomLighting)
         } else {
             null
         }
@@ -2136,12 +2223,7 @@ object HookTitleRenderer {
         }
         // Scales smoothly from 75% up to Gigantic 420% (2x Chunky) across 720p, 1080p, and 4K
         var textSizePx = (minDim * baseSizeScale * sizeMultiplier).coerceIn(30f, minDim * 0.58f)
-        val sansHeavy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val weight = if (isChunkySize) 900 else 800
-            Typeface.create(Typeface.SANS_SERIF, weight, false)
-        } else {
-            Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
+        val sansHeavy = config.font.typeface(if (isChunkySize) 900 else 800)
         val letterSpacing = when {
             isCinema3D -> when {
                 isGiganticSize -> 0.015f
@@ -2279,7 +2361,7 @@ object HookTitleRenderer {
         val isDarkText = HookTitleConfig.isDarkColor(config.textColorArgb)
         val rawFillInt = config.textColorArgb.toInt()
         val fillColorInt = harmonizeFrontColor(rawFillInt, isDarkText, lighting)
-        val strokeColorInt = if (isDarkText) {
+        val autoStrokeColorInt = if (isDarkText) {
             if (lighting != null) {
                 val tinted = blendToward(Color.rgb(245, 242, 235), lighting.keyTintArgb, 0.22f)
                 Color.argb(235, Color.red(tinted), Color.green(tinted), Color.blue(tinted))
@@ -2291,7 +2373,7 @@ object HookTitleRenderer {
         } else {
             Color.argb(235, 14, 17, 24)
         }
-        val extrusionColorInt = if (isDarkText) {
+        val autoExtrusionColorInt = if (isDarkText) {
             val base = Color.rgb(210, 206, 198)
             val tinted = if (lighting != null) blendToward(base, lighting.ambientBounceArgb, 0.28f) else base
             Color.argb(190, Color.red(tinted), Color.green(tinted), Color.blue(tinted))
@@ -2301,13 +2383,18 @@ object HookTitleRenderer {
         } else {
             Color.argb(215, 18, 22, 32)
         }
-        val shadowColorInt = if (isDarkText) {
+        val autoShadowColorInt = if (isDarkText) {
             Color.argb(165, 255, 255, 255)
         } else if (lighting != null) {
             Color.argb(195, Color.red(lighting.shadowFloorArgb), Color.green(lighting.shadowFloorArgb), Color.blue(lighting.shadowFloorArgb))
         } else {
             Color.argb(210, 0, 0, 0)
         }
+        // User colour scheme overrides (null parts stay automatic)
+        val strokeColorInt = config.outlineColorArgb?.let { withAlpha(it.toInt(), 235) } ?: autoStrokeColorInt
+        val extrusionColorInt = config.sideColorArgb?.let { withAlpha(it.toInt(), 215) } ?: autoExtrusionColorInt
+        val shadowColorInt = config.shadowColorArgb?.let { withAlpha(it.toInt(), 200) } ?: autoShadowColorInt
+        val sideOverrideInt = config.sideColorArgb?.toInt()
 
         if (config.layoutMode == HookTitleLayoutMode.WORD_STACK) {
             return renderWordStackBitmap(
@@ -2477,6 +2564,9 @@ object HookTitleRenderer {
                 isDarkText = isDarkText,
                 lighting = lighting,
                 isSeatedOnSurface = isSeatedOnSurface,
+                sideColorOverrideInt = sideOverrideInt,
+                outlineColorOverrideInt = config.outlineColorArgb?.toInt(),
+                shadowColorOverrideInt = config.shadowColorArgb?.toInt(),
                 horizonPerspectiveYawDeg = horizonPerspectiveYawDeg,
             )
             if (horizonClipSave >= 0) {
@@ -2899,13 +2989,18 @@ object HookTitleRenderer {
             for (step in slices downTo 1) {
                 val t = step.toFloat() / slices.toFloat()
                 val depthShade = if (isDarkText) 0.34f - 0.22f * t else 0.44f - 0.34f * t
-                val rawTop = if (isDarkText) {
+                val sideOverride = config.sideColorArgb?.toInt()
+                val rawTop = if (sideOverride != null) {
+                    sideWallShade(sideOverride, depthShade * 1.24f)
+                } else if (isDarkText) {
                     val v = (depthShade * 1.30f * 255f).roundToInt().coerceIn(22, 130)
                     Color.rgb(v, v, (v * 1.06f).roundToInt().coerceAtMost(255))
                 } else {
                     scaleRgbCool(fillColorInt, depthShade * 1.24f)
                 }
-                val rawBot = if (isDarkText) {
+                val rawBot = if (sideOverride != null) {
+                    sideWallShade(sideOverride, depthShade * 0.72f)
+                } else if (isDarkText) {
                     val v = (depthShade * 0.70f * 255f).roundToInt().coerceIn(12, 90)
                     Color.rgb(v, v, (v * 1.06f).roundToInt().coerceAtMost(255))
                 } else {
@@ -3119,6 +3214,9 @@ object HookTitleRenderer {
         lighting: RoomLightingProfile? = null,
         isSeatedOnSurface: Boolean = false,
         horizonPerspectiveYawDeg: Float = 0f,
+        sideColorOverrideInt: Int? = null,
+        outlineColorOverrideInt: Int? = null,
+        shadowColorOverrideInt: Int? = null,
     ) {
         val focalPx = maxOf(bmpW, bmpH) * 2.15f
         val camZUnits = -(focalPx / 72f)
@@ -3168,7 +3266,7 @@ object HookTitleRenderer {
         //    Suppressed when seated on an open horizontal surface so letters don't cast a floating
         //    mid-air halo behind them above the table.
         if (!isSeatedOnSurface) {
-            val shadowBase = lighting?.shadowFloorArgb ?: Color.rgb(0, 0, 0)
+            val shadowBase = shadowColorOverrideInt ?: lighting?.shadowFloorArgb ?: Color.rgb(0, 0, 0)
             val shadowDx = if (lighting != null) {
                 extDir * totalExtrusionPx * 0.14f - lighting.keyLightX * textSizePx * 0.11f * lighting.keyLightStrength
             } else {
@@ -3233,13 +3331,17 @@ object HookTitleRenderer {
             } else {
                 0.44f - 0.34f * t
             }
-            val rawTopWall = if (isDarkText) {
+            val rawTopWall = if (sideColorOverrideInt != null) {
+                sideWallShade(sideColorOverrideInt, depthShade * 1.24f)
+            } else if (isDarkText) {
                 val v = ((depthShade * 1.30f) * 255f).roundToInt().coerceIn(22, 130)
                 Color.rgb(v, (v * 1.02f).roundToInt().coerceAtMost(255), (v * 1.08f).roundToInt().coerceAtMost(255))
             } else {
                 scaleRgbCool(fillColorInt, depthShade * 1.24f)
             }
-            val rawBottomWall = if (isDarkText) {
+            val rawBottomWall = if (sideColorOverrideInt != null) {
+                sideWallShade(sideColorOverrideInt, depthShade * 0.72f)
+            } else if (isDarkText) {
                 val v = ((depthShade * 0.70f) * 255f).roundToInt().coerceIn(12, 90)
                 Color.rgb(v, v, (v * 1.06f).roundToInt().coerceAtMost(255))
             } else {
@@ -3282,7 +3384,9 @@ object HookTitleRenderer {
             strokeWidth = (textSizePx * 0.026f).coerceAtLeast(1.6f)
             strokeJoin = Paint.Join.MITER
             strokeMiter = 4f
-            color = if (isDarkText) {
+            color = if (outlineColorOverrideInt != null) {
+                withAlpha(outlineColorOverrideInt, 225)
+            } else if (isDarkText) {
                 Color.argb(180, 210, 216, 226)
             } else {
                 Color.argb(210, Color.red(creaseBase), Color.green(creaseBase), Color.blue(creaseBase))
@@ -3439,6 +3543,22 @@ object HookTitleRenderer {
             bitmap.setPixels(pixels, 0, w, 0, 0, w, h)
         }
     }
+
+    /**
+     * Shade for a user-chosen side colour: the wall slices pass small factors (~0.1-0.55) tuned
+     * for deriving dark walls from a light face, so rescale them so the near slices read as the
+     * chosen colour and the deep slices fall off into its shadow.
+     */
+    internal fun sideWallShade(sideColorInt: Int, factor: Float): Int {
+        val f = (factor * 1.85f).coerceIn(0.18f, 1.05f)
+        val r = (Color.red(sideColorInt) * f).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(sideColorInt) * f).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(sideColorInt) * f).roundToInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    internal fun withAlpha(colorInt: Int, alpha: Int): Int =
+        Color.argb(alpha, Color.red(colorInt), Color.green(colorInt), Color.blue(colorInt))
 
     internal fun scaleRgbCool(colorInt: Int, factor: Float): Int {
         val r = (Color.red(colorInt) * factor * 0.96f).roundToInt().coerceIn(8, 255)
@@ -4052,7 +4172,8 @@ class HookTitleVolumetricDropScene private constructor(
         val totalRoll = pose.rollZDeg
         val gDepth = glyph.glyphSolidDepthPx
 
-        val sideColor = HookTitleRenderer.scaleRgbCool(fillColorInt, 0.42f)
+        val sideColor = config.sideColorArgb?.let { HookTitleRenderer.sideWallShade(it.toInt(), 0.42f) }
+            ?: HookTitleRenderer.scaleRgbCool(fillColorInt, 0.42f)
         val ghostSlices = arrayOf(
             gDepth to Color.argb((alphaByte * 0.65f).roundToInt(), Color.red(sideColor), Color.green(sideColor), Color.blue(sideColor)),
             (gDepth * 0.5f) to Color.argb((alphaByte * 0.80f).roundToInt(), Color.red(sideColor), Color.green(sideColor), Color.blue(sideColor)),
@@ -4152,7 +4273,7 @@ class HookTitleVolumetricDropScene private constructor(
             val baseDyScale = if (isSeatedAnyGlyph) 0.028f else 0.10f
             val shadowDy = gTextSize * (baseDyScale + 0.12f * pose.shadowSeparation.coerceAtMost(1.5f)) +
                 if (lighting != null) -lighting.keyLightY * gTextSize * 0.04f * lighting.keyLightStrength else 0f
-            val shadowBaseColor = lighting?.shadowFloorArgb ?: Color.BLACK
+            val shadowBaseColor = config.shadowColorArgb?.toInt() ?: lighting?.shadowFloorArgb ?: Color.BLACK
             shadowPaint.color = Color.TRANSPARENT
 
             // Pass A: Wide soft ambient penumbra
@@ -4230,14 +4351,20 @@ class HookTitleVolumetricDropScene private constructor(
             }
 
             // Brighten the top/near-front slices dynamically as the letter pitches forward into room light
-            val topWallRaw = if (isDarkText) {
+            val sideOverride = config.sideColorArgb?.toInt()
+            val topWallRaw = if (sideOverride != null) {
+                val lit = HookTitleRenderer.sideWallShade(sideOverride, baseShade * 1.28f)
+                HookTitleRenderer.blendToward(lit, highlightTarget, (topLight * (0.48f - 0.20f * t)).coerceIn(0f, 0.55f))
+            } else if (isDarkText) {
                 val v = ((baseShade * 1.38f + topLight * 0.24f) * 255f).roundToInt().coerceIn(28, 175)
                 Color.rgb(v, (v * 1.02f).roundToInt().coerceAtMost(255), (v * 1.07f).roundToInt().coerceAtMost(255))
             } else {
                 val lit = HookTitleRenderer.scaleRgbCool(fillColorInt, baseShade * 1.28f)
                 HookTitleRenderer.blendToward(lit, highlightTarget, (topLight * (0.48f - 0.20f * t)).coerceIn(0f, 0.55f))
             }
-            val bottomWallRaw = if (isDarkText) {
+            val bottomWallRaw = if (sideOverride != null) {
+                HookTitleRenderer.sideWallShade(sideOverride, baseShade * 0.76f)
+            } else if (isDarkText) {
                 val v = ((baseShade * 0.72f) * 255f).roundToInt().coerceIn(14, 105)
                 Color.rgb(v, v, (v * 1.06f).roundToInt().coerceAtMost(255))
             } else {
@@ -4280,7 +4407,10 @@ class HookTitleVolumetricDropScene private constructor(
         // 3. Crisp physical crease stroke right where the front face meets the solid extruded edge
         creasePaint.strokeWidth = (gTextSize * (if (isCinema3D) 0.026f else 0.060f)).coerceAtLeast(1.6f)
         creasePaint.color = if (isCinema3D) {
-            if (isDarkText) {
+            val outlineOverride = config.outlineColorArgb?.toInt()
+            if (outlineOverride != null) {
+                HookTitleRenderer.withAlpha(outlineOverride, 225)
+            } else if (isDarkText) {
                 Color.argb(185, 210, 216, 226)
             } else {
                 val creaseBase = lighting?.shadowFloorArgb ?: Color.rgb(16, 20, 28)
@@ -4402,12 +4532,13 @@ class HookTitleVolumetricDropScene private constructor(
                 isDarkText = isDarkText,
                 lighting = roomLighting,
             )
-            val strokeColorInt = if (isDarkText) {
-                Color.argb(235, 245, 242, 235)
-            } else {
-                val base = roomLighting?.shadowFloorArgb ?: Color.rgb(14, 17, 24)
-                Color.argb(230, Color.red(base), Color.green(base), Color.blue(base))
-            }
+            val strokeColorInt = config.outlineColorArgb?.let { HookTitleRenderer.withAlpha(it.toInt(), 235) }
+                ?: if (isDarkText) {
+                    Color.argb(235, 245, 242, 235)
+                } else {
+                    val base = roomLighting?.shadowFloorArgb ?: Color.rgb(14, 17, 24)
+                    Color.argb(230, Color.red(base), Color.green(base), Color.blue(base))
+                }
 
             val isWordStack = config.layoutMode == HookTitleLayoutMode.WORD_STACK
             val minDim = minOf(frameWidth, frameHeight)

@@ -1,7 +1,23 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
 import androidx.compose.animation.AnimatedVisibility
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.uppergrades.videoprodpro.domain.HookTitleRenderer
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.runtime.produceState
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,11 +81,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.uppergrades.videoprodpro.domain.DetectedHorizontalLine
+import com.uppergrades.videoprodpro.domain.HookTitleColorScheme
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleFont
 import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleLayoutMode
@@ -105,6 +124,7 @@ internal fun HookTitleControlsCard(
     onToggleEnabled: () -> Unit,
     onUpdateText: (String) -> Unit,
     onUpdateColor: (Long) -> Unit,
+    onEditHookTitle: ((HookTitleConfig) -> HookTitleConfig) -> Unit = {},
     onUpdateStyle: (HookTitleStyle) -> Unit,
     onUpdateLayoutMode: (HookTitleLayoutMode) -> Unit = {},
     onUpdatePosition: (HookTitlePosition) -> Unit,
@@ -135,6 +155,8 @@ internal fun HookTitleControlsCard(
     proBadge: (@Composable () -> Unit)? = null,
 ) {
     var showCustomColorDialog by remember { mutableStateOf(false) }
+    var customThemePart by remember { mutableStateOf<HookThemePart?>(null) }
+    var showStyleScreen by rememberSaveable { mutableStateOf(false) }
     var activeSection by rememberSaveable { mutableStateOf(HookControlSection.LOOK) }
     var dismissedDiscoveryTip by rememberSaveable { mutableStateOf(false) }
 
@@ -525,97 +547,11 @@ internal fun HookTitleControlsCard(
 
                 when (activeSection) {
                     HookControlSection.LOOK -> {
-                        // Color picker swatches (Off-White default + curated palette + Custom RGB picker)
-                        val isCustomColor = HookTitleConfig.COLOR_SWATCHES.none { it.argb == config.textColorArgb }
-                        val colorLabel = if (isCustomColor) {
-                            String.format(Locale.US, "Custom (#%06X)", config.textColorArgb and 0xFFFFFFL)
-                        } else {
-                            HookTitleConfig.colorNameFor(config.textColorArgb)
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Text color: $colorLabel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                items(HookTitleConfig.COLOR_SWATCHES, key = { it.name }) { swatch ->
-                                    val isSelected = config.textColorArgb == swatch.argb
-                                    val swatchColor = Color(swatch.argb.toInt())
-                                    val isDarkSwatch = HookTitleConfig.isDarkColor(swatch.argb)
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = swatchColor,
-                                        border = BorderStroke(
-                                            width = if (isSelected) 2.5.dp else 1.dp,
-                                            color = if (isSelected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                                            },
-                                        ),
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onUpdateColor(swatch.argb) },
-                                    ) {
-                                        if (isSelected) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Check,
-                                                    contentDescription = "${swatch.name} selected",
-                                                    tint = if (isDarkSwatch) Color.White else Color(0xFF14171D),
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                item(key = "custom_color_picker") {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (isCustomColor) {
-                                            Color(config.textColorArgb.toInt())
-                                        } else {
-                                            MaterialTheme.colorScheme.surface
-                                        },
-                                        border = BorderStroke(
-                                            width = if (isCustomColor) 2.5.dp else 1.dp,
-                                            color = if (isCustomColor) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.outline
-                                            },
-                                        ),
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .clickable { showCustomColorDialog = true },
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Default.Palette,
-                                                contentDescription = "Pick custom text color",
-                                                tint = if (isCustomColor) {
-                                                    if (HookTitleConfig.isDarkColor(config.textColorArgb)) {
-                                                        Color.White
-                                                    } else {
-                                                        Color(0xFF14171D)
-                                                    }
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        // Text style lives on its own screen (colour scheme, font, shadow tuning)
+                        HookTitleStyleSummaryRow(
+                            config = config,
+                            onOpen = { showStyleScreen = true },
+                        )
 
                         // Text size presets + on-demand slider dock
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -848,6 +784,17 @@ internal fun HookTitleControlsCard(
                                             checked = config.castSubjectShadow,
                                             onCheckedChange = { onToggleCastSubjectShadow() },
                                         )
+                                    }
+                                    if (config.castSubjectShadow) {
+                                        TextButton(
+                                            onClick = { showStyleScreen = true },
+                                            modifier = Modifier.padding(start = 10.dp),
+                                        ) {
+                                            Text(
+                                                "Shadow direction, distance & softness ›",
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1425,6 +1372,28 @@ internal fun HookTitleControlsCard(
         }
     }
 
+    if (showStyleScreen) {
+        HookTitleStyleScreen(
+            config = config,
+            onClose = { showStyleScreen = false },
+            onUpdateColor = onUpdateColor,
+            onCustomColor = { showCustomColorDialog = true },
+            onEdit = onEditHookTitle,
+            onPickCustomPart = { customThemePart = it },
+        )
+    }
+
+    customThemePart?.let { part ->
+        HookTitleCustomColorDialog(
+            initialArgb = part.current(config) ?: config.textColorArgb,
+            onDismiss = { customThemePart = null },
+            onConfirm = { pickedArgb ->
+                onEditHookTitle { part.set(it, pickedArgb) }
+                customThemePart = null
+            },
+        )
+    }
+
     if (showCustomColorDialog) {
         HookTitleCustomColorDialog(
             initialArgb = config.textColorArgb,
@@ -1503,4 +1472,517 @@ private fun HookTitleCustomColorDialog(
             }
         },
     )
+}
+
+
+/** Editable parts of a hook-title colour scheme besides the face colour. */
+internal enum class HookThemePart(val label: String) {
+    SIDE("3D side"),
+    OUTLINE("Outline"),
+    SHADOW("Title shadow"),
+    ;
+
+    fun current(config: HookTitleConfig): Long? = when (this) {
+        SIDE -> config.sideColorArgb
+        OUTLINE -> config.outlineColorArgb
+        SHADOW -> config.shadowColorArgb
+    }
+
+    fun set(config: HookTitleConfig, argb: Long?): HookTitleConfig = when (this) {
+        SIDE -> config.copy(sideColorArgb = argb)
+        OUTLINE -> config.copy(outlineColorArgb = argb)
+        SHADOW -> config.copy(shadowColorArgb = argb)
+    }
+}
+
+/** How dark each part's swatches are relative to the main colour palette (1 = same, 0 = black). */
+private fun HookThemePart.darkFactor(): Float = when (this) {
+    HookThemePart.SIDE -> 0.55f
+    HookThemePart.OUTLINE -> 0.38f
+    HookThemePart.SHADOW -> 0.28f
+}
+
+/** Multiplies the RGB channels of [argb] by [factor], keeping it opaque. */
+internal fun darkenArgb(argb: Long, factor: Float): Long {
+    fun ch(shift: Int): Long = ((((argb shr shift) and 0xFF) * factor).toInt().coerceIn(0, 255)).toLong()
+    return 0xFF000000L or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+}
+
+/**
+ * Swatches for a part: first a darker version of the chosen main colour, then darker
+ * versions of every main-palette colour (near-duplicates dropped).
+ */
+internal fun darkSwatchesFor(mainArgb: Long, factor: Float): List<Long> {
+    val out = mutableListOf<Long>()
+    fun near(a: Long, b: Long): Boolean {
+        val dr = ((a shr 16) and 0xFF) - ((b shr 16) and 0xFF)
+        val dg = ((a shr 8) and 0xFF) - ((b shr 8) and 0xFF)
+        val db = (a and 0xFF) - (b and 0xFF)
+        return kotlin.math.abs(dr) + kotlin.math.abs(dg) + kotlin.math.abs(db) < 18
+    }
+    (listOf(mainArgb) + HookTitleConfig.COLOR_SWATCHES.map { it.argb } + 0xFF000000L).forEach { argb ->
+        val dark = if (argb == 0xFF000000L) argb else darkenArgb(argb, factor)
+        if (out.none { near(it, dark) }) out += dark
+    }
+    return out
+}
+
+/** Pre-made colour combos. Shown first on the style screen. */
+@Composable
+private fun HookTitleSchemePicker(
+    config: HookTitleConfig,
+    onEdit: ((HookTitleConfig) -> HookTitleConfig) -> Unit,
+) {
+    val matched = HookTitleColorScheme.entries.firstOrNull { it.matches(config) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        StyleSectionLabel("Colour combos: ${matched?.label ?: "Custom"}")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(HookTitleColorScheme.entries, key = { it.key }) { scheme ->
+                FilterChip(
+                    selected = scheme == matched,
+                    onClick = { onEdit { scheme.applyTo(it) } },
+                    label = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            listOfNotNull(scheme.faceArgb, scheme.sideArgb, scheme.shadowArgb ?: scheme.outlineArgb).forEach { argb ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb.toInt()))
+                                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f), CircleShape),
+                                )
+                            }
+                            Text(scheme.label, style = MaterialTheme.typography.labelSmall)
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StyleSectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
+/** Shadow, 3D side and outline colour pickers (all darker shades of the main palette), then font. */
+@Composable
+private fun HookTitleThemeControls(
+    config: HookTitleConfig,
+    onEdit: ((HookTitleConfig) -> HookTitleConfig) -> Unit,
+    onPickCustom: (HookThemePart) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        listOf(HookThemePart.SHADOW, HookThemePart.SIDE, HookThemePart.OUTLINE).forEach { part ->
+            ThemePartPicker(
+                part = part,
+                current = part.current(config),
+                swatches = darkSwatchesFor(config.textColorArgb, part.darkFactor()),
+                onSelect = { argb -> onEdit { part.set(it, argb) } },
+                onPickCustom = { onPickCustom(part) },
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StyleSectionLabel("Font")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(HookTitleFont.entries, key = { it.key }) { font ->
+                    FilterChip(
+                        selected = config.font == font,
+                        onClick = { onEdit { it.copy(font = font) } },
+                        label = {
+                            Text(
+                                text = font.label,
+                                fontFamily = FontFamily(font.typeface(800)),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A colour swatch with a ring that stays visible on any background: a contrasting
+ * outer ring (onSurface) plus a thin inner ring, and a thick primary ring + tick when selected.
+ */
+@Composable
+private fun StyleSwatch(
+    argb: Long,
+    selected: Boolean,
+    size: androidx.compose.ui.unit.Dp,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val ring = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .border(if (selected) 3.dp else 1.5.dp, ring, CircleShape)
+            .padding(if (selected) 4.dp else 2.dp)
+            .clip(CircleShape)
+            .background(Color(argb.toInt()))
+            .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+            .clickable(onClick = onClick),
+    ) {
+        if (selected) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = contentDescription,
+                tint = if (HookTitleConfig.isDarkColor(argb)) Color.White else Color(0xFF14171D),
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemePartPicker(
+    part: HookThemePart,
+    current: Long?,
+    swatches: List<Long>,
+    onSelect: (Long?) -> Unit,
+    onPickCustom: () -> Unit,
+) {
+    val label = when {
+        current == null -> "Auto"
+        current in swatches -> String.format(Locale.US, "#%06X", current and 0xFFFFFFL)
+        else -> String.format(Locale.US, "Custom (#%06X)", current and 0xFFFFFFL)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        StyleSectionLabel("${part.label} colour: $label")
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            item(key = "auto") {
+                FilterChip(
+                    selected = current == null,
+                    onClick = { onSelect(null) },
+                    label = { Text("Auto", style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+            items(swatches, key = { it }) { argb ->
+                StyleSwatch(
+                    argb = argb,
+                    selected = current == argb,
+                    size = 32.dp,
+                    contentDescription = "${part.label} colour selected",
+                    onClick = { onSelect(argb) },
+                )
+            }
+            item(key = "custom") {
+                val isCustom = current != null && current !in swatches
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (isCustom) Color(current!!.toInt()) else MaterialTheme.colorScheme.surfaceVariant)
+                        .border(
+                            if (isCustom) 3.dp else 1.5.dp,
+                            if (isCustom) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                            CircleShape,
+                        )
+                        .clickable { onPickCustom() },
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Palette,
+                        contentDescription = "Pick custom ${part.label} colour",
+                        tint = if (isCustom && HookTitleConfig.isDarkColor(current!!)) Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val SHADOW_DIRECTIONS: List<Pair<String, Float>> = listOf(
+    "→" to 0f, "↘" to 45f, "↓" to 90f, "↙" to 135f, "←" to 180f, "↖" to 225f, "↑" to 270f, "↗" to 315f,
+)
+
+@Composable
+private fun CastShadowControls(
+    config: HookTitleConfig,
+    onEdit: ((HookTitleConfig) -> HookTitleConfig) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 10.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = "Shadow falls toward",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            item(key = "auto") {
+                FilterChip(
+                    selected = config.castShadowAngleDeg == null,
+                    onClick = { onEdit { it.copy(castShadowAngleDeg = null) } },
+                    label = { Text("Auto (light)", style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+            items(SHADOW_DIRECTIONS, key = { it.second }) { (arrow, angle) ->
+                FilterChip(
+                    selected = config.castShadowAngleDeg == angle,
+                    onClick = { onEdit { it.copy(castShadowAngleDeg = angle) } },
+                    label = { Text(arrow, style = MaterialTheme.typography.labelLarge) },
+                )
+            }
+        }
+        ShadowSlider("Darkness", config.castShadowStrength) { v -> onEdit { it.copy(castShadowStrength = v) } }
+        ShadowSlider("Distance from you", config.castShadowDistance) { v -> onEdit { it.copy(castShadowDistance = v) } }
+        ShadowSlider("Softness", config.castShadowSoftness) { v -> onEdit { it.copy(castShadowSoftness = v) } }
+    }
+}
+
+@Composable
+private fun ShadowSlider(label: String, value: Float, onChange: (Float) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "$label ${(value * 100).roundToInt()}%",
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.width(128.dp),
+        )
+        Slider(
+            value = value,
+            onValueChange = { onChange(it.coerceIn(0f, 1f)) },
+            valueRange = 0f..1f,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+
+/** One-line summary of the title's look in the main card; the editing lives on [HookTitleStyleScreen]. */
+@Composable
+private fun HookTitleStyleSummaryRow(config: HookTitleConfig, onOpen: () -> Unit) {
+    val scheme = HookTitleColorScheme.entries.firstOrNull { it.matches(config) }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onOpen() },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                listOfNotNull(config.textColorArgb, config.sideColorArgb, config.outlineColorArgb).forEach { argb ->
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .background(Color(argb.toInt())),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Text style",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "${scheme?.label ?: HookTitleConfig.colorNameFor(config.textColorArgb)} · ${config.font.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontFamily = FontFamily(config.font.typeface(800)),
+                )
+            }
+            TextButton(onClick = onOpen) { Text("Edit style") }
+        }
+    }
+}
+
+/**
+ * Full-screen text style editor: live title preview, face colour, colour scheme parts, font and
+ * cast-shadow tuning — kept off the main Hook Title card so that stays uncluttered.
+ */
+@Composable
+private fun HookTitleStyleScreen(
+    config: HookTitleConfig,
+    onClose: () -> Unit,
+    onUpdateColor: (Long) -> Unit,
+    onCustomColor: () -> Unit,
+    onEdit: ((HookTitleConfig) -> HookTitleConfig) -> Unit,
+    onPickCustomPart: (HookThemePart) -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    Text(
+                        text = "Text style",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onClose) { Text("Done") }
+                }
+                HookTitleStylePreview(config)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    HookTitleSchemePicker(config = config, onEdit = onEdit)
+                    HookTitleFaceColorPicker(config, onUpdateColor, onCustomColor)
+                    HookTitleThemeControls(
+                        config = config,
+                        onEdit = onEdit,
+                        onPickCustom = onPickCustomPart,
+                    )
+                    if (config.placeBehindPerson && config.castSubjectShadow) {
+                        Text(
+                            text = "Your shadow on the letters",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        CastShadowControls(config = config, onEdit = onEdit)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Live render of the title with the current style on a neutral backdrop. */
+@Composable
+private fun HookTitleStylePreview(config: HookTitleConfig) {
+    val previewConfig = config.copy(enabled = true, text = config.text.ifBlank { "Your hook title" })
+    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, previewConfig) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { HookTitleRenderer.renderBitmap(previewConfig, 1080, 1920) }.getOrNull()
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(190.dp)
+            .background(
+                Brush.verticalGradient(listOf(Color(0xFF6B8FB5), Color(0xFF3E5A3A), Color(0xFF3B2F25))),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        bitmap?.let {
+            Image(
+                bitmap = it.asImageBitmap(),
+                contentDescription = "Title style preview",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+            )
+        } ?: CircularProgressIndicator(modifier = Modifier.size(24.dp))
+    }
+}
+
+@Composable
+private fun HookTitleFaceColorPicker(
+    config: HookTitleConfig,
+    onUpdateColor: (Long) -> Unit,
+    onCustomColor: () -> Unit,
+) {
+    // Color picker swatches (Off-White default + curated palette + Custom RGB picker)
+    val isCustomColor = HookTitleConfig.COLOR_SWATCHES.none { it.argb == config.textColorArgb }
+    val colorLabel = if (isCustomColor) {
+        String.format(Locale.US, "Custom (#%06X)", config.textColorArgb and 0xFFFFFFL)
+    } else {
+        HookTitleConfig.colorNameFor(config.textColorArgb)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Main colour: $colorLabel",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
+        )
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items(HookTitleConfig.COLOR_SWATCHES, key = { it.name }) { swatch ->
+                StyleSwatch(
+                    argb = swatch.argb,
+                    selected = config.textColorArgb == swatch.argb,
+                    size = 36.dp,
+                    contentDescription = "${swatch.name} selected",
+                    onClick = { onUpdateColor(swatch.argb) },
+                )
+            }
+            item(key = "custom_color_picker") {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isCustomColor) {
+                        Color(config.textColorArgb.toInt())
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    border = BorderStroke(
+                        width = if (isCustomColor) 2.5.dp else 1.dp,
+                        color = if (isCustomColor) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                    ),
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable { onCustomColor() },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = "Pick custom text color",
+                            tint = if (isCustomColor) {
+                                if (HookTitleConfig.isDarkColor(config.textColorArgb)) {
+                                    Color.White
+                                } else {
+                                    Color(0xFF14171D)
+                                }
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

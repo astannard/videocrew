@@ -15,6 +15,7 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1411,6 +1412,68 @@ object SubjectMaskMath {
         )
     }
 
+    private class BlurredMaskCache(val source: ByteArray, val radius: Int, val blurred: FloatArray)
+
+    private val blurredMaskCache = ThreadLocal<BlurredMaskCache?>()
+
+    /**
+     * Gaussian-like (3x box) blur of a mask's alpha, cached per mask so the cast shadow costs one
+     * blur per video frame no matter how many title pixels sample it.
+     */
+    fun blurredMaskFor(mask: SubjectMaskFrame, radius: Int): FloatArray {
+        val cached = blurredMaskCache.get()
+        if (cached != null && cached.source === mask.alphaBytes && cached.radius == radius) return cached.blurred
+        val w = mask.width
+        val h = mask.height
+        var buf = FloatArray(w * h) { (mask.alphaBytes[it].toInt() and 0xFF) / 255f }
+        if (radius > 0) {
+            // Three box passes ≈ Gaussian with sigma ≈ radius
+            val r = (radius / 1.73f).roundToInt().coerceAtLeast(1)
+            repeat(3) { buf = boxBlurSeparable(buf, w, h, r) }
+        }
+        blurredMaskCache.set(BlurredMaskCache(mask.alphaBytes, radius, buf))
+        return buf
+    }
+
+    private fun boxBlurSeparable(src: FloatArray, w: Int, h: Int, r: Int): FloatArray {
+        val tmp = FloatArray(w * h)
+        val out = FloatArray(w * h)
+        val norm = 1f / (2 * r + 1)
+        for (y in 0 until h) {
+            val row = y * w
+            var acc = 0f
+            for (k in -r..r) acc += src[row + k.coerceIn(0, w - 1)]
+            for (x in 0 until w) {
+                tmp[row + x] = acc * norm
+                acc += src[row + (x + r + 1).coerceAtMost(w - 1)] - src[row + (x - r).coerceAtLeast(0)]
+            }
+        }
+        for (x in 0 until w) {
+            var acc = 0f
+            for (k in -r..r) acc += tmp[k.coerceIn(0, h - 1) * w + x]
+            for (y in 0 until h) {
+                out[y * w + x] = acc * norm
+                acc += tmp[(y + r + 1).coerceAtMost(h - 1) * w + x] - tmp[(y - r).coerceAtLeast(0) * w + x]
+            }
+        }
+        return out
+    }
+
+    private fun sampleBilinear(a: FloatArray, w: Int, h: Int, u: Float, v: Float): Float {
+        if (w <= 0 || h <= 0 || u < 0f || u > 1f || v < 0f || v > 1f) return 0f
+        val fx = u * (w - 1)
+        val fy = v * (h - 1)
+        val x0 = fx.toInt()
+        val y0 = fy.toInt()
+        val x1 = min(x0 + 1, w - 1)
+        val y1 = min(y0 + 1, h - 1)
+        val tx = fx - x0
+        val ty = fy - y0
+        val top = a[y0 * w + x0] + (a[y0 * w + x1] - a[y0 * w + x0]) * tx
+        val bot = a[y1 * w + x0] + (a[y1 * w + x1] - a[y1 * w + x0]) * tx
+        return top + (bot - top) * ty
+    }
+
     /**
      * Optional directional cast-shadow configuration that projects a soft shadow from the
      * foreground person's silhouette onto the 3D title letters behind them.
@@ -1422,8 +1485,55 @@ object SubjectMaskMath {
         val blurRadiusV: Float = 0.010f,
         val maxDarken: Float = 0.46f,
         val shadowFloorArgb: Int = 0xFF141820.toInt(),
+        /**
+         * When true, [offsetU]/[offsetV]/[blurRadiusU] are in frame-WIDTH units (isotropic in
+         * pixels) and the shadow is a properly blurred projection of the matte; when false the
+         * legacy 5-tap sampler is used.
+         */
+        val isotropic: Boolean = false,
     ) {
         companion object {
+            /**
+             * Cast shadow from the user's title settings. Direction is [HookTitleConfig.castShadowAngleDeg]
+             * or, when automatic, away from the detected key light; the penumbra widens with
+             * distance like a real shadow falling on a wall behind the speaker.
+             */
+            fun forTitle(config: HookTitleConfig, lighting: RoomLightingProfile?): SubjectCastShadowConfig {
+                val angle = config.castShadowAngleDeg
+                var dx: Float
+                var dy: Float
+                if (angle != null) {
+                    val rad = Math.toRadians(angle.toDouble())
+                    dx = kotlin.math.cos(rad).toFloat()
+                    dy = kotlin.math.sin(rad).toFloat()
+                } else if (lighting != null && (abs(lighting.keyLightX) + abs(lighting.keyLightY)) > 0.08f) {
+                    dx = -lighting.keyLightX
+                    dy = -lighting.keyLightY
+                } else {
+                    dx = 0.55f
+                    dy = 0.83f
+                }
+                val len = kotlin.math.sqrt(dx * dx + dy * dy).coerceAtLeast(1e-3f)
+                dx /= len
+                dy /= len
+                val distance = config.castShadowDistance.coerceIn(0f, 1f)
+                val softness = config.castShadowSoftness.coerceIn(0f, 1f)
+                val strength = config.castShadowStrength.coerceIn(0f, 1f)
+                val dist = 0.004f + distance.toDouble().pow(1.3).toFloat() * 0.14f
+                val blur = 0.002f + softness * 0.018f + dist * (0.10f + 0.30f * softness)
+                return SubjectCastShadowConfig(
+                    offsetU = dx * dist,
+                    offsetV = dy * dist,
+                    blurRadiusU = blur,
+                    blurRadiusV = blur,
+                    maxDarken = 0.12f + strength * 0.73f,
+                    shadowFloorArgb = config.shadowColorArgb?.toInt()
+                        ?: lighting?.shadowFloorArgb
+                        ?: 0xFF141820.toInt(),
+                    isotropic = true,
+                )
+            }
+
             fun fromRoomLighting(lighting: RoomLightingProfile?): SubjectCastShadowConfig {
                 if (lighting == null) {
                     return SubjectCastShadowConfig(
@@ -1479,6 +1589,18 @@ object SubjectMaskMath {
         val shFloorB = if (shadowConfig != null) shadowConfig.shadowFloorArgb and 0xFF else 32
         val aoRadU = shBlurU * 0.55f
         val aoRadV = shBlurV * 0.55f
+        val isotropic = hasShadow && shadowConfig?.isotropic == true
+        // Isotropic mode: offsets/blur are in frame-width units → convert V by the frame aspect
+        val aspect = if (mask.height > 0) mask.width.toFloat() / mask.height else 1f
+        val isoOffU = if (isotropic) shOffU else 0f
+        val isoOffV = if (isotropic) shOffV * aspect else 0f
+        val blurredShadow = if (isotropic) {
+            blurredMaskFor(mask, (shBlurU * mask.width).roundToInt().coerceIn(0, mask.width / 4))
+        } else {
+            null
+        }
+        val isoAoU = if (isotropic) 0.004f else aoRadU
+        val isoAoV = if (isotropic) 0.004f * aspect else aoRadV
 
         for (y in 0 until overlayHeight) {
             val v = overlayRect.top + (y + 0.5f) * invH * spanV
@@ -1507,26 +1629,34 @@ object SubjectMaskMath {
                     outPixels[idx] = (newAlpha shl 24) or (pixel and 0x00FFFFFF)
                 } else {
                     // Directional cast shadow: sample mask shifted back toward the key light
-                    val su = u - shOffU
-                    val sv = v - shOffV
-                    val dirShadow = mask.sampleBilinearNormalized(su, sv) * 0.32f +
-                        mask.sampleBilinearNormalized(su - shBlurU, sv) * 0.17f +
-                        mask.sampleBilinearNormalized(su + shBlurU, sv) * 0.17f +
-                        mask.sampleBilinearNormalized(su, sv - shBlurV) * 0.17f +
-                        mask.sampleBilinearNormalized(su, sv + shBlurV) * 0.17f
+                    val dirShadow = if (blurredShadow != null) {
+                        sampleBilinear(blurredShadow, mask.width, mask.height, u - isoOffU, v - isoOffV)
+                    } else {
+                        val su = u - shOffU
+                        val sv = v - shOffV
+                        mask.sampleBilinearNormalized(su, sv) * 0.32f +
+                            mask.sampleBilinearNormalized(su - shBlurU, sv) * 0.17f +
+                            mask.sampleBilinearNormalized(su + shBlurU, sv) * 0.17f +
+                            mask.sampleBilinearNormalized(su, sv - shBlurV) * 0.17f +
+                            mask.sampleBilinearNormalized(su, sv + shBlurV) * 0.17f
+                    }
 
                     // Subtle contact ambient occlusion immediately hugging the silhouette rim,
                     // tapered off across semi-transparent transition pixels so cutout edges stay
                     // crisp instead of picking up a muddy dark-grey rim.
                     val edgeClear = (1f - occlusion).coerceIn(0f, 1f)
                     val aoShadow = (
-                        mask.sampleBilinearNormalized(u - aoRadU, v) +
-                            mask.sampleBilinearNormalized(u + aoRadU, v) +
-                            mask.sampleBilinearNormalized(u, v - aoRadV) +
-                            mask.sampleBilinearNormalized(u, v + aoRadV)
+                        mask.sampleBilinearNormalized(u - isoAoU, v) +
+                            mask.sampleBilinearNormalized(u + isoAoU, v) +
+                            mask.sampleBilinearNormalized(u, v - isoAoV) +
+                            mask.sampleBilinearNormalized(u, v + isoAoV)
                         ) * 0.25f * edgeClear
 
-                    val shadowFactor = ((dirShadow * 0.80f + aoShadow * 0.16f).coerceIn(0f, 1f)) * shMaxDarken
+                    val shadowFactor = if (isotropic) {
+                        (dirShadow * 0.92f + aoShadow * 0.10f).coerceIn(0f, 1f) * shMaxDarken
+                    } else {
+                        ((dirShadow * 0.80f + aoShadow * 0.16f).coerceIn(0f, 1f)) * shMaxDarken
+                    }
                     if (shadowFactor <= 0.01f) {
                         outPixels[idx] = (newAlpha shl 24) or (pixel and 0x00FFFFFF)
                     } else {

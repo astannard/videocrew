@@ -535,9 +535,13 @@ class ClipAudioEnhancerProcessor(
     private val quietLeadInEndMs: Long = 0L,
     private val clipDurationMs: Long = 0L,
     private val microFadeMs: Long = ClipAudioAnalyzer.DEFAULT_MICRO_FADE_MS,
+    /** Fill bit-exact digital dropouts (recording glitches) with matched room tone. */
+    private val concealDropouts: Boolean = true,
 ) : BaseAudioProcessor() {
 
     private var hpf: BiquadHighPassFilter? = null
+    private var concealer: AudioDropoutConcealer? = null
+    private var rawFrame: DoubleArray = DoubleArray(2)
     private var voiceIsolation: VoiceIsolationFilter? = null
     private var processedFrames: Long = 0L
     private var totalExpectedFrames: Long = 0L
@@ -552,11 +556,14 @@ class ClipAudioEnhancerProcessor(
             enableVoiceIsolation ||
             quietLeadInEndMs > 200L ||
             kotlin.math.abs(gainLinear - 1.0f) > 0.015f ||
-            microFadeMs > 0L
+            microFadeMs > 0L ||
+            concealDropouts
         if (!active) return AudioFormat.NOT_SET
 
         val chCount = inputAudioFormat.channelCount.coerceAtLeast(1)
         frameScratch = DoubleArray(chCount)
+        rawFrame = DoubleArray(chCount)
+        concealer = if (concealDropouts) AudioDropoutConcealer(inputAudioFormat.sampleRate, chCount) else null
         hpf = if (enableWindFilter85Hz && !enableVoiceIsolation) {
             BiquadHighPassFilter(
                 cutoffHz = ClipAudioAnalyzer.WIND_FILTER_CUTOFF_HZ,
@@ -599,8 +606,12 @@ class ClipAudioEnhancerProcessor(
         val iso = voiceIsolation
         val leadInEnd = quietLeadInEndMs
         val scratch = frameScratch
+        val raw = rawFrame
+        val dropout = concealer
 
         for (f in 0 until frameCount) {
+            for (ch in 0 until channels) raw[ch] = inputBuffer.short.toDouble() / 32768.0
+            dropout?.process(raw)
             val fade = ClipAudioAnalyzer.computeMicroFadeGain(
                 frameIndex = processedFrames,
                 totalFrames = totalExpectedFrames,
@@ -616,8 +627,7 @@ class ClipAudioEnhancerProcessor(
             if (iso != null) {
                 var absSum = 0.0
                 for (ch in 0 until channels) {
-                    val raw = inputBuffer.short.toDouble() / 32768.0
-                    val eq = iso.processEqSample(ch, raw)
+                    val eq = iso.processEqSample(ch, raw[ch])
                     scratch[ch] = eq
                     absSum += kotlin.math.abs(eq)
                 }
@@ -632,8 +642,7 @@ class ClipAudioEnhancerProcessor(
             } else {
                 val combinedEnv = leadInGain * fade
                 for (ch in 0 until channels) {
-                    val raw = inputBuffer.short.toDouble() / 32768.0
-                    val filtered = filter?.processSample(ch, raw) ?: raw
+                    val filtered = filter?.processSample(ch, raw[ch]) ?: raw[ch]
                     val boosted = ClipAudioAnalyzer.softLimit(filtered * gain) * combinedEnv
                     val outSample = (boosted * 32767.0).toInt()
                         .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
@@ -653,12 +662,14 @@ class ClipAudioEnhancerProcessor(
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         hpf?.reset()
         voiceIsolation?.reset()
+        concealer?.reset()
         processedFrames = 0L
     }
 
     override fun onReset() {
         hpf = null
         voiceIsolation = null
+        concealer = null
         processedFrames = 0L
     }
 }

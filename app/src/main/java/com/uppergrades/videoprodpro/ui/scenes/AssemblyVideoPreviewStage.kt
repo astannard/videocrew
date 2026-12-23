@@ -290,10 +290,15 @@ internal fun AssemblyVideoPreviewStage(
         needsBehindPersonPreview,
         hookTitle.castSubjectShadow,
         hookTitle.matchRoomLighting,
+        hookTitle.castShadowStrength,
+        hookTitle.castShadowDistance,
+        hookTitle.castShadowSoftness,
+        hookTitle.castShadowAngleDeg,
+        hookTitle.shadowColorArgb,
         roomLighting,
     ) {
         if (needsBehindPersonPreview && hookTitle.castSubjectShadow) {
-            SubjectMaskMath.SubjectCastShadowConfig.fromRoomLighting(
+            SubjectMaskMath.SubjectCastShadowConfig.forTitle(hookTitle, 
                 if (hookTitle.matchRoomLighting) roomLighting else null,
             )
         } else {
@@ -487,7 +492,7 @@ internal fun AssemblyVideoPreviewStage(
                     null
                 }
                 val liveShadow = if (liveMask != null && hookTitle.castSubjectShadow) {
-                    SubjectMaskMath.SubjectCastShadowConfig.fromRoomLighting(
+                    SubjectMaskMath.SubjectCastShadowConfig.forTitle(hookTitle, 
                         if (hookTitle.matchRoomLighting) roomLighting else null,
                     )
                 } else {
@@ -589,7 +594,7 @@ internal fun AssemblyVideoPreviewStage(
                     null
                 }
                 val liveShadow = if (liveMask != null && hookTitle.castSubjectShadow) {
-                    SubjectMaskMath.SubjectCastShadowConfig.fromRoomLighting(
+                    SubjectMaskMath.SubjectCastShadowConfig.forTitle(hookTitle, 
                         if (hookTitle.matchRoomLighting) roomLighting else null,
                     )
                 } else {
@@ -696,7 +701,7 @@ internal fun AssemblyVideoPreviewStage(
                         null
                     }
                     val liveShadow = if (liveMask != null && hookTitle.castSubjectShadow) {
-                        SubjectMaskMath.SubjectCastShadowConfig.fromRoomLighting(
+                        SubjectMaskMath.SubjectCastShadowConfig.forTitle(hookTitle, 
                             if (hookTitle.matchRoomLighting) roomLighting else null,
                         )
                     } else {
