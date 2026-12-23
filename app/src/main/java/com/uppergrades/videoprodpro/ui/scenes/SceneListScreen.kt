@@ -140,12 +140,12 @@ fun SceneListScreen(
     val hasDriveProAccess = ProTrialPolicy.canAccessGoogleDriveSync(
         entitlement = billingState.entitlement,
         settings = settings,
-        isDebugBuild = BuildConfig.DEBUG,
+        isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
     )
     val hasProjectsProAccess = ProTrialPolicy.canAccessProjects(
         entitlement = billingState.entitlement,
         settings = settings,
-        isDebugBuild = BuildConfig.DEBUG,
+        isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
     )
     val topLevelEntries = remember(activeProjectScenes) {
         ScriptReaderFormatter.buildTopLevelEntries(activeProjectScenes.filter { it.archivedAtEpochMs == null })
@@ -1170,25 +1170,7 @@ private fun MultiShotSceneCard(
                         },
                     )
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = entry.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    entry.topic?.let { topic ->
-                        Text(
-                            text = topic,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                Spacer(Modifier.weight(1f))
                 if (onMoveToProject != null) {
                     IconButton(onClick = onMoveToProject, modifier = Modifier.size(40.dp)) {
                         Icon(
@@ -1213,6 +1195,26 @@ private fun MultiShotSceneCard(
                         contentDescription = "Delete multi-shot scene",
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // Title gets its own full-width line so long names aren't squeezed by the buttons.
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                entry.topic?.let { topic ->
+                    Text(
+                        text = topic,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1438,31 +1440,7 @@ internal fun SceneCard(
                         )
                     }
                 }
-                if (displayTitle != null || visibleTopic != null) {
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        if (displayTitle != null) {
-                            Text(
-                                text = displayTitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (visibleTopic != null) {
-                            Text(
-                                text = visibleTopic,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
+                Spacer(Modifier.weight(1f))
                 IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Default.Edit,
@@ -1584,6 +1562,29 @@ internal fun SceneCard(
                 }
             }
 
+            // Title on its own full-width line so long names aren't squeezed by the buttons.
+            if (displayTitle != null || visibleTopic != null) {
+                Spacer(Modifier.height(6.dp))
+                if (displayTitle != null) {
+                    Text(
+                        text = displayTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (visibleTopic != null) {
+                    Text(
+                        text = visibleTopic,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
             if (scene.wordCount > 0 || scene.hasAutomatedZoom) {
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
@@ -1687,7 +1688,7 @@ internal fun SceneCard(
             }
 
             Spacer(Modifier.height(14.dp))
-            val filmLabel = if (scene.takes.isEmpty()) "Film" else "Retake"
+            val filmLabel = if (scene.takes.isEmpty()) "Film" else "Reshoot"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

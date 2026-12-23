@@ -210,7 +210,7 @@ fun SettingsScreenContent(
     val hasDriveProAccess = ProTrialPolicy.canAccessGoogleDriveSync(
         entitlement = billingState.entitlement,
         settings = settings,
-        isDebugBuild = BuildConfig.DEBUG,
+        isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
     )
     var driveFolderDraft by remember { mutableStateOf(settings.driveFolderName) }
     LaunchedEffect(settings.driveFolderName) {
@@ -1580,7 +1580,7 @@ fun SettingsScreenContent(
                         }
                     }
 
-                    if (BuildConfig.DEBUG) {
+                    if (BuildConfig.ALLOW_PRO_PREVIEW) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1594,7 +1594,7 @@ fun SettingsScreenContent(
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Debug builds only — toggle to test Pro features like Google Drive sync without Play Billing.",
+                                    text = "Test builds only — toggle to test Pro features like Google Drive sync without Play Billing.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

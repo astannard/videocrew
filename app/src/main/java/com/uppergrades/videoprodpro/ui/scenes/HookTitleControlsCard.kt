@@ -153,6 +153,8 @@ internal fun HookTitleControlsCard(
     isWalkOutAdjustOpen: Boolean = false,
     onToggleWalkOutAdjust: () -> Unit = {},
     proBadge: (@Composable () -> Unit)? = null,
+    aiSuggestions: List<String> = emptyList(),
+    aiRecommendsNoTitle: Boolean = false,
 ) {
     var showCustomColorDialog by remember { mutableStateOf(false) }
     var customThemePart by remember { mutableStateOf<HookThemePart?>(null) }
@@ -220,6 +222,51 @@ internal fun HookTitleControlsCard(
                     checked = config.enabled,
                     onCheckedChange = { onToggleEnabled() },
                 )
+            }
+
+            if (aiSuggestions.isNotEmpty() || aiRecommendsNoTitle) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (aiRecommendsNoTitle) {
+                            "AI suggests no title: this opening works best as pure face-to-camera."
+                        } else {
+                            "AI title ideas: tap one to use it"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item(key = "ai_no_title") {
+                            FilterChip(
+                                selected = !config.enabled,
+                                onClick = { if (config.enabled) onToggleEnabled() },
+                                label = {
+                                    Text(
+                                        text = "No title",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (!config.enabled) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                            )
+                        }
+                        items(aiSuggestions.size, key = { "ai_opt_$it" }) { index ->
+                            val option = aiSuggestions[index]
+                            val selected = config.enabled && config.text.trim().equals(option.trim(), ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onEditHookTitle { it.copy(enabled = true, text = option) } },
+                                label = {
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             if (config.enabled) {

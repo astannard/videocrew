@@ -78,8 +78,20 @@ Strict craft rules:
 - Write plain text inside tags and dialogue; do not HTML-escape &, < or >.
 - Always follow the requested output format exactly with zero markdown code fences and zero extra commentary.`;
 
+const HOOK_TITLE_RULES = [
+  "## On-Screen Hook Title (frontmatter)",
+  "- Add `hook_titles:` with 2-3 alternative on-screen title options separated by ` | `. Each is 2-6 words, UPPER CASE, max 36 characters, no hashtags or emoji.",
+  "- Titles must ADD to the spoken hook, not repeat it word for word: a punchy promise, warning, number or question a sound-off scroller understands instantly.",
+  "- Vary the options' angle (e.g. one warning, one question, one promise).",
+  "- Add `hook_title: <best option>` (the first option).",
+  "- Add `hook_title_fit: yes` when the opening is a question, number, list, bold claim or mistake; use `hook_title_fit: no` when the opening is personal, story-led or emotional and works better as pure face-to-camera.",
+];
+
 const CLOUD_VPML_EXAMPLE = `---
 title: Why Exposure Locks Save Your Shoots
+hook_title: STOP THE FLICKER
+hook_titles: STOP THE FLICKER | YOUR VIDEO'S FLICKERING? | ONE SETTING FIXES THIS
+hook_title_fit: yes
 camera: front
 ---
 <shot id="1" title="Hook" zoom="1.0x">
@@ -145,6 +157,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         `- Use short, practical <dir when="start" tone="${tone.directionTone}">...</dir> performance cues on key emotional shifts.`,
         '- Vary visual transitions cleanly between shots using plain cuts by default, plus occasional paired tags (<look-off role="exit" dir="left" /> -> <look-off role="entry" dir="left" />, <angle-30 role="exit" dir="left" /> -> <angle-30 role="entry" dir="left" />) or single tags (<punch-in />, <pull-back />, <nod-cut />).',
         '- End the final shot with <hold sec="0.6" end="true" />.',
+        ...HOOK_TITLE_RULES,
         "## Transition Variety",
         formatCloudVarietyPromptBlock(varietyBudget),
         "## Example Output",
@@ -167,6 +180,7 @@ export function buildCloudPrompt(req: ScriptGenerationRequest): string {
         `- Shot 1 MUST open with a strong hook and an intentional visual opening move in <dir when="start" tone="${tone.directionTone}"> (such as walking into frame, stepping into camera, or turning toward the lens).`,
         `- Add concise <dir when="start" tone="${tone.directionTone}"> cues, mostly plain cuts with varied framing/gesture transitions (<punch-in />, <angle-30 />, <look-off />, <nod-cut />), and <hold sec="0.6" end="true" /> on the final shot.`,
         ...voiceLines,
+        ...HOOK_TITLE_RULES,
         "## Transition Variety",
         formatCloudVarietyPromptBlock(varietyBudget),
         "## Title",

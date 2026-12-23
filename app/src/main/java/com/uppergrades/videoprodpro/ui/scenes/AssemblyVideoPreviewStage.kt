@@ -833,7 +833,10 @@ internal fun AssemblyVideoPreviewStage(
 
                 AndroidView(
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
+                        (
+                            android.view.LayoutInflater.from(ctx)
+                                .inflate(com.uppergrades.videoprodpro.R.layout.assembly_preview_player_view, null, false) as PlayerView
+                            ).apply {
                             this.player = previewPlayer
                             useController = false
                             keepScreenOn = true

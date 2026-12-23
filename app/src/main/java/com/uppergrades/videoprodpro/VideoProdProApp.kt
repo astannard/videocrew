@@ -119,7 +119,7 @@ class VideoProdProApp : Application() {
                 val canUseProjects = ProTrialPolicy.canAccessProjects(
                     entitlement = billing.entitlement,
                     settings = settings,
-                    isDebugBuild = BuildConfig.DEBUG,
+                    isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
                 )
                 val targetProjectId = if (canUseProjects) {
                     settings.activeProjectId

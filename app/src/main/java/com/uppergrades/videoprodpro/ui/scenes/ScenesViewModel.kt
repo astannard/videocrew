@@ -53,6 +53,7 @@ import com.uppergrades.videoprodpro.domain.DriveFolder
 import com.uppergrades.videoprodpro.domain.DriveScriptCandidate
 import com.uppergrades.videoprodpro.domain.DriveSyncItemStatus
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.HookTitleVariety
 import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTrigger
@@ -158,6 +159,10 @@ sealed interface SceneAssemblyUiState {
         val captionStyle: CaptionStyle = CaptionStyle.BOLD_POP,
         val captionPosition: CaptionPosition = CaptionPosition.SOCIAL_SAFE,
         val hookTitle: HookTitleConfig = HookTitleConfig(),
+        /** AI-written on-screen title options for this scene (may be empty). */
+        val hookTitleSuggestions: List<String> = emptyList(),
+        /** True when the AI judged this opening better without an on-screen title. */
+        val hookTitleAiRecommendsNone: Boolean = false,
         val detectedHorizonLines: List<DetectedHorizontalLine> = emptyList(),
         val isDetectingHorizonLines: Boolean = false,
         val detectedWalkOutMs: Long? = null,
@@ -331,7 +336,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         ProTrialPolicy.canAccessStudioPolish(
             entitlement = billing.entitlement,
             settings = currentSettings,
-            isDebugBuild = BuildConfig.DEBUG,
+            isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -342,7 +347,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
     private fun hasStudioPolishProNow(): Boolean = ProTrialPolicy.canAccessStudioPolish(
         entitlement = billingState.value.entitlement,
         settings = settings.value,
-        isDebugBuild = BuildConfig.DEBUG,
+        isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
     )
 
     val activeProject: StateFlow<VideoProject> = combine(
@@ -353,7 +358,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val canUseProjects = ProTrialPolicy.canAccessProjects(
             entitlement = billing.entitlement,
             settings = currentSettings,
-            isDebugBuild = BuildConfig.DEBUG,
+            isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
         )
         val requestedId = if (canUseProjects) {
             currentSettings.activeProjectId
@@ -842,6 +847,11 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val sceneDefaultHookText = scenesToAssemble.firstNotNullOfOrNull { shot ->
             shot.defaultHookText?.trim()?.takeIf { it.isNotEmpty() }
         }
+        val hookTitleAiFit = scenesToAssemble.firstNotNullOfOrNull { it.hookTitleFit }
+        val hookTitleSuggestions = buildList {
+            scenesToAssemble.firstOrNull { it.hookTitleOptions.isNotEmpty() }?.hookTitleOptions?.let { addAll(it) }
+            sceneDefaultHookText?.let { if (none { o -> o.equals(it, ignoreCase = true) }) add(0, it) }
+        }.map { it.take(HookTitleConfig.MAX_CHARS) }.distinct().take(4)
         val restoredHookTitle = if (saved != null) {
             HookTitleConfig(
                 enabled = saved.hookTitleEnabled,
@@ -892,14 +902,53 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 castShadowAngleDeg = saved.hookTitleCastShadowAngleDeg,
             )
         } else {
-            HookTitleConfig(
-                enabled = !sceneDefaultHookText.isNullOrBlank(),
-                text = (sceneDefaultHookText ?: sceneGroupTitle.trim()).take(HookTitleConfig.MAX_CHARS),
+            val text = (sceneDefaultHookText ?: sceneGroupTitle.trim()).take(HookTitleConfig.MAX_CHARS)
+            val base = HookTitleConfig(
+                enabled = !sceneDefaultHookText.isNullOrBlank() && hookTitleAiFit != false,
+                text = text,
                 textColorArgb = currentSettings.defaultHookTitleColorArgb,
                 style = HookTitleStyle.fromKey(currentSettings.defaultHookTitleStyle),
                 position = HookTitlePosition.UPPER,
                 durationMs = HookTitleConfig.DEFAULT_DURATION_MS,
             )
+            // Keep the creator's brand look (colours, font, style) from their most recent
+            // titled video in this project, but rotate entrance and position so a run of
+            // videos doesn't feel templated.
+            val brand = scenes.value
+                .asSequence()
+                .filter { it.resolvedProjectId == currentProject.id && it.id !in scenesToAssemble.map { s -> s.id } }
+                .mapNotNull { sc -> sc.assemblySettings?.takeIf { it.hookTitleEnabled }?.let { sc to it } }
+                .maxByOrNull { (sc, _) -> sc.assembledVideo?.createdAtEpochMs ?: sc.createdAtEpochMs }
+                ?.second
+            val seed = scenesToAssemble.firstOrNull()?.id.orEmpty()
+            if (brand == null) {
+                HookTitleVariety.vary(base, seed, lastEntranceKey = null, lastPositionKey = null)
+            } else {
+                HookTitleVariety.vary(
+                    base.copy(
+                        textColorArgb = brand.hookTitleColorArgb,
+                        style = HookTitleStyle.fromKey(brand.hookTitleStyleKey),
+                        layoutMode = HookTitleLayoutMode.fromKey(brand.hookTitleLayoutModeKey),
+                        fontSizeScale = brand.hookTitleFontSizeScale.coerceIn(
+                            HookTitleConfig.MIN_FONT_SIZE_SCALE,
+                            HookTitleConfig.MAX_FONT_SIZE_SCALE,
+                        ),
+                        sideColorArgb = brand.hookTitleSideColorArgb,
+                        outlineColorArgb = brand.hookTitleOutlineColorArgb,
+                        shadowColorArgb = brand.hookTitleShadowColorArgb,
+                        font = HookTitleFont.fromKey(brand.hookTitleFontKey),
+                        matchRoomLighting = brand.hookTitleMatchRoomLighting,
+                        soundFxEnabled = brand.hookTitleSoundFxEnabled,
+                        castShadowStrength = brand.hookTitleCastShadowStrength.coerceIn(0f, 1f),
+                        castShadowDistance = brand.hookTitleCastShadowDistance.coerceIn(0f, 1f),
+                        castShadowSoftness = brand.hookTitleCastShadowSoftness.coerceIn(0f, 1f),
+                        castShadowAngleDeg = brand.hookTitleCastShadowAngleDeg,
+                    ),
+                    seed = seed,
+                    lastEntranceKey = brand.hookTitleEntranceTransitionKey,
+                    lastPositionKey = brand.hookTitlePositionKey,
+                )
+            }
         }
         cachedShotColorProfiles = emptyMap()
         cachedShotAudioEnvelopes = emptyMap()
@@ -948,6 +997,8 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             captionStyle = CaptionStyle.fromKey(saved?.captionStyleKey ?: currentSettings.defaultCaptionStyle),
             captionPosition = CaptionPosition.fromKey(saved?.captionPositionKey ?: currentSettings.defaultCaptionPosition),
             hookTitle = restoredHookTitle,
+            hookTitleSuggestions = hookTitleSuggestions,
+            hookTitleAiRecommendsNone = hookTitleAiFit == false,
             showProPolishExportPrompt = false,
         )
 
@@ -3237,7 +3288,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val hasDrivePro = ProTrialPolicy.canAccessGoogleDriveSync(
             entitlement = billingState.value.entitlement,
             settings = currentSettings,
-            isDebugBuild = BuildConfig.DEBUG,
+            isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
         )
         if (!hasDrivePro) {
             openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
@@ -3397,7 +3448,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val canUseProjects = ProTrialPolicy.canAccessProjects(
             entitlement = billingState.value.entitlement,
             settings = settings.value,
-            isDebugBuild = BuildConfig.DEBUG,
+            isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
         )
         if (!canUseProjects && projectId != VideoProject.DEFAULT_PROJECT_ID) {
             openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
@@ -3422,7 +3473,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val canUseProjects = ProTrialPolicy.canAccessProjects(
             entitlement = billingState.value.entitlement,
             settings = settings.value,
-            isDebugBuild = BuildConfig.DEBUG,
+            isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
         )
         if (!canUseProjects) {
             openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
@@ -3448,7 +3499,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val canUseProjects = ProTrialPolicy.canAccessProjects(
             entitlement = billingState.value.entitlement,
             settings = settings.value,
-            isDebugBuild = BuildConfig.DEBUG,
+            isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
         )
         if (!canUseProjects) {
             openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
@@ -3491,7 +3542,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         val canUseProjects = ProTrialPolicy.canAccessProjects(
             entitlement = billingState.value.entitlement,
             settings = settings.value,
-            isDebugBuild = BuildConfig.DEBUG,
+            isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
         )
         if (!canUseProjects && targetProjectId != VideoProject.DEFAULT_PROJECT_ID) {
             openScriptingPaywall(PaywallSource.LOCKED_BUTTON)
@@ -3598,7 +3649,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 val canUseProjects = ProTrialPolicy.canAccessProjects(
                     entitlement = billingState.value.entitlement,
                     settings = settings.value,
-                    isDebugBuild = BuildConfig.DEBUG,
+                    isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
                 )
                 val activeProjectId = activeProject.value.id
                 val fileById = selectedFiles.associateBy { it.id }

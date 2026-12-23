@@ -8,6 +8,8 @@ plugins {
 
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
+    // google-services.json has no client for the side-by-side ".rtest" package
+    tasks.matching { it.name.contains("ReleaseTestGoogleServices") }.configureEach { enabled = false }
 }
 
 val localProps = Properties().apply {
@@ -81,6 +83,8 @@ android {
         buildConfigField("String", "MANAGED_AI_ENDPOINT_URL", "\"$managedAiEndpointUrl\"")
         buildConfigField("String", "PRIVACY_POLICY_URL", "\"$privacyPolicyUrl\"")
         buildConfigField("String", "TERMS_OF_SERVICE_URL", "\"$termsOfServiceUrl\"")
+        // Lets non-Play test builds (debug, releaseTest) flip on the Settings "Pro preview" toggle.
+        buildConfigField("boolean", "ALLOW_PRO_PREVIEW", "true")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -98,6 +102,7 @@ android {
 
     buildTypes {
         release {
+            buildConfigField("boolean", "ALLOW_PRO_PREVIEW", "false")
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -105,6 +110,17 @@ android {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
+        }
+        // Release code (shrunk/optimised) installed next to the debug app for on-device
+        // smoke tests. Firebase/Play don't know this package, so AI scripts and purchases
+        // won't work in it; rendering and everything on-device does.
+        create("releaseTest") {
+            initWith(getByName("release"))
+            buildConfigField("boolean", "ALLOW_PRO_PREVIEW", "true")
+            applicationIdSuffix = ".rtest"
+            versionNameSuffix = "-rtest"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
         }
     }
 

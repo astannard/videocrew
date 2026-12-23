@@ -92,6 +92,8 @@ class SceneRepository(
                                 timelineActions = reparsed.timelineActions,
                                 voiceId = reparsed.voiceId ?: scene.voiceId,
                                 defaultHookText = reparsed.defaultHookText ?: scene.defaultHookText,
+                                hookTitleOptions = reparsed.hookTitleOptions.ifEmpty { scene.hookTitleOptions },
+                                hookTitleFit = reparsed.hookTitleFit ?: scene.hookTitleFit,
                                 takes = scene.takes.filter { File(it.filePath).exists() },
                             )
                         }
@@ -135,6 +137,8 @@ class SceneRepository(
             voiceId = resolvedVoiceId,
             voiceName = voiceName?.takeIf { it.isNotBlank() },
             defaultHookText = parsed.defaultHookText,
+            hookTitleOptions = parsed.hookTitleOptions,
+            hookTitleFit = parsed.hookTitleFit,
             projectId = resolvedProjectId,
         )
         mutateAndPersist { current -> current + newScene }
@@ -378,6 +382,8 @@ class SceneRepository(
             voiceId = resolvedVoiceId,
             voiceName = voiceName?.takeIf { it.isNotBlank() },
             defaultHookText = p.defaultHookText,
+            hookTitleOptions = p.hookTitleOptions,
+            hookTitleFit = p.hookTitleFit,
             driveFileId = draft.driveFileId,
             driveModifiedTime = draft.driveModifiedTime,
             driveFileName = draft.driveFileName,
@@ -410,6 +416,8 @@ class SceneRepository(
                         timelineActions = parsed.timelineActions,
                         voiceId = parsed.voiceId ?: scene.voiceId,
                         defaultHookText = parsed.defaultHookText ?: scene.defaultHookText,
+                        hookTitleOptions = parsed.hookTitleOptions.ifEmpty { scene.hookTitleOptions },
+                        hookTitleFit = parsed.hookTitleFit ?: scene.hookTitleFit,
                     )
                 } else {
                     scene
@@ -445,6 +453,11 @@ class SceneRepository(
             ?: existingShots.firstNotNullOfOrNull { it.voiceName }
         val groupDefaultHookText = parsedShots.firstOrNull()?.parsedScript?.defaultHookText
             ?: existingShots.firstNotNullOfOrNull { it.defaultHookText }
+        val groupHookTitleOptions = parsedShots.firstOrNull()?.parsedScript?.hookTitleOptions?.takeIf { it.isNotEmpty() }
+            ?: existingShots.firstOrNull { it.hookTitleOptions.isNotEmpty() }?.hookTitleOptions
+            ?: emptyList()
+        val groupHookTitleFit = parsedShots.firstOrNull()?.parsedScript?.hookTitleFit
+            ?: existingShots.firstNotNullOfOrNull { it.hookTitleFit }
 
         if (parsedShots.isEmpty()) {
             // Single-shot fallback: update first shot in place and apply scene voice
@@ -458,6 +471,8 @@ class SceneRepository(
                                 voiceId = groupVoiceId,
                                 voiceName = groupVoiceName,
                                 defaultHookText = s.defaultHookText ?: groupDefaultHookText,
+                                hookTitleOptions = s.hookTitleOptions.ifEmpty { groupHookTitleOptions },
+                                hookTitleFit = s.hookTitleFit ?: groupHookTitleFit,
                             )
                         } else {
                             s
@@ -510,6 +525,8 @@ class SceneRepository(
                     voiceId = groupVoiceId,
                     voiceName = groupVoiceName,
                     defaultHookText = p.defaultHookText ?: groupDefaultHookText,
+                    hookTitleOptions = p.hookTitleOptions.ifEmpty { groupHookTitleOptions },
+                    hookTitleFit = p.hookTitleFit ?: groupHookTitleFit,
                 )
             } else {
                 Scene(
@@ -538,6 +555,8 @@ class SceneRepository(
                     voiceId = groupVoiceId,
                     voiceName = groupVoiceName,
                     defaultHookText = p.defaultHookText ?: groupDefaultHookText,
+                    hookTitleOptions = p.hookTitleOptions.ifEmpty { groupHookTitleOptions },
+                    hookTitleFit = p.hookTitleFit ?: groupHookTitleFit,
                 )
             }
         }
@@ -550,6 +569,8 @@ class SceneRepository(
                     voiceId = groupVoiceId,
                     voiceName = groupVoiceName,
                     defaultHookText = it.defaultHookText ?: groupDefaultHookText,
+                    hookTitleOptions = it.hookTitleOptions.ifEmpty { groupHookTitleOptions },
+                    hookTitleFit = it.hookTitleFit ?: groupHookTitleFit,
                 )
             }
         val finalGroup = updatedGroup + preservedFilmedRemovals
@@ -649,6 +670,8 @@ class SceneRepository(
                 voiceId = parsedFirst.voiceId ?: groupVoiceId,
                 voiceName = groupVoiceName,
                 defaultHookText = parsedFirst.defaultHookText ?: target.defaultHookText,
+                hookTitleOptions = parsedFirst.hookTitleOptions.ifEmpty { target.hookTitleOptions },
+                hookTitleFit = parsedFirst.hookTitleFit ?: target.hookTitleFit,
             )
 
             val newSecond = Scene(
@@ -676,6 +699,8 @@ class SceneRepository(
                 voiceId = parsedSecond.voiceId ?: groupVoiceId,
                 voiceName = groupVoiceName,
                 defaultHookText = parsedSecond.defaultHookText ?: target.defaultHookText,
+                hookTitleOptions = parsedSecond.hookTitleOptions.ifEmpty { target.hookTitleOptions },
+                hookTitleFit = parsedSecond.hookTitleFit ?: target.hookTitleFit,
             )
 
             val rebuiltGroup = buildList {
@@ -827,6 +852,8 @@ class SceneRepository(
                 voiceId = groupVoiceId,
                 voiceName = groupVoiceName,
                 defaultHookText = parsedMerged.defaultHookText ?: previousShot.defaultHookText ?: currentShot.defaultHookText,
+                hookTitleOptions = parsedMerged.hookTitleOptions.ifEmpty { previousShot.hookTitleOptions }.ifEmpty { currentShot.hookTitleOptions },
+                hookTitleFit = parsedMerged.hookTitleFit ?: previousShot.hookTitleFit ?: currentShot.hookTitleFit,
             )
 
             currentShot.takes.forEach { take ->
@@ -906,6 +933,13 @@ class SceneRepository(
             voiceId = shot.voiceId ?: voiceId,
             voiceName = shot.voiceName ?: voiceName,
         )
+    }
+
+    suspend fun setWalkInHookSeconds(sceneId: String, seconds: Float) {
+        val value = seconds.coerceIn(0f, 5f).takeIf { it > 0f }
+        mutateAndPersist { current ->
+            current.map { scene -> if (scene.id == sceneId) scene.copy(walkInHookSeconds = value) else scene }
+        }
     }
 
     suspend fun updatePreserveSilenceFlags(flagsBySceneId: Map<String, Boolean>) {

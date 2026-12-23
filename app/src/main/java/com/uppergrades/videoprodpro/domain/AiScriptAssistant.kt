@@ -247,6 +247,8 @@ camera: front
                     appendLine("- Output ONLY raw VPML (no markdown code fences, no intro or outro commentary).")
                     val voiceFmHint = request.voiceId?.takeIf { it.isNotBlank() }?.let { ", `voice: $it`" }.orEmpty()
                     appendLine("- Start with YAML frontmatter containing a sharp, natural `title:`, a punchy 2–5 word (max 38 chars) on-screen opening `hook_title:` for Shot 1$voiceFmHint, and `camera: front`.")
+                    appendLine("- In the frontmatter also add `hook_titles:` with 2-3 alternative on-screen title options separated by ` | ` (each 2-6 words, UPPER CASE, max 36 chars). They must ADD to the spoken hook, not repeat it, and vary in angle (warning, question, promise). Set `hook_title:` to the best one.")
+                    appendLine("- Add `hook_title_fit: yes` for question, number, list, bold-claim or mistake openings; `hook_title_fit: no` when the opening is personal or story-led and works better as pure face-to-camera.")
                     appendLine("- Write $shotCount sequential `<shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\">` blocks.")
                     appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, fitting ${safeDuration}s at $safeWpm WPM).")
                     appendLine("- Story arc: Shot 1 = compelling specific hook paired with an intentional visual opening move (such as walking into camera, stepping into frame, or raising the subject into view) inside `<dir when=\"start\" ...>`; middle shots = crisp, concrete points with real examples/insights; final shot = memorable takeaway or natural CTA.")
@@ -273,6 +275,8 @@ camera: front
                     appendLine("## Rules")
                     appendLine("- Output ONLY raw VPML (no markdown fences, no commentary).")
                     appendLine("- Start with YAML frontmatter (title, a punchy 2-5 word on-screen hook_title, camera: front).")
+                    appendLine("- In the frontmatter also add `hook_titles:` with 2-3 alternative on-screen title options separated by ` | ` (each 2-6 words, UPPER CASE, max 36 chars). They must ADD to the spoken hook, not repeat it, and vary in angle (warning, question, promise). Set `hook_title:` to the best one.")
+                    appendLine("- Add `hook_title_fit: yes` for question, number, list, bold-claim or mistake openings; `hook_title_fit: no` when the opening is personal or story-led and works better as pure face-to-camera.")
                     appendLine("- Write $shotCount sequential <shot id=\"N\" title=\"...\" zoom=\"1.0x|1.3x|1.5x\"> blocks.")
                     appendLine("- Target ~$targetWords total spoken words (~$wordsPerShot words per shot, ${safeDuration}s at $safeWpm WPM).")
                     appendLine("- Tone: ${request.tone.displayName} (${request.tone.styleHint}).")
@@ -490,6 +494,12 @@ object VpmlShotEditor {
             appendLine("---")
             appendLine("title: $cleanTitle")
             resolvedHookText?.let { appendLine("hook_title: $it") }
+            shots.firstOrNull { it.hookTitleOptions.isNotEmpty() }?.hookTitleOptions?.let {
+                appendLine("hook_titles: ${it.joinToString(" | ")}")
+            }
+            shots.firstNotNullOfOrNull { it.hookTitleFit }?.let {
+                appendLine("hook_title_fit: ${if (it) "yes" else "no"}")
+            }
             firstShot.topic?.takeIf { it.isNotBlank() }?.let { appendLine("topic: $it") }
             resolvedVoiceId?.let { appendLine("voice: $it") }
             appendLine("camera: $defaultCamera")

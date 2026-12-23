@@ -154,6 +154,12 @@ data class Scene(
     val voiceId: String? = null,
     val voiceName: String? = null,
     val defaultHookText: String? = null,
+    /** AI-written on-screen hook title options to pick from. */
+    val hookTitleOptions: List<String> = emptyList(),
+    /** AI's view on whether this opening suits an on-screen title; null = no opinion. */
+    val hookTitleFit: Boolean? = null,
+    /** Empty-frame lead-in before walking into this shot, in seconds. Per shot; null/0 = off. */
+    val walkInHookSeconds: Float? = null,
     val driveFileId: String? = null,
     val driveModifiedTime: String? = null,
     val driveFileName: String? = null,

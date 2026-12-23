@@ -17,6 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -59,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.HookVariation
+import com.uppergrades.videoprodpro.domain.ShotScriptBlocks
 import com.uppergrades.videoprodpro.domain.ShotSplitMergeHelper
 import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
@@ -105,6 +110,13 @@ fun SceneEditorDialog(
     var scriptField by remember(editorSessionKey, initialScript) {
         mutableStateOf(TextFieldValue(text = initialScript, selection = TextRange(0)))
     }
+    // Friendly editor: plain text + cue cards. Null = multi-shot markup, use the raw editor.
+    val initialDoc = remember(editorSessionKey, initialScript) { ShotScriptBlocks.parse(initialScript) }
+    var blockHeader by remember(editorSessionKey, initialScript) { mutableStateOf(initialDoc?.header.orEmpty()) }
+    var editorBlocks by remember(editorSessionKey, initialScript) {
+        mutableStateOf(initialDoc?.toEditorBlocks())
+    }
+    var focusedTextId by remember(editorSessionKey) { mutableStateOf<Long?>(null) }
     var previousScriptBeforeAiEdit by remember(editorSessionKey) { mutableStateOf<String?>(null) }
     var customAiInstruction by remember(editorSessionKey) { mutableStateOf("") }
     var suggestedHooks by remember(editorSessionKey) { mutableStateOf<List<HookVariation>>(emptyList()) }
@@ -114,6 +126,14 @@ fun SceneEditorDialog(
     val focusManager = LocalFocusManager.current
 
     fun setScriptText(updated: String) {
+        val doc = ShotScriptBlocks.parse(updated)
+        if (doc != null) {
+            blockHeader = doc.header
+            editorBlocks = doc.toEditorBlocks()
+            focusedTextId = null
+        } else {
+            editorBlocks = null
+        }
         scriptField = TextFieldValue(
             text = updated,
             selection = TextRange(updated.length),
@@ -132,10 +152,27 @@ fun SceneEditorDialog(
         )
     }
 
-    val script = scriptField.text
-    val caretIndex = scriptField.selection.start.coerceIn(0, script.length)
+    val currentBlocks = editorBlocks
+    val script = if (currentBlocks != null) {
+        val doc = currentBlocks.toDoc(blockHeader)
+        if (doc == initialDoc) initialScript else ShotScriptBlocks.serialize(doc)
+    } else {
+        scriptField.text
+    }
+    val caretIndex = if (currentBlocks != null) {
+        val doc = currentBlocks.toDoc(blockHeader)
+        val idx = currentBlocks.indexOfFirst { it.id == focusedTextId }
+        val block = currentBlocks.getOrNull(idx) as? EditorBlock.Text
+        if (block == null) {
+            -1
+        } else {
+            ShotScriptBlocks.rawOffsetOf(doc, idx, block.value.selection.start)
+        }
+    } else {
+        scriptField.selection.start
+    }.coerceIn(-1, script.length)
     val canSplitHere = remember(script, caretIndex) {
-        ShotSplitMergeHelper.canSplitAtCaret(script, caretIndex)
+        caretIndex >= 0 && ShotSplitMergeHelper.canSplitAtCaret(script, caretIndex)
     }
 
     fun submitCustomAiEdit() {
@@ -158,6 +195,10 @@ fun SceneEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        // Let the dialog shrink above the keyboard (and stay clear of the system bars) so the
+        // bottom of the script editor isn't hidden while typing.
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
+        properties = DialogProperties(decorFitsSystemWindows = false),
         title = { Text(dialogTitle) },
         text = {
             Column(
@@ -385,13 +426,18 @@ fun SceneEditorDialog(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clickable {
-                                                    setScriptText(
-                                                        if (script.isBlank()) {
-                                                            hook.text
-                                                        } else {
-                                                            "${hook.text}\n\n$script"
-                                                        },
-                                                    )
+                                                    val blocksNow = editorBlocks
+                                                    if (blocksNow != null) {
+                                                        val firstText = blocksNow.first { it is EditorBlock.Text } as EditorBlock.Text
+                                                        val joined = listOf(hook.text, firstText.value.text.trim()).filter { it.isNotBlank() }.joinToString("\n\n")
+                                                        editorBlocks = blocksNow.map {
+                                                            if (it.id == firstText.id) firstText.copy(value = TextFieldValue(joined)) else it
+                                                        }
+                                                    } else {
+                                                        setScriptText(
+                                                            if (script.isBlank()) hook.text else "${hook.text}\n\n$script",
+                                                        )
+                                                    }
                                                     suggestedHooks = emptyList()
                                                 },
                                         ) {
@@ -482,8 +528,8 @@ fun SceneEditorDialog(
                     }
                 }
 
-                // Edit vs Visual Preview toggle
-                if (script.isNotBlank()) {
+                // Edit vs Visual Preview toggle (raw multi-shot markup only)
+                if (editorBlocks == null && script.isNotBlank()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = !showVisualPreview,
@@ -516,7 +562,7 @@ fun SceneEditorDialog(
                     }
                 }
 
-                if (showVisualPreview && script.isNotBlank()) {
+                if (editorBlocks == null && showVisualPreview && script.isNotBlank()) {
                     VisualVpmlPreview(
                         rawVpml = script,
                         settings = settings,
@@ -574,7 +620,7 @@ fun SceneEditorDialog(
                             }
                             if (onSplitShot != null && !canSplitHere && script.isNotBlank()) {
                                 Text(
-                                    text = "Place cursor inside the script to split into a new shot",
+                                    text = "Tap into the text where you want to split into a new shot",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -582,56 +628,67 @@ fun SceneEditorDialog(
                         }
                     }
 
-                    Text(
-                        text = "Quick filming cues (tap to insert)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        AssistChip(
-                            onClick = {
-                                setScriptText("<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script")
-                            },
-                            label = { Text("+ Stage Note") },
+                    val blocksForEditor = editorBlocks
+                    if (blocksForEditor != null) {
+                        ShotBlockEditor(
+                            blocks = blocksForEditor,
+                            onBlocksChange = { editorBlocks = it },
+                            focusedTextId = focusedTextId,
+                            onFocusText = { focusedTextId = it },
+                            enabled = !isAiBusy,
                         )
-                        AssistChip(
-                            onClick = {
-                                insertAtCaret("\n<punch-in to=\"1.5x\" />\n")
-                            },
-                            label = { Text("+ Auto Zoom 1.5x") },
+                    } else {
+                        Text(
+                            text = "Quick filming cues (tap to insert)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        AssistChip(
-                            onClick = {
-                                insertAtCaret("\n<look-off dir=\"left\" />\n")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            AssistChip(
+                                onClick = {
+                                    setScriptText("<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script")
+                                },
+                                label = { Text("+ Stage Note") },
+                            )
+                            AssistChip(
+                                onClick = {
+                                    insertAtCaret("\n<punch-in to=\"1.5x\" />\n")
+                                },
+                                label = { Text("+ Auto Zoom 1.5x") },
+                            )
+                            AssistChip(
+                                onClick = {
+                                    insertAtCaret("\n<look-off dir=\"left\" />\n")
+                                },
+                                label = { Text("+ Look Left") },
+                            )
+                            AssistChip(
+                                onClick = {
+                                    insertAtCaret("\n<hold sec=\"0.5\" end=\"true\" />")
+                                },
+                                label = { Text("+ End Pause 0.5s") },
+                            )
+                        }
+                        OutlinedTextField(
+                            value = scriptField,
+                            onValueChange = { scriptField = it },
+                            label = { Text("Spoken Script & Filming Cues") },
+                            supportingText = {
+                                Text("Words inside <tags> show as filming cues and aren't read aloud.")
                             },
-                            label = { Text("+ Look Left") },
-                        )
-                        AssistChip(
-                            onClick = {
-                                insertAtCaret("\n<hold sec=\"0.5\" end=\"true\" />")
+                            placeholder = {
+                                Text(
+                                    "Type what you'll say on camera...\nTap a cue above to add a stage note, auto-zoom, or pause.",
+                                )
                             },
-                            label = { Text("+ End Pause 0.5s") },
+                            minLines = 7,
+                            maxLines = 14,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    OutlinedTextField(
-                        value = scriptField,
-                        onValueChange = { scriptField = it },
-                        label = { Text("Spoken Script & Filming Cues") },
-                        supportingText = {
-                            Text("Words inside <tags> show as filming cues and aren't read aloud.")
-                        },
-                        placeholder = {
-                            Text(
-                                "Type what you'll say on camera...\nTap a cue above to add a stage note, auto-zoom, or pause.",
-                            )
-                        },
-                        minLines = 7,
-                        maxLines = 14,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
         },

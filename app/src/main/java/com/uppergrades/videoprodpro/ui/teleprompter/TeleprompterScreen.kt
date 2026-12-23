@@ -188,6 +188,7 @@ fun TeleprompterScreen(
         }
     }
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val activeWalkInSeconds by viewModel.activeWalkInSeconds.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val surfaceRequest by viewModel.cameraController.surfaceRequest.collectAsStateWithLifecycle()
     val cameraError by viewModel.cameraController.cameraError.collectAsStateWithLifecycle()
@@ -628,7 +629,7 @@ fun TeleprompterScreen(
                     activeColor = DirectionEndCyan,
                     onClick = { viewModel.toggleFramingGrid() },
                 )
-                val walkInSec = settings.walkInHookSeconds
+                val walkInSec = activeWalkInSeconds
                 val walkInLabel = if (walkInSec <= 0f) {
                     "Walk-In"
                 } else {
@@ -649,14 +650,14 @@ fun TeleprompterScreen(
                         val nextWalkIn = presets.firstOrNull { it > walkInSec + 0.05f } ?: 0f
                         viewModel.cycleWalkInHookSeconds()
                         assistCoachMessage = if (nextWalkIn <= 0f) {
-                            "Walk-In off — starts straight on your lines."
+                            "Walk-In off for this shot — starts straight on your lines."
                         } else {
                             val nextText = if (nextWalkIn % 1f == 0f) {
                                 "${nextWalkIn.toInt()}s"
                             } else {
                                 String.format(Locale.US, "%.1fs", nextWalkIn)
                             }
-                            "Walk-In $nextText: records an empty intro frame for 3D titles behind you, then cues you to step in."
+                            "Walk-In $nextText for this shot only: records an empty intro frame for 3D titles behind you, then cues you to step in."
                         }
                     },
                 )
@@ -1511,6 +1512,7 @@ fun TeleprompterScreen(
             settings = settings,
             onDismiss = { showSettingsSheet = false },
             onCountdownChange = viewModel::updateCountdownSeconds,
+            walkInHookSeconds = activeWalkInSeconds,
             onWalkInHookSecondsChange = viewModel::updateWalkInHookSeconds,
             onDirectionDurationChange = viewModel::updateDirectionDisplaySeconds,
             onFontSizeChange = viewModel::updateFontSize,
@@ -1958,6 +1960,7 @@ private fun TeleprompterSettingsSheet(
     settings: TeleprompterSettings,
     onDismiss: () -> Unit,
     onCountdownChange: (Int) -> Unit,
+    walkInHookSeconds: Float = 0f,
     onWalkInHookSecondsChange: (Float) -> Unit,
     onDirectionDurationChange: (Float) -> Unit,
     onFontSizeChange: (Float) -> Unit,
@@ -2009,16 +2012,16 @@ private fun TeleprompterSettingsSheet(
 
             // Walk-In Hook Lead-In (clean opening frame + phone & Watch walk-in cue)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val walkInLabel = if (settings.walkInHookSeconds <= 0f) {
+                val walkInLabel = if (walkInHookSeconds <= 0f) {
                     "Off"
                 } else {
-                    String.format(Locale.US, "%.1fs", settings.walkInHookSeconds)
+                    String.format(Locale.US, "%.1fs", walkInHookSeconds)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Walk-In Hook Cue (Phone + Watch)", fontWeight = FontWeight.SemiBold)
+                    Text("Walk-In Cue for This Shot (Phone + Watch)", fontWeight = FontWeight.SemiBold)
                     Text(walkInLabel, color = MaterialTheme.colorScheme.primary)
                 }
                 Text(
@@ -2034,7 +2037,7 @@ private fun TeleprompterSettingsSheet(
                             else -> String.format(Locale.US, "%.1fs", sec)
                         }
                         FilterChip(
-                            selected = kotlin.math.abs(settings.walkInHookSeconds - sec) < 0.05f,
+                            selected = kotlin.math.abs(walkInHookSeconds - sec) < 0.05f,
                             onClick = { onWalkInHookSecondsChange(sec) },
                             label = { Text(chipText) },
                         )

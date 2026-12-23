@@ -911,13 +911,19 @@ private fun AssemblyStudioContent(
                 (clampedCollapsePx / maxPreviewCollapsePx).coerceIn(0f, 1f)
             }
 
+            // Only one settle animation at a time, and a new finger scroll cancels it, so two
+            // animations (or an animation and a scroll) can't fight and leave the preview stuck
+            // part-way between sizes.
+            var previewAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
             fun animatePreviewTo(targetPx: Float) {
                 val clampedTarget = targetPx.coerceIn(0f, maxPreviewCollapsePx)
+                previewAnimJob?.cancel()
                 if (abs(previewCollapsePx - clampedTarget) <= 0.5f) {
                     previewCollapsePx = clampedTarget
                     return
                 }
-                coroutineScope.launch {
+                previewAnimJob = coroutineScope.launch {
                     animate(
                         initialValue = previewCollapsePx,
                         targetValue = clampedTarget,
@@ -951,6 +957,7 @@ private fun AssemblyStudioContent(
                 object : NestedScrollConnection {
                     override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                         if (isImeVisible || isAdjustDockOpen) return Offset.Zero
+                        if (source == NestedScrollSource.UserInput) previewAnimJob?.cancel()
                         val dy = available.y
                         if (dy < 0f && previewCollapsePx < maxPreviewCollapsePx) {
                             val next = (previewCollapsePx - dy).coerceIn(0f, maxPreviewCollapsePx)
@@ -989,7 +996,7 @@ private fun AssemblyStudioContent(
 
                     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
                         if (!isImeVisible && !isAdjustDockOpen &&
-                            previewCollapsePx > 2f && previewCollapsePx < maxPreviewCollapsePx - 2f
+                            previewCollapsePx > 0.5f && previewCollapsePx < maxPreviewCollapsePx - 0.5f
                         ) {
                             snapPreviewToNearestDetent(available.y)
                             return available
@@ -999,7 +1006,17 @@ private fun AssemblyStudioContent(
                 }
             }
 
+            // If the keyboard or an adjust dock closed while the preview was part-way, settle it.
+            LaunchedEffect(isImeVisible, isAdjustDockOpen) {
+                if (!isImeVisible && !isAdjustDockOpen &&
+                    previewCollapsePx > 0.5f && previewCollapsePx < maxPreviewCollapsePx - 0.5f
+                ) {
+                    snapPreviewToNearestDetent()
+                }
+            }
+
             val sheetDragState = rememberDraggableState { delta ->
+                previewAnimJob?.cancel()
                 if (!isImeVisible && !isAdjustDockOpen) {
                     previewCollapsePx = (previewCollapsePx - delta).coerceIn(0f, maxPreviewCollapsePx)
                 }
@@ -1917,6 +1934,8 @@ private fun AssemblyStudioContent(
                     // Opening Hook Title Card (Pro Studio Polish)
                     HookTitleControlsCard(
                         config = state.hookTitle,
+                        aiSuggestions = state.hookTitleSuggestions,
+                        aiRecommendsNoTitle = state.hookTitleAiRecommendsNone,
                         hasStudioPolishPro = hasStudioPolishPro,
                         hasWalkInLeadIn = firstIncludedShot?.walkInLeadInMs?.let { it > 0L } == true,
                         detectedHorizonLines = state.detectedHorizonLines,

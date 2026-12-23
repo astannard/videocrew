@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 enum class DirectionBannerType {
@@ -107,6 +109,17 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = TeleprompterSettings(),
     )
+
+    /** Walk-in lead-in for the shot on screen. It's per shot, so turning it on for one shot
+     *  doesn't carry over to the next. */
+    val activeWalkInSeconds: StateFlow<Float> by lazy {
+        combine(_uiState, scenes) { state, list ->
+            list.find { it.id == state.activeSceneId }?.walkInHookSeconds ?: 0f
+        }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, 0f)
+    }
+
+    private fun walkInSecondsFor(scene: Scene?): Float =
+        scene?.let { s -> scenes.value.find { it.id == s.id }?.walkInHookSeconds ?: s.walkInHookSeconds } ?: 0f
 
     val availableMics: StateFlow<List<AudioInputOption>> = audioInputManager.availableInputs
     val selectedMic: StateFlow<AudioInputOption?> = audioInputManager.selectedInput
@@ -387,23 +400,24 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     }
 
     fun updateWalkInHookSeconds(seconds: Float) {
+        val sceneId = _uiState.value.activeSceneId ?: return
         viewModelScope.launch {
-            preferencesRepository.updateWalkInHookSeconds(seconds)
+            sceneRepository.setWalkInHookSeconds(sceneId, seconds)
             pushWearState(forceImmediate = true)
         }
     }
 
     fun cycleWalkInHookSeconds() {
         val presets = listOf(0f, 1.5f, 2f, 3f)
-        val current = settings.value.walkInHookSeconds
+        val current = activeWalkInSeconds.value
         val next = presets.firstOrNull { it > current + 0.05f } ?: 0f
         updateWalkInHookSeconds(next)
         _toastMessages.tryEmit(
             if (next <= 0f) {
-                "Walk-in hook cue off"
+                "Walk-in off for this shot"
             } else {
                 val label = if (next % 1f == 0f) "${next.toInt()}s" else String.format(Locale.US, "%.1fs", next)
-                "Walk-in hook cue: $label empty frame before walking in"
+                "Walk-in for this shot: $label empty frame before you walk in"
             },
         )
     }
@@ -763,7 +777,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
 
                 val scene = pendingSceneForRecording
                 val currentSettings = settings.value
-                val walkInHoldMs = (currentSettings.walkInHookSeconds.coerceAtLeast(0f) * 1000f).toLong()
+                val walkInHoldMs = (walkInSecondsFor(scene).coerceAtLeast(0f) * 1000f).toLong()
                 val walkInGoCueMs = if (walkInHoldMs > 0L) 1_200L else 0L
                 pendingWalkInLeadInMs = walkInHoldMs + walkInGoCueMs
 
@@ -1076,7 +1090,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 isReviewStreaming = wearReviewStreamer.isStreaming.value,
                 walkInPhase = state.walkInPhase,
                 walkInRemainingMs = state.walkInRemainingMs,
-                walkInLeadInSeconds = settings.value.walkInHookSeconds,
+                walkInLeadInSeconds = walkInSecondsFor(resolvedScene),
             ),
             forceImmediate = forceImmediate,
         )

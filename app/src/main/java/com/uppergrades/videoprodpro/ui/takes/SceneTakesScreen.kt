@@ -593,14 +593,9 @@ private fun SceneSummaryHeader(
                         FilledTonalButton(
                             onClick = onFilm,
                             modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         ) {
-                            Icon(
-                                Icons.Default.Videocam,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Reshoot", maxLines = 1)
+                            Text("Reshoot", maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = onNextScene,
@@ -633,14 +628,9 @@ private fun SceneSummaryHeader(
                         FilledTonalButton(
                             onClick = onFilm,
                             modifier = Modifier.weight(0.95f),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         ) {
-                            Icon(
-                                Icons.Default.Videocam,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Reshoot", maxLines = 1)
+                            Text("Reshoot", maxLines = 1, softWrap = false)
                         }
                         if (onAssemble != null) {
                             Button(

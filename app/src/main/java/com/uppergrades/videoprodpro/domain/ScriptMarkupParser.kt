@@ -25,6 +25,10 @@ data class ParsedScript(
     val timelineActions: List<TimelineAction> = emptyList(),
     val voiceId: String? = null,
     val defaultHookText: String? = null,
+    /** AI-written on-screen hook title options (frontmatter `hook_titles: A | B | C`). */
+    val hookTitleOptions: List<String> = emptyList(),
+    /** AI's view on whether this opening suits an on-screen title (`hook_title_fit: yes|no`). */
+    val hookTitleFit: Boolean? = null,
 )
 
 data class ParsedShot(
@@ -86,7 +90,7 @@ object ScriptMarkupParser {
     private val builtInTransitions: Map<String, ShotTransition> = listOf(
         ShotTransition("punch-in", "punch-in", "<punch-in />", "The 20% Punch-In", listOf("20% Punch-In", "Zoom In"), "Hold steady at 1x (or 1.5x).", "Cut directly to 1.5x–2x on the same axis.", "Emphasis, punchlines, or mid-sentence splits."),
         ShotTransition("pull-back", "pull-back", "<pull-back />", "The Context Pull-Back", listOf("Context Pull-Back", "Zoom Out"), "End tight (Close-Up) or lean back slightly.", "Cut to Wide (0.5x) or Medium (1x).", "Resetting visual energy or introducing a new idea."),
-        ShotTransition("angle-30", "angle-30", "<angle-30 />", "The 30-Degree Rule", listOf("30-Degree Rule", "Angle Cut"), "End dead-center, eye-level.", "Cut to camera angled 30°–45° left or right.", "Preventing jarring jump cuts during lists or explanations."),
+        ShotTransition("angle-30", "angle-30", "<angle-30 />", "Angle Change (30° Rule)", listOf("30-Degree Rule", "Angle Cut", "Angle Change"), "Keep looking into the lens right to the last word.", "Camera setup: move the camera round to one side (about a big step sideways if it's 2 m away) and aim it back at you. Then just look into the lens as normal.", "Stops the cut looking like a glitchy jump between two near-identical shots."),
         ShotTransition("high-low", "high-low", "<high-low />", "High-to-Low Angle Shift", listOf("High-to-Low", "Angle Shift", "Hero Angle"), "End at eye-level.", "Cut to a slightly lower (hero) or higher angle.", "Shifting tone or authority."),
         ShotTransition("look-off", "look-off", "<look-off />", "Look-Off Cut", listOf("Look-Off Cut", "Glance Cut"), "Glance sharply off-camera left or right.", "Start filmed from that exact side, looking into the lens.", "Conversational asides, contrasts, or quick pivots."),
         ShotTransition("look-down-up", "look-down-up", "<look-down-up />", "The Look Down / Up", listOf("Look Down", "Look Up"), "Look down (at a desk, phone, or notes).", "Start from a new angle looking back up into the lens.", "Transitioning from a problem to a solution."),
@@ -188,6 +192,8 @@ object ScriptMarkupParser {
                 preserveSilence = shotPreserveSilence,
                 voiceId = sceneHeader.voiceId,
                 defaultHookText = sceneHeader.defaultHookText,
+                hookTitleOptions = sceneHeader.hookTitleOptions,
+                hookTitleFit = sceneHeader.hookTitleFit,
                 body = innerBody,
             )
             val parsedShot = parse(standaloneRaw, transitionCatalog)
@@ -225,6 +231,8 @@ object ScriptMarkupParser {
         var preserveSilence = false
         var voiceId: String? = null
         var defaultHookText: String? = null
+        var hookTitleOptions: List<String> = emptyList()
+        var hookTitleFit: Boolean? = null
 
         val startDirections = mutableListOf<String>()
         val endDirections = mutableListOf<String>()
@@ -243,6 +251,22 @@ object ScriptMarkupParser {
                     "title", "scene" -> if (title == null) title = value
                     "topic", "subject" -> if (topic == null) topic = value
                     "voice", "voice_id", "script_voice" -> if (voiceId == null) voiceId = value
+                    "hook_titles", "hook-titles", "hook_title_options" -> {
+                        if (hookTitleOptions.isEmpty()) {
+                            hookTitleOptions = value.split('|')
+                                .map { it.trim().trim('"', '\'').take(HookTitleConfig.MAX_CHARS).trim() }
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                                .take(4)
+                        }
+                    }
+                    "hook_title_fit", "hook-title-fit" -> {
+                        hookTitleFit = when (value.lowercase()) {
+                            "yes", "true", "y" -> true
+                            "no", "false", "n" -> false
+                            else -> hookTitleFit
+                        }
+                    }
                     "hook_title", "hook-title", "hook_text", "hook-text", "hook" -> {
                         if (defaultHookText == null) {
                             defaultHookText = value.take(HookTitleConfig.MAX_CHARS).trim()
@@ -718,9 +742,17 @@ object ScriptMarkupParser {
             preserveSilence = preserveSilence,
             timelineActions = resolvedTimeline,
             voiceId = voiceId?.takeIf { it.isNotBlank() },
-            defaultHookText = defaultHookText?.takeIf { it.isNotBlank() },
+            defaultHookText = (defaultHookText ?: hookTitleOptions.firstOrNull())?.takeIf { it.isNotBlank() },
+            hookTitleOptions = hookTitleOptions,
+            hookTitleFit = hookTitleFit,
         )
     }
+
+    /** Built-in transition for a markup tag name (e.g. "punch-in"), for friendly labels. */
+    fun builtInTransitionForTag(tagName: String): ShotTransition? = builtInTransitions[tagName.lowercase()]
+
+    /** All built-in transitions, in catalogue order. */
+    fun builtInTransitionList(): List<ShotTransition> = builtInTransitions.values.toList()
 
     private fun resolveTransition(tagName: String, catalog: TransitionCatalog?): ShotTransition? {
         return catalog?.findByMarkup(tagName) ?: builtInTransitions[tagName.lowercase()]
@@ -753,7 +785,7 @@ object ScriptMarkupParser {
                     "${transition.title} — ${transition.entryCue}"
                 }
                 "angle-30" -> if (dir != null) {
-                    "30° Angle Cut ($dir) — Cut to camera angled 30°–45° $dir."
+                    "Angle Change ($dir) — Camera setup: move the camera round to your $dir (about a big step sideways if it's 2 m away) and aim it back at you. Then just look into the lens as normal."
                 } else {
                     "${transition.title} — ${transition.entryCue}"
                 }
@@ -914,11 +946,15 @@ object ScriptMarkupParser {
         preserveSilence: Boolean = false,
         voiceId: String? = null,
         defaultHookText: String? = null,
+        hookTitleOptions: List<String> = emptyList(),
+        hookTitleFit: Boolean? = null,
         body: String,
     ): String {
         val fm = buildList {
             add("title: $title")
             defaultHookText?.takeIf { it.isNotBlank() }?.let { add("hook_title: $it") }
+            if (hookTitleOptions.isNotEmpty()) add("hook_titles: ${hookTitleOptions.joinToString(" | ")}")
+            hookTitleFit?.let { add("hook_title_fit: ${if (it) "yes" else "no"}") }
             topic?.takeIf { it.isNotBlank() }?.let { add("topic: $it") }
             voiceId?.takeIf { it.isNotBlank() }?.let { add("voice: $it") }
             outputFileName?.takeIf { it.isNotBlank() }?.let { add("output: $it") }
