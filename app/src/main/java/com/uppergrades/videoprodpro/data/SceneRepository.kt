@@ -1021,6 +1021,17 @@ class SceneRepository(
         }
     }
 
+    /** Archives ([archived] = true) or restores scenes; their takes and videos are kept. */
+    suspend fun setScenesArchived(sceneIds: List<String>, archived: Boolean) {
+        val ids = sceneIds.toSet()
+        val now = System.currentTimeMillis()
+        mutateAndPersist { scenes ->
+            scenes.map { scene ->
+                if (scene.id in ids) scene.copy(archivedAtEpochMs = if (archived) now else null) else scene
+            }
+        }
+    }
+
     suspend fun deleteScene(sceneId: String) {
         deleteScenes(listOf(sceneId))
     }

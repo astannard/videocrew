@@ -1,5 +1,7 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -146,8 +148,12 @@ fun SceneListScreen(
         isDebugBuild = BuildConfig.DEBUG,
     )
     val topLevelEntries = remember(activeProjectScenes) {
-        ScriptReaderFormatter.buildTopLevelEntries(activeProjectScenes)
+        ScriptReaderFormatter.buildTopLevelEntries(activeProjectScenes.filter { it.archivedAtEpochMs == null })
     }
+    val archivedEntries = remember(activeProjectScenes) {
+        ScriptReaderFormatter.buildTopLevelEntries(activeProjectScenes.filter { it.archivedAtEpochMs != null })
+    }
+    var showArchiveSheet by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     var editingSceneId by remember { mutableStateOf<String?>(null) }
@@ -597,6 +603,21 @@ fun SceneListScreen(
                             label = { Text("Import", maxLines = 1) },
                         )
                     }
+                    if (archivedEntries.isNotEmpty()) {
+                        item(key = "quick_archive") {
+                            AssistChip(
+                                onClick = { showArchiveSheet = true },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Inventory2,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = { Text("Archived (${archivedEntries.size})", maxLines = 1) },
+                            )
+                        }
+                    }
                     item(key = "quick_drive_sync") {
                         AssistChip(
                             onClick = { viewModel.openProjectDriveSync(activeProject) },
@@ -652,6 +673,7 @@ fun SceneListScreen(
                                     } else {
                                         null
                                     },
+                                    onArchive = { viewModel.archiveScenes(entry.title, entry.shots.map { it.id }) },
                                     onDelete = { groupPendingDelete = entry },
                                 )
                             }
@@ -697,6 +719,7 @@ fun SceneListScreen(
                                     } else {
                                         null
                                     },
+                                    onArchive = { viewModel.archiveScenes(scene.title, listOf(scene.id)) },
                                     onDelete = { scenePendingDelete = scene },
                                     onMoveUp = { viewModel.moveScene(scene.id, moveUp = true) },
                                     onMoveDown = { viewModel.moveScene(scene.id, moveUp = false) },
@@ -1007,6 +1030,21 @@ fun SceneListScreen(
         )
     }
 
+    if (showArchiveSheet) {
+        ArchivedScenesSheet(
+            entries = archivedEntries,
+            onDismiss = { showArchiveSheet = false },
+            onRestore = { title, ids ->
+                viewModel.restoreArchivedScenes(title, ids)
+                if (archivedEntries.size <= 1) showArchiveSheet = false
+            },
+            onDelete = { title, ids ->
+                viewModel.deleteSceneGroup(title, ids)
+                if (archivedEntries.size <= 1) showArchiveSheet = false
+            },
+        )
+    }
+
     groupPendingDelete?.let { group ->
         AlertDialog(
             onDismissRequest = { groupPendingDelete = null },
@@ -1076,6 +1114,7 @@ private fun MultiShotSceneCard(
     onAssemble: () -> Unit,
     onWatchAssembled: (() -> Unit)? = null,
     onMoveToProject: (() -> Unit)? = null,
+    onArchive: (() -> Unit)? = null,
     onDelete: () -> Unit,
 ) {
     val totalEstimatedSec = remember(entry.shots, settings.targetWordsPerMinute) {
@@ -1155,6 +1194,15 @@ private fun MultiShotSceneCard(
                         Icon(
                             imageVector = Icons.Default.Folder,
                             contentDescription = "Move to project",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (onArchive != null) {
+                    IconButton(onClick = onArchive, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Inventory2,
+                            contentDescription = "Archive multi-shot scene",
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -1320,6 +1368,7 @@ internal fun SceneCard(
     onWatchAssembled: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onMoveToProject: (() -> Unit)? = null,
+    onArchive: (() -> Unit)? = null,
     onDelete: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -1497,6 +1546,22 @@ internal fun SceneCard(
                                 onClick = {
                                     showCardMenu = false
                                     onMoveToProject()
+                                },
+                            )
+                        }
+                        if (onArchive != null) {
+                            DropdownMenuItem(
+                                text = { Text("Archive") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Inventory2,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showCardMenu = false
+                                    onArchive()
                                 },
                             )
                         }
@@ -2284,3 +2349,119 @@ private fun CreateSceneSheetPreview() {
         }
     }
 }
+
+/** Archived scenes: restore them to the list, or delete them for good. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArchivedScenesSheet(
+    entries: List<SceneListEntry>,
+    onDismiss: () -> Unit,
+    onRestore: (title: String, sceneIds: List<String>) -> Unit,
+    onDelete: (title: String, sceneIds: List<String>) -> Unit,
+) {
+    var pendingDelete by remember { mutableStateOf<Pair<String, List<String>>?>(null) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Archived scenes",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Hidden from your list. Takes and finished videos are kept until you delete.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 520.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(entries, key = { it.stableKey }) { entry ->
+                    val (title, ids, detail, archivedAt) = when (entry) {
+                        is SceneListEntry.MultiShotScene -> ArchivedRow(
+                            entry.title,
+                            entry.shots.map { it.id },
+                            "${entry.shots.size} shots · ${entry.totalTakes} take(s)",
+                            entry.shots.mapNotNull { it.archivedAtEpochMs }.maxOrNull(),
+                        )
+                        is SceneListEntry.SingleScene -> ArchivedRow(
+                            entry.scene.title,
+                            listOf(entry.scene.id),
+                            "${entry.scene.takes.size} take(s)",
+                            entry.scene.archivedAtEpochMs,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val dateText = archivedAt?.let {
+                                    " · archived " + java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM)
+                                        .format(java.util.Date(it))
+                                }.orEmpty()
+                                Text(
+                                    text = detail + dateText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            TextButton(onClick = { onRestore(title, ids) }) { Text("Restore") }
+                            IconButton(onClick = { pendingDelete = title to ids }) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete $title",
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pendingDelete?.let { (title, ids) ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Delete for good?") },
+            text = {
+                Text(
+                    "Delete \"$title\" and its takes? This can't be undone. " +
+                        "Videos already exported to Photos stay in your Photos library.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete(title, ids)
+                    pendingDelete = null
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+private data class ArchivedRow(
+    val title: String,
+    val ids: List<String>,
+    val detail: String,
+    val archivedAt: Long?,
+)

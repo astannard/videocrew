@@ -35,6 +35,7 @@ import com.uppergrades.videoprodpro.domain.CaptionStyle
 import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.RenderTimeEstimator
+import com.uppergrades.videoprodpro.domain.RenderWorkMeter
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
 import java.io.File
 import kotlin.math.abs
@@ -181,6 +182,8 @@ class VideoAssemblyCoordinator(
             val estimateInputs = withContext(Dispatchers.IO) { estimateInputsFor(request) }
             val units = RenderTimeEstimator.workUnits(estimateInputs)
             val plannedTotalMs = RenderTimeEstimator.estimateTotalMs(estimateInputs, msPerUnit())
+            val hookShare = RenderTimeEstimator.hookShare(estimateInputs)
+            RenderWorkMeter.reset()
             (_state.value as? BackgroundAssemblyState.Running)?.let {
                 _state.value = it.copy(estimatedRemainingMs = plannedTotalMs, estimatedTotalMs = plannedTotalMs)
             }
@@ -215,7 +218,11 @@ class VideoAssemblyCoordinator(
                             estimatedRemainingMs = RenderTimeEstimator.remainingMs(
                                 plannedTotalMs = plannedTotalMs,
                                 elapsedMs = SystemClock.elapsedRealtime() - startedAt,
-                                progress = fraction,
+                                workProgress = RenderTimeEstimator.workProgress(
+                                    timelineProgress = fraction,
+                                    hookFraction = RenderWorkMeter.hookFraction,
+                                    hookShare = hookShare,
+                                ),
                             ),
                             estimatedTotalMs = plannedTotalMs,
                         )
@@ -303,7 +310,7 @@ class VideoAssemblyCoordinator(
     companion object {
         private const val TAG = "VideoAssemblyCoord"
         // v2: unit costs changed, so speeds learnt with the old model are dropped.
-        private const val KEY_MS_PER_UNIT = "ms_per_unit_v2"
+        private const val KEY_MS_PER_UNIT = "ms_per_unit_v3"
     }
 }
 

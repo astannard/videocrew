@@ -1369,7 +1369,27 @@ class HookTitleBitmapOverlay(
         return Long.MIN_VALUE to null
     }
 
+    private var statFrames = 0
+    private var statMs = 0L
+    private var statMaxMs = 0L
+
     override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        try {
+            return getBitmapUntimed(presentationTimeUs)
+        } finally {
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
+            statFrames++
+            statMs += ms
+            if (ms > statMaxMs) statMaxMs = ms
+            if (statFrames == 30) {
+                android.util.Log.i("HookTitleOverlay", "title overlay avg=${statMs / 30}ms max=${statMaxMs}ms per frame")
+                statFrames = 0; statMs = 0; statMaxMs = 0
+            }
+        }
+    }
+
+    private fun getBitmapUntimed(presentationTimeUs: Long): Bitmap {
         if (!config.isActive) return ensureEmptyBitmap()
         val timeMs = presentationTimeUs / 1_000L
         val frame = evaluateAt(timeMs)

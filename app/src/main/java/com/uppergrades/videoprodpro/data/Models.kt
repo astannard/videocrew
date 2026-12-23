@@ -146,6 +146,8 @@ data class Scene(
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val takes: List<Take> = emptyList(),
     val parentSceneTitle: String? = null,
+    /** When set, the scene is archived: hidden from the main list until restored. */
+    val archivedAtEpochMs: Long? = null,
     val shotId: String? = null,
     val shotNumber: Int? = null,
     val totalShotsInScene: Int? = null,

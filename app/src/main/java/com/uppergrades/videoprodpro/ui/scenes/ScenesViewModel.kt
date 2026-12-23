@@ -634,6 +634,20 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun archiveScenes(title: String, sceneIds: List<String>) {
+        viewModelScope.launch {
+            sceneRepository.setScenesArchived(sceneIds, archived = true)
+            _messages.tryEmit("Archived \"$title\"")
+        }
+    }
+
+    fun restoreArchivedScenes(title: String, sceneIds: List<String>) {
+        viewModelScope.launch {
+            sceneRepository.setScenesArchived(sceneIds, archived = false)
+            _messages.tryEmit("Restored \"$title\"")
+        }
+    }
+
     fun deleteAllScenes() {
         viewModelScope.launch {
             val targetProject = activeProject.value

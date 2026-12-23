@@ -23,26 +23,36 @@ class RenderTimeEstimatorTest {
     }
 
     @Test
-    fun yourSixSecondBehindPersonClipIsEstimatedHigh() {
-        // Measured: 6.3 s clip, hook over the whole clip, behind person -> 127 s on an S23.
+    fun yourSixSecondBehindPersonClipIsEstimatedSlightlyHigh() {
+        // Measured: 6.3 s clip, ~4 s hook behind the person -> 47 s on an S23.
         val est = RenderTimeEstimator.estimateTotalMs(
-            RenderTimeEstimator.Inputs(videoSec = 6.3, hookTitleSec = 6.3, hookBehindPerson = true),
+            RenderTimeEstimator.Inputs(videoSec = 6.3, hookTitleSec = 4.0, hookBehindPerson = true),
             RenderTimeEstimator.DEFAULT_MS_PER_UNIT,
         )
-        assertTrue("estimate $est", est in 127_000L..200_000L)
+        assertTrue("estimate $est", est in 47_000L..70_000L)
     }
 
     @Test
-    fun remainingStartsFromPlanAndErrsHighEarly() {
-        assertEquals(50_000L, RenderTimeEstimator.remainingMs(60_000L, 10_000L, 0.03f))
-        // At 20% after 20 s the measured rate says ~92 s left; the plan says 40 s: take the higher.
-        assertEquals(92_000.0, RenderTimeEstimator.remainingMs(60_000L, 20_000L, 0.2f).toDouble(), 2.0)
+    fun remainingFollowsTheWorkNotTheTimelineBar() {
+        val inputs = RenderTimeEstimator.Inputs(videoSec = 20.0, hookTitleSec = 5.0, hookBehindPerson = true)
+        val share = RenderTimeEstimator.hookShare(inputs)
+        // Timeline bar at 60% but only a fifth of the hook is done: most of the work remains.
+        val wp = RenderTimeEstimator.workProgress(0.6f, 0.2f, share)
+        assertTrue("work progress $wp", wp < 0.35)
+        // At 99% with the hook finished, little time is left.
+        val done = RenderTimeEstimator.workProgress(0.99f, 1f, share)
+        assertTrue(RenderTimeEstimator.remainingMs(60_000L, 47_000L, done) < 2_000L)
+    }
+
+    @Test
+    fun remainingStartsFromPlan() {
+        assertEquals(50_000L, RenderTimeEstimator.remainingMs(60_000L, 10_000L, 0.05))
     }
 
     @Test
     fun slowerExportIsAdoptedFasterOneEasesDown() {
         assertEquals(990.0, RenderTimeEstimator.updatedMsPerUnit(500.0, units = 100.0, actualMs = 102_000L), 1e-6)
-        assertEquals(410.0, RenderTimeEstimator.updatedMsPerUnit(500.0, units = 100.0, actualMs = 23_000L), 1e-6)
+        assertEquals(350.0, RenderTimeEstimator.updatedMsPerUnit(500.0, units = 100.0, actualMs = 23_000L), 1e-6)
     }
 
     @Test

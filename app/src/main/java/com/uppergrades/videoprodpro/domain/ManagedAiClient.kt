@@ -62,9 +62,7 @@ class FirebaseManagedAiAuthProvider(
 
         if (!appCheckInstalled) {
             runCatching {
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    PlayIntegrityAppCheckProviderFactory.getInstance(),
-                )
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(appCheckProviderFactory())
                 appCheckInstalled = true
             }.onFailure { err ->
                 Log.w(TAG, "App Check provider install skipped: ${err.localizedMessage}")
@@ -94,6 +92,22 @@ class FirebaseManagedAiAuthProvider(
             firebaseUid = user?.uid,
             isFirebaseConfigured = true,
         )
+    }
+
+    /**
+     * Play Integrity for real (Play-installed) builds. Debug builds are sideloaded, which Play
+     * Integrity rejects, so they use the debug provider: it logs a token
+     * ("Enter this debug secret into the allow list…") to add under Firebase console →
+     * App Check → Apps → Manage debug tokens.
+     */
+    private fun appCheckProviderFactory(): com.google.firebase.appcheck.AppCheckProviderFactory {
+        if (BuildConfig.DEBUG) {
+            runCatching {
+                val cls = Class.forName("com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory")
+                return cls.getMethod("getInstance").invoke(null) as com.google.firebase.appcheck.AppCheckProviderFactory
+            }.onFailure { Log.w(TAG, "Debug App Check provider unavailable: ${it.localizedMessage}") }
+        }
+        return PlayIntegrityAppCheckProviderFactory.getInstance()
     }
 
     companion object {

@@ -128,6 +128,9 @@ dependencies {
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
     implementation(libs.firebase.appcheck.playintegrity)
+    // Debug builds aren't installed from Play, so Play Integrity can't vouch for them:
+    // they use App Check's debug provider (register the logged token in the console).
+    debugImplementation(libs.firebase.appcheck.debug)
     implementation(libs.firebase.analytics)
 
     implementation(libs.androidx.core.ktx)

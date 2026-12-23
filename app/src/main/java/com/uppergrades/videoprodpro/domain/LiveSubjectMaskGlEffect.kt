@@ -3,6 +3,7 @@ package com.uppergrades.videoprodpro.domain
 import android.content.Context
 import android.graphics.Bitmap
 import android.opengl.GLES20
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.GlProgram
@@ -193,6 +194,7 @@ private class LiveSubjectMaskShaderProgram(
     private var rvmBuffer: ByteBuffer? = null
     private var rvmPrevTimeUs = Long.MIN_VALUE
     private var rvmFailures = 0
+    private var rvmReadbackMs = 0L
 
     // Pass-2 zoomed person-crop readback target (allocated lazily only for full-body shots)
     private var cropWidth = 0
@@ -212,6 +214,10 @@ private class LiveSubjectMaskShaderProgram(
         val timeMs = presentationTimeUs / 1_000L
         val windowStartMs = (startTimeMs - 16L).coerceAtLeast(0L)
         val windowEndMs = startTimeMs + durationMs + 160L
+        if (timeMs >= windowStartMs && windowEndMs > windowStartMs) {
+            RenderWorkMeter.hookFraction =
+                ((timeMs - windowStartMs).toFloat() / (windowEndMs - windowStartMs)).coerceIn(0f, 1f)
+        }
         val activeSegmenter = segmenter
         val activeMatter = matter?.takeIf { rvmFailures < MAX_RVM_FAILURES }
 
@@ -273,9 +279,11 @@ private class LiveSubjectMaskShaderProgram(
             inputHeight,
             RobustVideoMatter.INPUT_MAX_DIMENSION_PX,
         )
+        val tRead0 = SystemClock.elapsedRealtime()
         ensureRvmTarget(w, h)
         val buffer = rvmBuffer ?: return false
         renderTexToBuffer(inputTexId, rvmFboId, rvmWidth, rvmHeight, fullCropUv, buffer)
+        rvmReadbackMs += SystemClock.elapsedRealtime() - tRead0
 
         // Recurrent memory is only valid across consecutive frames (seek / intro boundary → reset)
         val contiguous = rvmPrevTimeUs != Long.MIN_VALUE &&
@@ -290,14 +298,18 @@ private class LiveSubjectMaskShaderProgram(
             return false
         }
         rvmPrevTimeUs = presentationTimeUs
-        val bytes = ByteArray(alpha.size) { (alpha[it] * 255f).roundToInt().coerceIn(0, 255).toByte() }
+        val bytes = ByteArray(alpha.size)
+        for (i in alpha.indices) {
+            val v = (alpha[i] * 255f + 0.5f).toInt()
+            bytes[i] = (if (v < 0) 0 else if (v > 255) 255 else v).toByte()
+        }
         maskHolder.put(
             presentationTimeUs = presentationTimeUs,
             mask = SubjectMaskFrame(width = rvmWidth, height = rvmHeight, alphaBytes = bytes),
         )
         processedFrameCount++
         if (processedFrameCount == 1 || processedFrameCount % 30 == 0) {
-            Log.d(TAG, "RVM matte t=${timeMs}ms ${rvmWidth}x$rvmHeight")
+            Log.d(TAG, "RVM matte t=${timeMs}ms ${rvmWidth}x$rvmHeight readback avg=${rvmReadbackMs / processedFrameCount.coerceAtLeast(1)}ms")
         }
         return true
     }

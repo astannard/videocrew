@@ -1416,6 +1416,15 @@ object SubjectMaskMath {
 
     private val blurredMaskCache = ThreadLocal<BlurredMaskCache?>()
 
+    /** Worker threads for the per-frame title cut-out (the export's slowest CPU step). */
+    private val cutoutThreads: Int = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(1, 6)
+
+    private val cutoutPool: java.util.concurrent.ExecutorService by lazy {
+        java.util.concurrent.Executors.newFixedThreadPool(cutoutThreads) { r ->
+            Thread(r, "title-cutout").apply { isDaemon = true }
+        }
+    }
+
     /**
      * Gaussian-like (3x box) blur of a mask's alpha, cached per mask so the cast shadow costs one
      * blur per video frame no matter how many title pixels sample it.
@@ -1568,6 +1577,8 @@ object SubjectMaskMath {
         mask: SubjectMaskFrame,
         overlayRect: NormalizedOverlayRect,
         shadowConfig: SubjectCastShadowConfig? = null,
+        /** False runs the plain single-threaded full scan (reference for tests). */
+        optimize: Boolean = true,
     ) {
         val count = overlayWidth * overlayHeight
         if (overlayWidth <= 0 || overlayHeight <= 0 || basePixels.size < count || outPixels.size < count) {
@@ -1602,10 +1613,80 @@ object SubjectMaskMath {
         val isoAoU = if (isotropic) 0.004f else aoRadU
         val isoAoV = if (isotropic) 0.004f * aspect else aoRadV
 
-        for (y in 0 until overlayHeight) {
+        // Only pixels whose samples can touch the person (cut-out, contact shade or cast
+        // shadow) need the full computation; every other pixel is left exactly as drawn.
+        var minX = Int.MAX_VALUE; var maxX = -1; var minY = Int.MAX_VALUE; var maxY = -1
+        if (optimize) {
+            val mw = mask.width
+            val bytesA = mask.alphaBytes
+            for (my in 0 until mask.height) {
+                val row = my * mw
+                var rowMin = -1
+                var rowMax = -1
+                for (mx in 0 until mw) {
+                    if (bytesA[row + mx].toInt() != 0) {
+                        if (rowMin < 0) rowMin = mx
+                        rowMax = mx
+                    }
+                }
+                if (rowMin >= 0) {
+                    if (rowMin < minX) minX = rowMin
+                    if (rowMax > maxX) maxX = rowMax
+                    if (my < minY) minY = my
+                    maxY = my
+                }
+            }
+        }
+        val texU = 1f / (mask.width - 1).coerceAtLeast(1)
+        val texV = 1f / (mask.height - 1).coerceAtLeast(1)
+        var actU0 = 0f; var actU1 = -1f; var actV0 = 0f; var actV1 = -1f
+        if (optimize && maxX >= 0) {
+            val lo0U = (minX - 2) * texU; val hi0U = (maxX + 2) * texU
+            val lo0V = (minY - 2) * texV; val hi0V = (maxY + 2) * texV
+            actU0 = lo0U; actU1 = hi0U; actV0 = lo0V; actV1 = hi0V
+            if (hasShadow) {
+                val blurTex = if (blurredShadow != null) {
+                    val radius = (shBlurU * mask.width).roundToInt().coerceIn(0, mask.width / 4)
+                    if (radius > 0) 3 * ((radius / 1.73f).roundToInt().coerceAtLeast(1)) + 2 else 2
+                } else 0
+                val sU0: Float; val sU1: Float; val sV0: Float; val sV1: Float
+                if (blurredShadow != null) {
+                    sU0 = lo0U - blurTex * texU + isoOffU; sU1 = hi0U + blurTex * texU + isoOffU
+                    sV0 = lo0V - blurTex * texV + isoOffV; sV1 = hi0V + blurTex * texV + isoOffV
+                } else {
+                    sU0 = lo0U + shOffU - shBlurU; sU1 = hi0U + shOffU + shBlurU
+                    sV0 = lo0V + shOffV - shBlurV; sV1 = hi0V + shOffV + shBlurV
+                }
+                actU0 = minOf(actU0, sU0, lo0U - isoAoU); actU1 = maxOf(actU1, sU1, hi0U + isoAoU)
+                actV0 = minOf(actV0, sV0, lo0V - isoAoV); actV1 = maxOf(actV1, sV1, hi0V + isoAoV)
+            }
+        }
+
+        fun copyRange(rowOffset: Int, x0: Int, x1: Int) {
+            for (x in x0 until x1) {
+                val pixel = basePixels[rowOffset + x]
+                outPixels[rowOffset + x] = if ((pixel ushr 24) == 0) 0 else pixel
+            }
+        }
+
+        fun processRows(yStart: Int, yEnd: Int) {
+        for (y in yStart until yEnd) {
             val v = overlayRect.top + (y + 0.5f) * invH * spanV
             val rowOffset = y * overlayWidth
-            for (x in 0 until overlayWidth) {
+            var xFrom = 0
+            var xTo = overlayWidth
+            if (optimize) {
+                if (actU1 < actU0 || v < actV0 || v > actV1 || spanU <= 0f) {
+                    copyRange(rowOffset, 0, overlayWidth)
+                    continue
+                }
+                val pxPerU = overlayWidth / spanU
+                xFrom = (((actU0 - overlayRect.left) * pxPerU) - 1.5f).toInt().coerceIn(0, overlayWidth)
+                xTo = (((actU1 - overlayRect.left) * pxPerU) + 1.5f).toInt().coerceIn(xFrom, overlayWidth)
+                copyRange(rowOffset, 0, xFrom)
+                copyRange(rowOffset, xTo, overlayWidth)
+            }
+            for (x in xFrom until xTo) {
                 val idx = rowOffset + x
                 val pixel = basePixels[idx]
                 val baseAlpha = (pixel ushr 24) and 0xFF
@@ -1671,6 +1752,21 @@ object SubjectMaskMath {
                 }
             }
         }
+        }
+
+        val workers = cutoutThreads
+        if (!optimize || workers <= 1 || count < 60_000) {
+            processRows(0, overlayHeight)
+            return
+        }
+        val chunks = workers * 2
+        val rowsPer = (overlayHeight + chunks - 1) / chunks
+        val futures = (0 until chunks).mapNotNull { c ->
+            val y0 = c * rowsPer
+            val y1 = minOf(overlayHeight, y0 + rowsPer)
+            if (y0 >= y1) null else cutoutPool.submit { processRows(y0, y1) }
+        }
+        futures.forEach { it.get() }
     }
 }
 
