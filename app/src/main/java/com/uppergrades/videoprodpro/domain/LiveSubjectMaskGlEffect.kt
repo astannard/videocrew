@@ -122,6 +122,7 @@ class LiveSubjectMaskGlEffect(
         startTimeMs = startTimeMs,
         durationMs = durationMs,
         maskHolder = maskHolder,
+        matter = RobustVideoMatter.createOrNull(context),
     )
 }
 
@@ -131,6 +132,8 @@ private class LiveSubjectMaskShaderProgram(
     private val startTimeMs: Long,
     private val durationMs: Long,
     private val maskHolder: LiveSubjectMaskHolder,
+    /** Primary matte source (temporally coherent RVM); ML Kit pipeline below is the fallback. */
+    private val matter: RobustVideoMatter?,
 ) : BaseGlShaderProgram(useHdr, /* texturePoolCapacity = */ 1) {
 
     private val glProgram: GlProgram = try {
@@ -182,6 +185,15 @@ private class LiveSubjectMaskShaderProgram(
     private var readbackBitmap: Bitmap? = null
     private var emptyFramePixels: IntArray? = null
 
+    // Robust Video Matting readback target + recurrent-state continuity
+    private var rvmWidth = 0
+    private var rvmHeight = 0
+    private var rvmTexId = GL_UNSET
+    private var rvmFboId = GL_UNSET
+    private var rvmBuffer: ByteBuffer? = null
+    private var rvmPrevTimeUs = Long.MIN_VALUE
+    private var rvmFailures = 0
+
     // Pass-2 zoomed person-crop readback target (allocated lazily only for full-body shots)
     private var cropWidth = 0
     private var cropHeight = 0
@@ -201,8 +213,9 @@ private class LiveSubjectMaskShaderProgram(
         val windowStartMs = (startTimeMs - 16L).coerceAtLeast(0L)
         val windowEndMs = startTimeMs + durationMs + 160L
         val activeSegmenter = segmenter
+        val activeMatter = matter?.takeIf { rvmFailures < MAX_RVM_FAILURES }
 
-        if (activeSegmenter != null &&
+        if ((activeSegmenter != null || activeMatter != null) &&
             inputWidth > 0 &&
             inputHeight > 0 &&
             timeMs in windowStartMs..windowEndMs
@@ -211,12 +224,16 @@ private class LiveSubjectMaskShaderProgram(
             GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, viewportBuf, 0)
             val prevFbo = fboBindingBuf[0]
             try {
-                extractMaskFromGpuTexture(
-                    inputTexId = inputTexId,
-                    presentationTimeUs = presentationTimeUs,
-                    timeMs = timeMs,
-                    activeSegmenter = activeSegmenter,
-                )
+                val matted = activeMatter != null &&
+                    extractMatteWithRvm(inputTexId, presentationTimeUs, timeMs, activeMatter)
+                if (!matted && activeSegmenter != null) {
+                    extractMaskFromGpuTexture(
+                        inputTexId = inputTexId,
+                        presentationTimeUs = presentationTimeUs,
+                        timeMs = timeMs,
+                        activeSegmenter = activeSegmenter,
+                    )
+                }
             } catch (t: Throwable) {
                 Log.w(TAG, "Live GPU subject mask failed at ${timeMs}ms; skipping frame", t)
             } finally {
@@ -239,6 +256,97 @@ private class LiveSubjectMaskShaderProgram(
         } catch (e: GlUtil.GlException) {
             throw VideoFrameProcessingException.from(e, presentationTimeUs)
         }
+    }
+
+    /**
+     * Robust Video Matting path: one recurrent inference per frame on a ≤960 px upright readback.
+     * Returns false (caller falls back to ML Kit) if the model fails on this frame.
+     */
+    private fun extractMatteWithRvm(
+        inputTexId: Int,
+        presentationTimeUs: Long,
+        timeMs: Long,
+        activeMatter: RobustVideoMatter,
+    ): Boolean {
+        val (w, h) = computeMaskDimensions(
+            inputWidth,
+            inputHeight,
+            RobustVideoMatter.INPUT_MAX_DIMENSION_PX,
+        )
+        ensureRvmTarget(w, h)
+        val buffer = rvmBuffer ?: return false
+        renderTexToBuffer(inputTexId, rvmFboId, rvmWidth, rvmHeight, fullCropUv, buffer)
+
+        // Recurrent memory is only valid across consecutive frames (seek / intro boundary → reset)
+        val contiguous = rvmPrevTimeUs != Long.MIN_VALUE &&
+            presentationTimeUs > rvmPrevTimeUs &&
+            presentationTimeUs - rvmPrevTimeUs <= MAX_STABILIZE_GAP_US
+        if (!contiguous) activeMatter.reset()
+        buffer.rewind()
+        val alpha = activeMatter.process(buffer, rvmWidth, rvmHeight)
+        if (alpha == null) {
+            rvmFailures++
+            rvmPrevTimeUs = Long.MIN_VALUE
+            return false
+        }
+        rvmPrevTimeUs = presentationTimeUs
+        val bytes = ByteArray(alpha.size) { (alpha[it] * 255f).roundToInt().coerceIn(0, 255).toByte() }
+        maskHolder.put(
+            presentationTimeUs = presentationTimeUs,
+            mask = SubjectMaskFrame(width = rvmWidth, height = rvmHeight, alphaBytes = bytes),
+        )
+        processedFrameCount++
+        if (processedFrameCount == 1 || processedFrameCount % 30 == 0) {
+            Log.d(TAG, "RVM matte t=${timeMs}ms ${rvmWidth}x$rvmHeight")
+        }
+        return true
+    }
+
+    private fun renderTexToBuffer(
+        inputTexId: Int,
+        fboId: Int,
+        width: Int,
+        height: Int,
+        cropUv: FloatArray,
+        buffer: ByteBuffer,
+    ) {
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
+        GLES20.glViewport(0, 0, width, height)
+        glProgram.use()
+        glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
+        glProgram.setFloatUniform("uFlipY", 1f)
+        glProgram.setFloatUniform("uEncodeSrgb", if (useHdr) 1f else 0f)
+        glProgram.setFloatsUniform("uCropUv", cropUv)
+        glProgram.bindAttributesAndUniforms()
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        buffer.rewind()
+        GLES20.glReadPixels(0, 0, width, height, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
+        GlUtil.checkGlError()
+        buffer.rewind()
+    }
+
+    private fun ensureRvmTarget(targetW: Int, targetH: Int) {
+        if (rvmFboId != GL_UNSET && rvmWidth == targetW && rvmHeight == targetH) return
+        releaseRvmTarget()
+        rvmTexId = GlUtil.createTexture(targetW, targetH, /* useHighPrecisionColorComponents = */ false)
+        rvmFboId = GlUtil.createFboForTexture(rvmTexId)
+        rvmWidth = targetW
+        rvmHeight = targetH
+        rvmBuffer = ByteBuffer.allocateDirect(targetW * targetH * 4).order(ByteOrder.nativeOrder())
+    }
+
+    private fun releaseRvmTarget() {
+        if (rvmFboId != GL_UNSET) {
+            runCatching { GlUtil.deleteFbo(rvmFboId) }
+            rvmFboId = GL_UNSET
+        }
+        if (rvmTexId != GL_UNSET) {
+            runCatching { GlUtil.deleteTexture(rvmTexId) }
+            rvmTexId = GL_UNSET
+        }
+        rvmBuffer = null
+        rvmWidth = 0
+        rvmHeight = 0
     }
 
     private fun extractMaskFromGpuTexture(
@@ -548,8 +656,10 @@ private class LiveSubjectMaskShaderProgram(
         super.release()
         releaseReadbackTarget()
         releaseCropTarget()
+        releaseRvmTarget()
         runCatching { glProgram.delete() }
         runCatching { segmenter?.close() }
+        runCatching { matter?.close() }
     }
 
     companion object {
@@ -557,6 +667,8 @@ private class LiveSubjectMaskShaderProgram(
         private const val GL_UNSET = -1
         /** Frames further apart than this (seek / intro clip boundary) restart stabilisation. */
         private const val MAX_STABILIZE_GAP_US = 100_000L
+        /** After this many failed RVM frames, use ML Kit for the rest of the export. */
+        private const val MAX_RVM_FAILURES = 3
 
         private fun computeMaskDimensions(videoW: Int, videoH: Int, maxDim: Int): Pair<Int, Int> {
             val longest = max(videoW, videoH).coerceAtLeast(1)
