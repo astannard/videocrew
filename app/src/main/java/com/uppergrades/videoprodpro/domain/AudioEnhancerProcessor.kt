@@ -84,6 +84,169 @@ class BiquadHighPassFilter(
 }
 
 /**
+ * General-purpose 2nd-order biquad filter (low-pass or peaking EQ) used by [VoiceIsolationFilter]
+ * for studio vocal-band shaping (taming harsh room hiss above 7.5 kHz + gentle 2.8 kHz presence).
+ */
+class BiquadFilter private constructor(
+    private val b0: Double,
+    private val b1: Double,
+    private val b2: Double,
+    private val a1: Double,
+    private val a2: Double,
+    channelCount: Int,
+) {
+    private val x1 = DoubleArray(channelCount.coerceAtLeast(1))
+    private val x2 = DoubleArray(channelCount.coerceAtLeast(1))
+    private val y1 = DoubleArray(channelCount.coerceAtLeast(1))
+    private val y2 = DoubleArray(channelCount.coerceAtLeast(1))
+
+    fun processSample(channel: Int, x: Double): Double {
+        val ch = channel.coerceIn(0, x1.lastIndex)
+        val y = b0 * x + b1 * x1[ch] + b2 * x2[ch] - a1 * y1[ch] - a2 * y2[ch]
+        x2[ch] = x1[ch]
+        x1[ch] = x
+        y2[ch] = y1[ch]
+        y1[ch] = y
+        return y
+    }
+
+    fun reset() {
+        x1.fill(0.0)
+        x2.fill(0.0)
+        y1.fill(0.0)
+        y2.fill(0.0)
+    }
+
+    companion object {
+        fun lowPass(
+            cutoffHz: Double,
+            sampleRateHz: Int,
+            channelCount: Int,
+        ): BiquadFilter {
+            val sr = sampleRateHz.coerceAtLeast(8_000).toDouble()
+            val fc = cutoffHz.coerceIn(200.0, sr * 0.45)
+            val omega = 2.0 * PI * fc / sr
+            val cosW = cos(omega)
+            val sinW = sin(omega)
+            val q = 0.7071067811865476
+            val alpha = sinW / (2.0 * q)
+            val a0 = 1.0 + alpha
+            return BiquadFilter(
+                b0 = ((1.0 - cosW) / 2.0) / a0,
+                b1 = (1.0 - cosW) / a0,
+                b2 = ((1.0 - cosW) / 2.0) / a0,
+                a1 = (-2.0 * cosW) / a0,
+                a2 = (1.0 - alpha) / a0,
+                channelCount = channelCount,
+            )
+        }
+
+        fun peakingEq(
+            centerHz: Double,
+            q: Double,
+            gainDb: Double,
+            sampleRateHz: Int,
+            channelCount: Int,
+        ): BiquadFilter {
+            val sr = sampleRateHz.coerceAtLeast(8_000).toDouble()
+            val fc = centerHz.coerceIn(100.0, sr * 0.45)
+            val a = Math.pow(10.0, gainDb / 40.0)
+            val omega = 2.0 * PI * fc / sr
+            val cosW = cos(omega)
+            val sinW = sin(omega)
+            val alpha = sinW / (2.0 * q.coerceAtLeast(0.2))
+            val a0 = 1.0 + alpha / a
+            return BiquadFilter(
+                b0 = (1.0 + alpha * a) / a0,
+                b1 = (-2.0 * cosW) / a0,
+                b2 = (1.0 - alpha * a) / a0,
+                a1 = (-2.0 * cosW) / a0,
+                a2 = (1.0 - alpha / a) / a0,
+                channelCount = channelCount,
+            )
+        }
+    }
+}
+
+/**
+ * Pure-JVM **Voice Isolation & Room De-Noise** DSP stage:
+ * 1. Vocal-band shaping: 100 Hz high-pass (kills AC/fridge hum), 7.5 kHz low-pass (tames room hiss),
+ *    and +2.5 dB vocal presence EQ around 2.8 kHz.
+ * 2. Smooth adaptive soft downward expander that gently pushes low-level background TV / room noise
+ *    down by ~15 dB between spoken words while keeping speech completely natural (zero hard chop).
+ */
+class VoiceIsolationFilter(
+    sampleRateHz: Int,
+    channelCount: Int,
+    referenceSpeechRms: Float = 0f,
+) {
+    private val sr = sampleRateHz.coerceAtLeast(8_000).toDouble()
+    private val hpf = BiquadHighPassFilter(
+        cutoffHz = 100.0,
+        sampleRateHz = sampleRateHz,
+        channelCount = channelCount,
+    )
+    private val lpf = BiquadFilter.lowPass(
+        cutoffHz = 7_500.0,
+        sampleRateHz = sampleRateHz,
+        channelCount = channelCount,
+    )
+    private val presenceEq = BiquadFilter.peakingEq(
+        centerHz = 2_800.0,
+        q = 0.90,
+        gainDb = 2.5,
+        sampleRateHz = sampleRateHz,
+        channelCount = channelCount,
+    )
+
+    private val threshold: Double = if (referenceSpeechRms > ClipAudioAnalyzer.SILENCE_FLOOR_RMS) {
+        (referenceSpeechRms.toDouble() * 0.22).coerceIn(0.012, 0.055)
+    } else {
+        0.022
+    }
+    private val floorGain = 0.18 // ~ -15 dB smooth room-noise reduction between syllables
+    private val envAttackCoeff = (1.0 / (sr * 0.006)).coerceIn(0.0005, 0.5)
+    private val envReleaseCoeff = (1.0 / (sr * 0.115)).coerceIn(0.00005, 0.1)
+    private val gainAttackCoeff = (1.0 / (sr * 0.005)).coerceIn(0.0005, 0.5)
+    private val gainReleaseCoeff = (1.0 / (sr * 0.095)).coerceIn(0.00005, 0.1)
+
+    private var envelope = 0.0
+    private var currentGain = 1.0
+
+    /** Computes the shared per-frame vocal-gate gain from the frame's peak/average absolute amplitude. */
+    fun updateFrameExpanderGain(frameAbsLevel: Double): Double {
+        val envCoeff = if (frameAbsLevel > envelope) envAttackCoeff else envReleaseCoeff
+        envelope += (frameAbsLevel - envelope) * envCoeff
+
+        val targetGain = if (envelope >= threshold) {
+            1.0
+        } else {
+            val ratio = (envelope / threshold).coerceIn(0.0, 1.0)
+            // Soft quadratic downward expansion down to floorGain
+            floorGain + (1.0 - floorGain) * (ratio * ratio)
+        }
+        val gCoeff = if (targetGain > currentGain) gainAttackCoeff else gainReleaseCoeff
+        currentGain += (targetGain - currentGain) * gCoeff
+        return currentGain.coerceIn(floorGain, 1.0)
+    }
+
+    /** Shapes one channel's sample through vocal-band EQ (HPF + LPF + presence). */
+    fun processEqSample(channel: Int, sample: Double): Double {
+        val hp = hpf.processSample(channel, sample)
+        val lp = lpf.processSample(channel, hp)
+        return presenceEq.processSample(channel, lp)
+    }
+
+    fun reset() {
+        hpf.reset()
+        lpf.reset()
+        presenceEq.reset()
+        envelope = 0.0
+        currentGain = 1.0
+    }
+}
+
+/**
  * Analyzes per-clip active-speech loudness and provides pure JVM-testable audio polish helpers
  * (loudness gain calculation, soft-knee limiter, boundary micro-fades, and music ducking curves).
  */
@@ -148,6 +311,29 @@ object ClipAudioAnalyzer {
             }
         }
         return gain.coerceIn(0.0, 1.0)
+    }
+
+    /**
+     * Computes smooth **Quiet Lead-In** attenuation for empty-room / walk-in frames prior to
+     * [quietLeadInEndMs] (the speaker's first spoken word). Holds ambient TV/room noise down at
+     * [duckFloorLinear] (`-26 dB`), then raised-cosine ramps smoothly to `1.0` over [rampMs]
+     * finishing right before speech starts so the first consonant is never clipped.
+     */
+    fun computeQuietLeadInGain(
+        timeMs: Double,
+        quietLeadInEndMs: Long,
+        duckFloorLinear: Double = 0.05,
+        rampMs: Double = 140.0,
+    ): Double {
+        if (quietLeadInEndMs <= 200L) return 1.0
+        val endMs = quietLeadInEndMs.toDouble()
+        if (timeMs >= endMs) return 1.0
+        val safeRamp = rampMs.coerceIn(40.0, endMs * 0.5)
+        val rampStartMs = (endMs - safeRamp).coerceAtLeast(0.0)
+        if (timeMs <= rampStartMs) return duckFloorLinear.coerceIn(0.0, 1.0)
+        val t = ((timeMs - rampStartMs) / safeRamp).coerceIn(0.0, 1.0)
+        val smooth = 0.5 - 0.5 * cos(PI * t)
+        return (duckFloorLinear + (1.0 - duckFloorLinear) * smooth).coerceIn(0.0, 1.0)
     }
 
     /**
@@ -334,36 +520,57 @@ object ClipAudioAnalyzer {
 /**
  * Per-clip Media3 [AudioProcessor] that applies:
  * 1. Optional 85 Hz 2nd-order Butterworth high-pass filter (outdoor wind & rumble reduction)
- * 2. Per-clip loudness matching gain + smooth soft-knee peak limiter
- * 3. Smooth 30 ms fade-in & fade-out at clip boundaries to eliminate jump-cut audio clicks.
+ * 2. Optional **Voice Isolation & Room De-Noise** (vocal-band EQ + smooth downward noise expander)
+ * 3. Optional **Quiet Lead-In** attenuation before the speaker's first word (silences room/TV noise
+ *    during walk-in hooks while letting composition-level 3D SFX & music stay crisp)
+ * 4. Per-clip loudness matching gain + smooth soft-knee peak limiter
+ * 5. Smooth 30 ms fade-in & fade-out at clip boundaries to eliminate jump-cut audio clicks.
  */
 @OptIn(UnstableApi::class)
 class ClipAudioEnhancerProcessor(
     private val gainLinear: Float = 1.0f,
     private val enableWindFilter85Hz: Boolean = false,
+    private val enableVoiceIsolation: Boolean = false,
+    private val referenceSpeechRms: Float = 0f,
+    private val quietLeadInEndMs: Long = 0L,
     private val clipDurationMs: Long = 0L,
     private val microFadeMs: Long = ClipAudioAnalyzer.DEFAULT_MICRO_FADE_MS,
 ) : BaseAudioProcessor() {
 
     private var hpf: BiquadHighPassFilter? = null
+    private var voiceIsolation: VoiceIsolationFilter? = null
     private var processedFrames: Long = 0L
     private var totalExpectedFrames: Long = 0L
     private var fadeFrames: Long = 0L
+    private var frameScratch: DoubleArray = DoubleArray(2)
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw UnhandledAudioFormatException(inputAudioFormat)
         }
         val active = enableWindFilter85Hz ||
+            enableVoiceIsolation ||
+            quietLeadInEndMs > 200L ||
             kotlin.math.abs(gainLinear - 1.0f) > 0.015f ||
             microFadeMs > 0L
         if (!active) return AudioFormat.NOT_SET
 
-        hpf = if (enableWindFilter85Hz) {
+        val chCount = inputAudioFormat.channelCount.coerceAtLeast(1)
+        frameScratch = DoubleArray(chCount)
+        hpf = if (enableWindFilter85Hz && !enableVoiceIsolation) {
             BiquadHighPassFilter(
                 cutoffHz = ClipAudioAnalyzer.WIND_FILTER_CUTOFF_HZ,
                 sampleRateHz = inputAudioFormat.sampleRate,
-                channelCount = inputAudioFormat.channelCount,
+                channelCount = chCount,
+            )
+        } else {
+            null
+        }
+        voiceIsolation = if (enableVoiceIsolation) {
+            VoiceIsolationFilter(
+                sampleRateHz = inputAudioFormat.sampleRate,
+                channelCount = chCount,
+                referenceSpeechRms = referenceSpeechRms,
             )
         } else {
             null
@@ -383,11 +590,15 @@ class ClipAudioEnhancerProcessor(
         if (remaining == 0) return
 
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+        val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8_000).toDouble()
         val outBuf = replaceOutputBuffer(remaining)
         val bytesPerFrame = channels * 2
         val frameCount = remaining / bytesPerFrame
         val gain = gainLinear.toDouble()
         val filter = hpf
+        val iso = voiceIsolation
+        val leadInEnd = quietLeadInEndMs
+        val scratch = frameScratch
 
         for (f in 0 until frameCount) {
             val fade = ClipAudioAnalyzer.computeMicroFadeGain(
@@ -395,12 +606,39 @@ class ClipAudioEnhancerProcessor(
                 totalFrames = totalExpectedFrames,
                 fadeFrames = fadeFrames,
             )
-            for (ch in 0 until channels) {
-                val raw = inputBuffer.short.toDouble() / 32768.0
-                val filtered = filter?.processSample(ch, raw) ?: raw
-                val boosted = ClipAudioAnalyzer.softLimit(filtered * gain) * fade
-                val outSample = (boosted * 32767.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                outBuf.putShort(outSample.toShort())
+            val leadInGain = if (leadInEnd > 200L) {
+                val timeMs = (processedFrames.toDouble() * 1000.0) / sampleRate
+                ClipAudioAnalyzer.computeQuietLeadInGain(timeMs, leadInEnd)
+            } else {
+                1.0
+            }
+
+            if (iso != null) {
+                var absSum = 0.0
+                for (ch in 0 until channels) {
+                    val raw = inputBuffer.short.toDouble() / 32768.0
+                    val eq = iso.processEqSample(ch, raw)
+                    scratch[ch] = eq
+                    absSum += kotlin.math.abs(eq)
+                }
+                val expGain = iso.updateFrameExpanderGain(absSum / channels.toDouble())
+                val combinedEnv = expGain * leadInGain * fade
+                for (ch in 0 until channels) {
+                    val boosted = ClipAudioAnalyzer.softLimit(scratch[ch] * gain) * combinedEnv
+                    val outSample = (boosted * 32767.0).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    outBuf.putShort(outSample.toShort())
+                }
+            } else {
+                val combinedEnv = leadInGain * fade
+                for (ch in 0 until channels) {
+                    val raw = inputBuffer.short.toDouble() / 32768.0
+                    val filtered = filter?.processSample(ch, raw) ?: raw
+                    val boosted = ClipAudioAnalyzer.softLimit(filtered * gain) * combinedEnv
+                    val outSample = (boosted * 32767.0).toInt()
+                        .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    outBuf.putShort(outSample.toShort())
+                }
             }
             processedFrames++
         }
@@ -414,11 +652,13 @@ class ClipAudioEnhancerProcessor(
 
     override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
         hpf?.reset()
+        voiceIsolation?.reset()
         processedFrames = 0L
     }
 
     override fun onReset() {
         hpf = null
+        voiceIsolation = null
         processedFrames = 0L
     }
 }

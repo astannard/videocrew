@@ -327,4 +327,297 @@ class SubjectMaskMathTest {
         assertTrue(behindSummary.hasProPolish)
         assertEquals(listOf("Opening Hook Title (3D Behind Person)"), behindSummary.enabledFeatures)
     }
+
+    @Test
+    fun fuseWithEmptyRoomBackgroundBailsOutInWindyOutdoorScenesToPreventHaloBlobs() {
+        // 20x10 outdoor scene: lower half is static dirt ground (keeps median diff low),
+        // upper ~30% has swaying trees/sunlit leaves (pushes 85th-percentile bg diff > 22).
+        // A faint ML Kit halo (0.15f) around the speaker must NOT be inflated into a foreground blob.
+        val w = 20
+        val h = 10
+        val staticDirt = 0xFF5A4A3A.toInt()
+        val treeBg = 0xFF2E4028.toInt()
+        val swayedBrightSky = 0xFFC8E0F4.toInt()
+        val personBlue = 0xFF2860A8.toInt()
+
+        val bgRgb = IntArray(w * h) { idx ->
+            val y = idx / w
+            if (y < 4) treeBg else staticDirt
+        }
+        val frameRgb = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 3..8 && x in 8..11 -> personBlue
+                y < 4 -> swayedBrightSky // outdoor wind/sunlight shift in upper background
+                else -> staticDirt
+            }
+        }
+        val mlConf = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 3..8 && x in 8..11 -> 0.92f
+                y == 3 && (x == 7 || x == 12) -> 0.15f // faint halo next to swaying foliage
+                else -> 0.01f
+            }
+        }
+
+        val fused = SubjectMaskMath.fuseWithEmptyRoomBackground(
+            confidence = mlConf,
+            frameRgb = frameRgb,
+            backgroundRgb = bgRgb,
+            width = w,
+            height = h,
+        )
+        // Halo pixel beside person must stay at 0.15f (never inflated by swaying outdoor background)
+        assertEquals(0.15f, fused[3 * w + 7], 0.001f)
+        assertEquals(0.15f, fused[3 * w + 12], 0.001f)
+    }
+
+    @Test
+    fun emptyRoomBackgroundModelAndGeodesicBfsRescueCapAndTrousersWhileIgnoringWindAndShadows() {
+        val w = 24
+        val h = 24
+        val brightSky = 0xFFD2E0F0.toInt()
+        val darkTwig = 0xFF2D3A24.toInt()
+        val sunlitMoss = 0xFF788C50.toInt()
+        val mossShadow = 0xFF4E5B34.toInt() // ~65% brightness darkened moss (cast shadow)
+        val oliveCap = 0xFF48523A.toInt()
+        val jacketBlue = 0xFF2D5FA5.toInt()
+        val darkTrousers = 0xFF181E30.toInt()
+
+        fun makeEmptyFrame(swayState: Boolean): IntArray = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y < 8 && (x <= 5 || x >= 18) -> if (swayState) darkTwig else brightSky
+                y < 8 -> brightSky
+                else -> sunlitMoss
+            }
+        }
+
+        val bgModel = EmptyRoomBackgroundModel()
+        bgModel.addEmptyFrame(makeEmptyFrame(false), w, h)
+        bgModel.addEmptyFrame(makeEmptyFrame(true), w, h)
+        bgModel.addEmptyFrame(makeEmptyFrame(false), w, h)
+
+        val meanRgb = bgModel.readyMeanRgb(w, h)
+        val maxDev = bgModel.readyMaxDev(w, h)
+        assertNotNull(meanRgb)
+        assertNotNull(maxDev)
+
+        val frameRgb = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 3..5 && x in 10..13 -> oliveCap
+                y in 6..13 && x in 9..14 -> jacketBlue
+                y in 14..21 && x in 10..13 -> darkTrousers
+                y in 18..21 && x in 14..16 -> mossShadow
+                y < 8 && (x <= 5 || x >= 18) -> darkTwig // wind sway active
+                y < 8 -> brightSky
+                else -> sunlitMoss
+            }
+        }
+        val mlConf = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 6..13 && x in 9..14 -> 0.92f // ML Kit detects torso/head solidly
+                y == 4 && x == 5 -> 0.14f // faint halo next to swaying foliage
+                else -> 0.01f // ML Kit drops olive cap & dark trousers
+            }
+        }
+
+        val fused = SubjectMaskMath.fuseWithEmptyRoomBackground(
+            confidence = mlConf,
+            frameRgb = frameRgb,
+            backgroundRgb = meanRgb,
+            width = w,
+            height = h,
+            backgroundMaxDev = maxDev,
+        )
+
+        // Cap above head and dark trousers below torso must be rescued cleanly
+        assertTrue("Expected olive cap rescued > 0.80, got ${fused[4 * w + 11]}", fused[4 * w + 11] > 0.80f)
+        assertTrue("Expected dark trousers rescued > 0.80, got ${fused[18 * w + 11]}", fused[18 * w + 11] > 0.80f)
+        // Cast ground shadow beside trousers must NOT be pulled into foreground
+        assertTrue("Expected cast shadow rejected < 0.10, got ${fused[19 * w + 15]}", fused[19 * w + 15] < 0.10f)
+        // Swaying outdoor foliage and faint halo beside it must NOT inflate
+        assertTrue("Expected swaying twig < 0.10, got ${fused[4 * w + 3]}", fused[4 * w + 3] < 0.10f)
+        assertTrue("Expected halo beside swaying twig <= 0.15, got ${fused[4 * w + 5]}", fused[4 * w + 5] <= 0.15f)
+    }
+
+    @Test
+    fun liveSubjectMaskHolderReturnsExactNearestAndEvictsOldest() {
+        val holder = LiveSubjectMaskHolder(maxEntries = 3)
+        assertFalse(holder.hasProducedMasks())
+
+        val f0 = SubjectMaskFrame(1, 1, byteArrayOf(10))
+        val f1 = SubjectMaskFrame(1, 1, byteArrayOf(20))
+        val f2 = SubjectMaskFrame(1, 1, byteArrayOf(30))
+        val f3 = SubjectMaskFrame(1, 1, byteArrayOf(40))
+
+        holder.put(0L, f0)
+        holder.put(33_333L, f1)
+        holder.put(66_666L, f2)
+        assertTrue(holder.hasProducedMasks())
+
+        assertEquals(f1, holder.get(33_333L))
+        assertEquals(f1, holder.get(35_000L))
+        assertEquals(f2, holder.get(150_000L)) // within 100ms fallback tolerance
+        assertEquals(null, holder.get(300_000L)) // beyond fallback tolerance
+
+        holder.put(100_000L, f3)
+        assertEquals(f1, holder.get(0L)) // 0L evicted; falls back within 100ms to f1 (33_333L)
+        assertEquals(null, holder.get(0L, toleranceUs = 10_000L).takeIf { it == f0 })
+        assertEquals(f3, holder.get(100_000L))
+    }
+
+    @Test
+    fun fuseWithEmptyRoomBackgroundRejectsDeepSunlitDirtShadowWithoutAbortingCapRescue() {
+        // Reproduces outdoor direct-sunlight full-body shot:
+        // Speaker's boots touch a huge deep cast shadow on bright sunlit dirt (diffFromBg ~105).
+        // Previously, d >= 72 bypassed shadow rejection, flooded the dirt shadow, hit the BFS
+        // safety ceiling, and reverted ALL of BFS including the speaker's baseball cap!
+        val w = 32
+        val h = 40
+        val brightSky = 0xFF8CC3F0.toInt()
+        val sunlitDirt = 0xFFA58A70.toInt()
+        val deepDirtShadow = 0xFF4B3E32.toInt() // ~45% darkened sunlit dirt (diffFromBg ~105!)
+        val khakiCap = 0xFF827D6E.toInt()
+        val jacketBlue = 0xFF2D5FA5.toInt()
+        val darkTrousers = 0xFF181E30.toInt()
+
+        val emptyFrame = IntArray(w * h) { idx ->
+            if (idx / w < 14) brightSky else sunlitDirt
+        }
+        val bgModel = EmptyRoomBackgroundModel()
+        bgModel.addEmptyFrame(emptyFrame, w, h)
+        bgModel.addEmptyFrame(emptyFrame, w, h)
+
+        val frameRgb = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 4..6 && x in 13..18 -> khakiCap
+                y in 7..15 && x in 12..19 -> jacketBlue
+                y in 16..22 && x in 13..18 -> darkTrousers
+                // Huge deep cast shadow touching boots and spreading across the bottom sunlit dirt
+                y in 23..39 && x in 6..26 -> deepDirtShadow
+                y < 14 -> brightSky
+                else -> sunlitDirt
+            }
+        }
+        val mlConf = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 7..15 && x in 12..19 -> 0.92f // ML Kit detects face + jacket solidly
+                else -> 0.01f // ML Kit drops khaki cap & dark trousers
+            }
+        }
+
+        val fused = SubjectMaskMath.fuseWithEmptyRoomBackground(
+            confidence = mlConf,
+            frameRgb = frameRgb,
+            backgroundRgb = bgModel.readyMeanRgb(w, h),
+            width = w,
+            height = h,
+            backgroundMaxDev = bgModel.readyMaxDev(w, h),
+        )
+
+        // Khaki cap above head & dark trousers below jacket must BOTH be rescued cleanly
+        assertTrue("Expected khaki cap rescued > 0.85, got ${fused[5 * w + 15]}", fused[5 * w + 15] > 0.85f)
+        assertTrue("Expected dark trousers rescued > 0.80, got ${fused[19 * w + 15]}", fused[19 * w + 15] > 0.80f)
+        // Deep sunlit dirt shadow touching boots must be cleanly rejected (< 0.10)
+        assertTrue("Expected deep dirt shadow rejected < 0.10, got ${fused[26 * w + 15]}", fused[26 * w + 15] < 0.10f)
+    }
+
+    @Test
+    fun fuseWithEmptyRoomBackgroundCompensatesOutdoorMultiplicativeAutoExposure() {
+        val w = 24
+        val h = 24
+        val emptySky = 0xFFA0BED6.toInt()
+        val emptyDirt = 0xFF6E5A46.toInt()
+        // Camera auto-exposure boosts frame brightness by ~18% when dark clothing enters frame
+        val shiftedSky = 0xFFBDE0FC.toInt()
+        val shiftedDirt = 0xFF826A53.toInt()
+        val khakiCap = 0xFF706B5A.toInt()
+        val jacketBlue = 0xFF285AA0.toInt()
+
+        val emptyFrame = IntArray(w * h) { idx -> if (idx / w < 10) emptySky else emptyDirt }
+        val bgModel = EmptyRoomBackgroundModel()
+        bgModel.addEmptyFrame(emptyFrame, w, h)
+        bgModel.addEmptyFrame(emptyFrame, w, h)
+
+        val frameRgb = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                y in 3..5 && x in 10..13 -> khakiCap
+                y in 6..15 && x in 9..14 -> jacketBlue
+                y < 10 -> shiftedSky
+                else -> shiftedDirt
+            }
+        }
+        val mlConf = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (y in 6..15 && x in 9..14) 0.92f else 0.01f
+        }
+
+        val fused = SubjectMaskMath.fuseWithEmptyRoomBackground(
+            confidence = mlConf,
+            frameRgb = frameRgb,
+            backgroundRgb = bgModel.readyMeanRgb(w, h),
+            width = w,
+            height = h,
+            backgroundMaxDev = bgModel.readyMaxDev(w, h),
+        )
+        assertTrue("Expected cap rescued under +18% AE shift, got ${fused[4 * w + 11]}", fused[4 * w + 11] > 0.80f)
+        assertTrue("Expected shifted sky stays bg, got ${fused[2 * w + 2]}", fused[2 * w + 2] < 0.05f)
+    }
+
+    @Test
+    fun computePersonCropBoxAndMergeZoomedConfidenceSharpenDistantSubjectWithoutSeams() {
+        val w = 100
+        val h = 160
+        // Distant full-body person in center (x=36..64, y=40..100 -> ~10.5% area)
+        val fullConf = FloatArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            if (x in 36..64 && y in 40..100) 0.80f else 0.01f
+        }
+
+        val cropBox = SubjectMaskMath.computePersonCropBox(fullConf, w, h)
+        assertNotNull("Expected Pass-2 crop box for distant person", cropBox)
+        // Must include generous headroom above y=40 for caps/hats
+        assertTrue("Expected headroom above head (top < 25), got ${cropBox!!.topPx}", cropBox.topPx < 25)
+        assertTrue("Expected crop right > 64", cropBox.rightPx > 64)
+
+        // Simulate Pass-2 zoomed segmentation discovering the cap directly above head
+        val cropW = 64
+        val cropH = 96
+        val cropConf = FloatArray(cropW * cropH) { idx ->
+            val cx = idx % cropW
+            val cy = idx / cropW
+            if (cx in 18..46 && cy in 12..82) 0.96f else 0.0f
+        }
+        val merged = SubjectMaskMath.mergeZoomedCropConfidence(
+            fullConfidence = fullConf,
+            fullWidth = w,
+            fullHeight = h,
+            cropBox = cropBox,
+            cropConfidence = cropConf,
+            cropWidth = cropW,
+            cropHeight = cropH,
+        )
+        // Center of newly detected cap region above y=40 is now solid foreground
+        val capProbeY = (cropBox.topPx + cropBox.heightPx * 0.25f).toInt()
+        assertTrue("Expected Pass-2 cap pixels merged > 0.90, got ${merged[capProbeY * w + 50]}", merged[capProbeY * w + 50] > 0.90f)
+        // Outside crop box remains untouched
+        assertEquals(0.01f, merged[2 * w + 2], 0.0001f)
+    }
 }

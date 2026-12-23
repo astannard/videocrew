@@ -29,6 +29,8 @@ import com.uppergrades.videoprodpro.data.MusicTrack
 import com.uppergrades.videoprodpro.data.OutroClip
 import com.uppergrades.videoprodpro.data.PreferencesRepository
 import com.uppergrades.videoprodpro.data.SceneRepository
+import com.uppergrades.videoprodpro.domain.CaptionPosition
+import com.uppergrades.videoprodpro.domain.CaptionStyle
 import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
@@ -62,7 +64,11 @@ data class VideoAssemblyRequest(
     val musicVolume: Float,
     val matchAudioLoudness: Boolean,
     val windFilterEnabled: Boolean,
+    val voiceIsolationEnabled: Boolean = false,
+    val quietLeadInEnabled: Boolean = true,
     val burnCaptions: Boolean,
+    val captionStyle: CaptionStyle = CaptionStyle.BOLD_POP,
+    val captionPosition: CaptionPosition = CaptionPosition.SOCIAL_SAFE,
     val hookTitle: HookTitleConfig,
     val exportSrt: Boolean,
     val hasStudioPolishPro: Boolean,
@@ -142,7 +148,11 @@ class VideoAssemblyCoordinator(
                     musicVolume = request.musicVolume,
                     matchAudioLoudness = request.matchAudioLoudness,
                     windFilterEnabled = request.windFilterEnabled,
+                    voiceIsolationEnabled = request.voiceIsolationEnabled,
+                    quietLeadInEnabled = request.quietLeadInEnabled,
                     burnCaptions = request.burnCaptions,
+                    captionStyle = request.captionStyle,
+                    captionPosition = request.captionPosition,
                     hookTitle = request.hookTitle,
                     exportSrt = request.exportSrt,
                     onProgress = { p ->

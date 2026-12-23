@@ -40,6 +40,9 @@ import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.AiScriptRequest
 import com.uppergrades.videoprodpro.domain.AiScriptService
 import com.uppergrades.videoprodpro.domain.AiTone
+import com.uppergrades.videoprodpro.domain.CaptionExportMode
+import com.uppergrades.videoprodpro.domain.CaptionPosition
+import com.uppergrades.videoprodpro.domain.CaptionStyle
 import com.uppergrades.videoprodpro.domain.ClipAudioEnvelope
 import com.uppergrades.videoprodpro.domain.ClipSilenceTrimmer
 import com.uppergrades.videoprodpro.domain.CutTightness
@@ -67,6 +70,7 @@ import com.uppergrades.videoprodpro.domain.ShotColorMatcher
 import com.uppergrades.videoprodpro.domain.ShotColorProfile
 import com.uppergrades.videoprodpro.domain.ShotSplitMergeHelper
 import com.uppergrades.videoprodpro.domain.SubjectMaskExtractor
+import com.uppergrades.videoprodpro.domain.SubtitleGenerator
 import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
 import com.uppergrades.videoprodpro.domain.TransitionVarietyReport
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
@@ -146,7 +150,12 @@ sealed interface SceneAssemblyUiState {
         val musicVolume: Float = 0.25f,
         val matchAudioLoudness: Boolean = true,
         val windFilterEnabled: Boolean = false,
+        val voiceIsolationEnabled: Boolean = false,
+        val quietLeadInEnabled: Boolean = true,
         val burnCaptions: Boolean = false,
+        val exportCaptionFile: Boolean = false,
+        val captionStyle: CaptionStyle = CaptionStyle.BOLD_POP,
+        val captionPosition: CaptionPosition = CaptionPosition.SOCIAL_SAFE,
         val hookTitle: HookTitleConfig = HookTitleConfig(),
         val detectedHorizonLines: List<DetectedHorizontalLine> = emptyList(),
         val isDetectingHorizonLines: Boolean = false,
@@ -155,6 +164,13 @@ sealed interface SceneAssemblyUiState {
         val isDetectingWalkOut: Boolean = false,
         val showProPolishExportPrompt: Boolean = false,
     ) : SceneAssemblyUiState {
+        val captionExportMode: CaptionExportMode
+            get() = when {
+                burnCaptions -> CaptionExportMode.BURNED_AND_FILE
+                exportCaptionFile -> CaptionExportMode.FILE_ONLY
+                else -> CaptionExportMode.OFF
+            }
+
         val proPolishSummary: com.uppergrades.videoprodpro.billing.AssemblyProPolishSummary
             get() = ProTrialPolicy.evaluateAssemblyProPolish(
                 matchColorAcrossShots = matchColorAcrossShots,
@@ -163,8 +179,10 @@ sealed interface SceneAssemblyUiState {
                 warmth = warmth,
                 matchAudioLoudness = matchAudioLoudness,
                 windFilterEnabled = windFilterEnabled,
+                voiceIsolationEnabled = voiceIsolationEnabled,
                 hasMusic = selectedMusicId != null,
                 burnCaptions = burnCaptions,
+                exportCaptionFile = exportCaptionFile,
                 hasIntro = selectedIntroId != null,
                 hasOutro = selectedOutroId != null,
                 hasHookTitle = hookTitle.isActive,
@@ -807,6 +825,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     HookTitleConfig.MIN_HORIZON_TILT_DEG,
                     HookTitleConfig.MAX_HORIZON_TILT_DEG,
                 ),
+                horizonPerspectiveYawDeg = saved.hookTitleHorizonPerspectiveYawDeg.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_PERSPECTIVE_YAW_DEG,
+                    HookTitleConfig.MAX_HORIZON_PERSPECTIVE_YAW_DEG,
+                ),
                 clipBehindHorizonLine = saved.hookTitleClipBehindHorizon,
                 durationMs = saved.hookTitleDurationMs.coerceIn(
                     HookTitleConfig.MIN_DURATION_MS,
@@ -824,6 +846,7 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 exitTransition = HookTitleExitTransition.fromKey(saved.hookTitleExitTransitionKey),
                 dropMotionBlur = saved.hookTitleDropMotionBlur,
                 matchRoomLighting = saved.hookTitleMatchRoomLighting,
+                soundFxEnabled = saved.hookTitleSoundFxEnabled,
             )
         } else {
             HookTitleConfig(
@@ -865,8 +888,22 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 ?: if (hasProPolish) currentSettings.defaultMatchAudioLoudness else false,
             windFilterEnabled = saved?.windFilterEnabled
                 ?: if (hasProPolish) currentSettings.defaultWindFilterEnabled else false,
-            burnCaptions = saved?.burnCaptions
-                ?: if (hasProPolish) currentSettings.defaultBurnCaptions else false,
+            voiceIsolationEnabled = saved?.voiceIsolationEnabled
+                ?: if (hasProPolish) currentSettings.defaultVoiceIsolationEnabled else false,
+            quietLeadInEnabled = saved?.quietLeadInEnabled
+                ?: currentSettings.defaultQuietLeadInEnabled,
+            burnCaptions = CaptionExportMode.resolve(
+                modeKey = saved?.captionExportModeKey,
+                burnCaptions = saved?.burnCaptions
+                    ?: if (hasProPolish) currentSettings.defaultBurnCaptions else false,
+            ).burnsIntoVideo,
+            exportCaptionFile = CaptionExportMode.resolve(
+                modeKey = saved?.captionExportModeKey,
+                burnCaptions = saved?.burnCaptions
+                    ?: if (hasProPolish) currentSettings.defaultBurnCaptions else false,
+            ).exportsCaptionFile,
+            captionStyle = CaptionStyle.fromKey(saved?.captionStyleKey ?: currentSettings.defaultCaptionStyle),
+            captionPosition = CaptionPosition.fromKey(saved?.captionPositionKey ?: currentSettings.defaultCaptionPosition),
             hookTitle = restoredHookTitle,
             showProPolishExportPrompt = false,
         )
@@ -1177,9 +1214,41 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         _assemblyUiState.value = current.copy(windFilterEnabled = !current.windFilterEnabled)
     }
 
+    fun toggleVoiceIsolation() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(voiceIsolationEnabled = !current.voiceIsolationEnabled)
+    }
+
+    fun toggleQuietLeadIn() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(quietLeadInEnabled = !current.quietLeadInEnabled)
+    }
+
     fun toggleBurnCaptions() {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
-        _assemblyUiState.value = current.copy(burnCaptions = !current.burnCaptions)
+        val nextBurn = !current.burnCaptions
+        _assemblyUiState.value = current.copy(
+            burnCaptions = nextBurn,
+            exportCaptionFile = if (nextBurn) true else current.exportCaptionFile,
+        )
+    }
+
+    fun updateCaptionExportMode(mode: CaptionExportMode) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            burnCaptions = mode.burnsIntoVideo,
+            exportCaptionFile = mode.exportsCaptionFile,
+        )
+    }
+
+    fun updateCaptionStyle(style: CaptionStyle) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(captionStyle = style)
+    }
+
+    fun updateCaptionPosition(position: CaptionPosition) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(captionPosition = position)
     }
 
     fun toggleHookTitle() {
@@ -1288,6 +1357,38 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 horizonLineTiltDeg = snapped.coerceIn(
                     HookTitleConfig.MIN_HORIZON_TILT_DEG,
                     HookTitleConfig.MAX_HORIZON_TILT_DEG,
+                ),
+            ),
+        )
+    }
+
+    fun updateHookTitleHorizonLine(yFraction: Float, tiltDeg: Float) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val snapped = if (kotlin.math.abs(tiltDeg) < 0.2f) 0f else tiltDeg
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                position = HookTitlePosition.HORIZON,
+                horizonLineYFraction = yFraction.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_Y_FRACTION,
+                    HookTitleConfig.MAX_HORIZON_Y_FRACTION,
+                ),
+                horizonLineTiltDeg = snapped.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_TILT_DEG,
+                    HookTitleConfig.MAX_HORIZON_TILT_DEG,
+                ),
+            ),
+        )
+    }
+
+    fun updateHookTitleHorizonPerspectiveYaw(yawDeg: Float) {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        val snapped = if (kotlin.math.abs(yawDeg) < 1.2f) 0f else yawDeg
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                position = HookTitlePosition.HORIZON,
+                horizonPerspectiveYawDeg = snapped.coerceIn(
+                    HookTitleConfig.MIN_HORIZON_PERSPECTIVE_YAW_DEG,
+                    HookTitleConfig.MAX_HORIZON_PERSPECTIVE_YAW_DEG,
                 ),
             ),
         )
@@ -1514,6 +1615,15 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun toggleHookTitleSoundFx() {
+        val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
+        _assemblyUiState.value = current.copy(
+            hookTitle = current.hookTitle.copy(
+                soundFxEnabled = !current.hookTitle.soundFxEnabled,
+            ),
+        )
+    }
+
     fun toggleShotPreserveSilence(sceneId: String) {
         val current = _assemblyUiState.value as? SceneAssemblyUiState.Configuring ?: return
         _assemblyUiState.value = current.copy(
@@ -1584,7 +1694,12 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             musicVolume = state.musicVolume,
             matchAudioLoudness = state.matchAudioLoudness,
             windFilterEnabled = state.windFilterEnabled,
+            voiceIsolationEnabled = state.voiceIsolationEnabled,
+            quietLeadInEnabled = state.quietLeadInEnabled,
             burnCaptions = state.burnCaptions,
+            captionExportModeKey = state.captionExportMode.key,
+            captionStyleKey = state.captionStyle.key,
+            captionPositionKey = state.captionPosition.key,
             hookTitleEnabled = state.hookTitle.enabled,
             hookTitleText = state.hookTitle.text,
             hookTitleColorArgb = state.hookTitle.textColorArgb,
@@ -1598,9 +1713,11 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             hookTitleExitTransitionKey = state.hookTitle.exitTransition.key,
             hookTitleDropMotionBlur = state.hookTitle.dropMotionBlur,
             hookTitleMatchRoomLighting = state.hookTitle.matchRoomLighting,
+            hookTitleSoundFxEnabled = state.hookTitle.soundFxEnabled,
             hookTitleLayoutModeKey = state.hookTitle.layoutMode.key,
             hookTitleHorizonYFraction = state.hookTitle.horizonLineYFraction,
             hookTitleHorizonTiltDeg = state.hookTitle.horizonLineTiltDeg,
+            hookTitleHorizonPerspectiveYawDeg = state.hookTitle.horizonPerspectiveYawDeg,
             hookTitleClipBehindHorizon = state.hookTitle.clipBehindHorizonLine,
             hookTitleExitTriggerKey = state.hookTitle.exitTrigger.key,
             hookTitleWalkOutTriggerMs = state.hookTitle.walkOutTriggerMs,
@@ -1705,6 +1822,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     musicVolume = current.musicVolume,
                     burnCaptions = current.burnCaptions,
                     cutTightnessKey = current.cutTightness.key,
+                    voiceIsolationEnabled = current.voiceIsolationEnabled,
+                    quietLeadInEnabled = current.quietLeadInEnabled,
+                    captionStyleKey = current.captionStyle.key,
+                    captionPositionKey = current.captionPosition.key,
                 )
                 if (current.hookTitle.isActive) {
                     preferencesRepository.updateHookTitleDefaults(
@@ -1720,6 +1841,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     musicVolume = existing.defaultMusicVolume,
                     burnCaptions = existing.defaultBurnCaptions,
                     cutTightnessKey = current.cutTightness.key,
+                    voiceIsolationEnabled = existing.defaultVoiceIsolationEnabled,
+                    quietLeadInEnabled = current.quietLeadInEnabled,
+                    captionStyleKey = existing.defaultCaptionStyle,
+                    captionPositionKey = existing.defaultCaptionPosition,
                 )
             }
         }
@@ -1777,9 +1902,13 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             musicVolume = current.musicVolume,
             matchAudioLoudness = applyProPolish && current.matchAudioLoudness,
             windFilterEnabled = applyProPolish && current.windFilterEnabled,
+            voiceIsolationEnabled = applyProPolish && current.voiceIsolationEnabled,
+            quietLeadInEnabled = current.quietLeadInEnabled,
             burnCaptions = applyProPolish && current.burnCaptions,
+            captionStyle = current.captionStyle,
+            captionPosition = current.captionPosition,
             hookTitle = if (applyProPolish) current.hookTitle else HookTitleConfig(),
-            exportSrt = applyProPolish,
+            exportSrt = applyProPolish && (current.exportCaptionFile || current.burnCaptions),
         )
     }
 
@@ -1825,7 +1954,11 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
             matchColorAcrossShots = hasProPolish && matchColorAcrossShots,
             matchAudioLoudness = hasProPolish && currentSettings.defaultMatchAudioLoudness,
             windFilterEnabled = hasProPolish && currentSettings.defaultWindFilterEnabled,
+            voiceIsolationEnabled = hasProPolish && currentSettings.defaultVoiceIsolationEnabled,
+            quietLeadInEnabled = currentSettings.defaultQuietLeadInEnabled,
             burnCaptions = hasProPolish && currentSettings.defaultBurnCaptions,
+            captionStyle = CaptionStyle.fromKey(currentSettings.defaultCaptionStyle),
+            captionPosition = CaptionPosition.fromKey(currentSettings.defaultCaptionPosition),
             exportSrt = hasProPolish,
         )
     }
@@ -1844,7 +1977,11 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         musicVolume: Float = 0.25f,
         matchAudioLoudness: Boolean = true,
         windFilterEnabled: Boolean = false,
+        voiceIsolationEnabled: Boolean = false,
+        quietLeadInEnabled: Boolean = true,
         burnCaptions: Boolean = false,
+        captionStyle: CaptionStyle = CaptionStyle.BOLD_POP,
+        captionPosition: CaptionPosition = CaptionPosition.SOCIAL_SAFE,
         hookTitle: HookTitleConfig = HookTitleConfig(),
         exportSrt: Boolean = true,
     ) {
@@ -1866,7 +2003,11 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 musicVolume = musicVolume,
                 matchAudioLoudness = matchAudioLoudness,
                 windFilterEnabled = windFilterEnabled,
+                voiceIsolationEnabled = voiceIsolationEnabled,
+                quietLeadInEnabled = quietLeadInEnabled,
                 burnCaptions = burnCaptions,
+                captionStyle = captionStyle,
+                captionPosition = captionPosition,
                 hookTitle = hookTitle,
                 exportSrt = exportSrt,
                 hasStudioPolishPro = hasStudioPolishProNow(),
@@ -1996,6 +2137,93 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                 _messages.tryEmit("Export failed: ${err.localizedMessage ?: "Unknown error"}")
             }
         }
+    }
+
+    fun saveCaptionsToDownloads(result: AssembledVideoResult, asVtt: Boolean) {
+        val srtPath = result.srtFilePath ?: return
+        viewModelScope.launch {
+            val srtFile = File(srtPath)
+            val srtText = withContext(Dispatchers.IO) {
+                runCatching { srtFile.takeIf { it.exists() }?.readText(Charsets.UTF_8) }.getOrNull()
+            }
+            if (srtText.isNullOrBlank()) {
+                _messages.tryEmit("Captions file not found")
+                return@launch
+            }
+            val baseName = (result.srtDisplayName ?: srtFile.name)
+                .removeSuffix(".srt")
+                .removeSuffix(".vtt")
+                .ifBlank { result.displayName.removeSuffix(".mp4") }
+            val ext = if (asVtt) "vtt" else "srt"
+            val outContent = if (asVtt) SubtitleGenerator.convertSrtToVtt(srtText) else srtText
+            val outName = "$baseName.$ext"
+            val mimeType = if (asVtt) "text/vtt" else "text/plain"
+            val res = takeStorageManager.exportTextFileToDownloads(
+                content = outContent,
+                displayName = outName,
+                mimeType = mimeType,
+            )
+            res.onSuccess {
+                _messages.tryEmit("Saved \"$outName\" to Downloads/VideoCrew")
+            }.onFailure { err ->
+                _messages.tryEmit("Couldn't save captions: ${err.localizedMessage ?: "Unknown error"}")
+            }
+        }
+    }
+
+    fun createShareCaptionsIntent(result: AssembledVideoResult, asVtt: Boolean): Intent? {
+        val srtPath = result.srtFilePath ?: return null
+        val srtFile = File(srtPath)
+        val srtText = runCatching { srtFile.takeIf { it.exists() }?.readText(Charsets.UTF_8) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val baseName = (result.srtDisplayName ?: srtFile.name)
+            .removeSuffix(".srt")
+            .removeSuffix(".vtt")
+            .ifBlank { result.displayName.removeSuffix(".mp4") }
+        return if (asVtt) {
+            takeStorageManager.createShareIntentForTextContent(
+                content = SubtitleGenerator.convertSrtToVtt(srtText),
+                fileName = "$baseName.vtt",
+                mimeType = "text/plain",
+            )
+        } else {
+            takeStorageManager.createShareIntentForFile(
+                file = srtFile,
+                displayName = "$baseName.srt",
+                mimeType = "text/plain",
+            )
+        }
+    }
+
+    fun createShareVideoAndCaptionsBundleIntent(
+        result: AssembledVideoResult,
+        preferredVideoMediaStoreUri: String?,
+    ): Intent? {
+        val srtPath = result.srtFilePath ?: return null
+        val srtFile = File(srtPath)
+        if (!srtFile.exists()) return null
+        val captionName = result.srtDisplayName ?: srtFile.name
+        return takeStorageManager.createVideoAndCaptionsBundleShareIntent(
+            videoFile = File(result.filePath),
+            videoDisplayName = result.displayName,
+            preferredVideoMediaStoreUri = preferredVideoMediaStoreUri,
+            captionFile = srtFile,
+            captionDisplayName = captionName,
+        )
+    }
+
+    fun readPlainTranscript(result: AssembledVideoResult): String? {
+        val srtPath = result.srtFilePath ?: return null
+        val srtText = runCatching { File(srtPath).takeIf { it.exists() }?.readText(Charsets.UTF_8) }
+            .getOrNull()
+            ?: return null
+        return SubtitleGenerator.extractPlainTranscriptFromSrt(srtText).takeIf { it.isNotBlank() }
+    }
+
+    fun notifyMessage(message: String) {
+        _messages.tryEmit(message)
     }
 
     fun dismissAssembledVideo() {

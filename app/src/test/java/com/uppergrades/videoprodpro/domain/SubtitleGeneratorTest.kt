@@ -58,4 +58,81 @@ class SubtitleGeneratorTest {
         )
         assertEquals(listOf("Short sentence.", "Another short sentence here!"), chunks)
     }
+
+    @Test
+    fun `resolves active word index monotonically across cue duration using character weights`() {
+        val cue = CaptionCue(
+            index = 1,
+            startMs = 1_000L,
+            endMs = 3_000L,
+            text = "Hi everyone building videos",
+        )
+        assertEquals(0, SubtitleGenerator.resolveActiveWordIndex(cue, 1_000L))
+        val midIdx = SubtitleGenerator.resolveActiveWordIndex(cue, 2_000L)
+        assertTrue("Midpoint should land on word 1 or 2, got $midIdx", midIdx in 1..2)
+        assertEquals(3, SubtitleGenerator.resolveActiveWordIndex(cue, 2_950L))
+        // Clamps safely outside bounds
+        assertEquals(0, SubtitleGenerator.resolveActiveWordIndex(cue, 500L))
+        assertEquals(3, SubtitleGenerator.resolveActiveWordIndex(cue, 5_000L))
+    }
+
+    @Test
+    fun `caption style and position keys round-trip and social safe sits higher than classic bottom`() {
+        assertEquals(CaptionStyle.BOLD_POP, CaptionStyle.fromKey("BOLD_POP"))
+        assertEquals(CaptionStyle.MINIMAL_SHADOW, CaptionStyle.fromKey("minimal_shadow"))
+        assertEquals(CaptionStyle.CLEAN_BOX, CaptionStyle.fromKey("CLEAN_BOX"))
+        assertEquals(CaptionStyle.BOLD_POP, CaptionStyle.fromKey("unknown"))
+
+        assertEquals(CaptionPosition.SOCIAL_SAFE, CaptionPosition.fromKey("SOCIAL_SAFE"))
+        assertEquals(CaptionPosition.CLASSIC_BOTTOM, CaptionPosition.fromKey("CLASSIC_BOTTOM"))
+        assertEquals(CaptionPosition.SOCIAL_SAFE, CaptionPosition.fromKey(null))
+        assertTrue(
+            "Social safe NDC anchor should sit higher (less negative) than classic bottom",
+            CaptionPosition.SOCIAL_SAFE.ndcAnchorY > CaptionPosition.CLASSIC_BOTTOM.ndcAnchorY,
+        )
+    }
+
+    @Test
+    fun `formats WebVTT directly and converts existing SRT cleanly to WebVTT and plain transcript`() {
+        val cues = listOf(
+            CaptionCue(index = 1, startMs = 1_250L, endMs = 3_500L, text = "Welcome to VideoCrew."),
+            CaptionCue(index = 2, startMs = 3_600L, endMs = 6_009L, text = "Export crisp captions!"),
+        )
+
+        assertEquals("00:00:01.250", SubtitleGenerator.formatVttTimestamp(1_250L))
+        val vttDirect = SubtitleGenerator.formatVtt(cues)
+        assertTrue(vttDirect.startsWith("WEBVTT\n\n"))
+        assertTrue(vttDirect.contains("00:00:01.250 --> 00:00:03.500\nWelcome to VideoCrew."))
+        assertTrue(vttDirect.contains("00:00:03.600 --> 00:00:06.009\nExport crisp captions!"))
+
+        val srt = SubtitleGenerator.formatSrt(cues)
+        val vttConverted = SubtitleGenerator.convertSrtToVtt(srt)
+        assertEquals(vttDirect, vttConverted)
+
+        val transcript = SubtitleGenerator.extractPlainTranscriptFromSrt(srt)
+        assertEquals("Welcome to VideoCrew. Export crisp captions!", transcript)
+    }
+
+    @Test
+    fun `caption export mode resolves cleanly and gates file-only mode as Pro polish`() {
+        assertEquals(CaptionExportMode.OFF, CaptionExportMode.resolve(null, burnCaptions = false))
+        assertEquals(CaptionExportMode.BURNED_AND_FILE, CaptionExportMode.resolve(null, burnCaptions = true))
+        assertEquals(CaptionExportMode.FILE_ONLY, CaptionExportMode.resolve("FILE_ONLY", burnCaptions = false))
+
+        val fileOnlyPro = com.uppergrades.videoprodpro.billing.ProTrialPolicy.evaluateAssemblyProPolish(
+            matchColorAcrossShots = false,
+            includedShotCount = 1,
+            skinRednessReduction = 0f,
+            warmth = 0f,
+            matchAudioLoudness = false,
+            windFilterEnabled = false,
+            hasMusic = false,
+            burnCaptions = false,
+            exportCaptionFile = true,
+            hasIntro = false,
+            hasOutro = false,
+        )
+        assertTrue(fileOnlyPro.hasProPolish)
+        assertTrue(fileOnlyPro.enabledFeatures.any { it.contains(".SRT") })
+    }
 }

@@ -209,56 +209,64 @@ fun SceneListScreen(
                         activeProject.accentColorHex,
                         MaterialTheme.colorScheme.primary,
                     )
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { showProjectsSheet = true }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Surface(
+                        onClick = { showProjectsSheet = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        ),
                     ) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_prodpro_mark),
-                            contentDescription = "VideoCrew",
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Column {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(accentColor),
-                                )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_prodpro_mark),
+                                contentDescription = "VideoCrew",
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(accentColor),
+                                    )
+                                    Text(
+                                        text = activeProject.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ExpandMore,
+                                        contentDescription = "Switch project",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                val categorySuffix = activeProject.category.takeIf { it.isNotBlank() }
+                                    ?.let { " · $it" }
+                                    .orEmpty()
                                 Text(
-                                    text = activeProject.name,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "${topLevelEntries.size} ${if (topLevelEntries.size == 1) "scene" else "scenes"}$categorySuffix",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Icon(
-                                    imageVector = Icons.Default.ExpandMore,
-                                    contentDescription = "Switch project",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp),
                                 )
                             }
-                            val categorySuffix = activeProject.category.takeIf { it.isNotBlank() }
-                                ?.let { " · $it" }
-                                .orEmpty()
-                            Text(
-                                text = "${topLevelEntries.size} ${if (topLevelEntries.size == 1) "scene" else "scenes"}$categorySuffix",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                 },
@@ -527,6 +535,86 @@ fun SceneListScreen(
                 )
             } else {
                 val canMoveBetweenProjects = hasProjectsProAccess && projects.size > 1
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    item(key = "quick_ai_script") {
+                        AssistChip(
+                            onClick = {
+                                if (hasProAccess) {
+                                    viewModel.prepareNewAiStudioSession()
+                                    onOpenAiStudio()
+                                } else {
+                                    viewModel.openScriptingPaywall()
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("AI Script", maxLines = 1) },
+                        )
+                    }
+                    item(key = "quick_new_script") {
+                        AssistChip(
+                            onClick = { showCreateDialog = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Write", maxLines = 1) },
+                        )
+                    }
+                    item(key = "quick_import_zip") {
+                        AssistChip(
+                            onClick = {
+                                zipPicker.launch(
+                                    arrayOf(
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "application/octet-stream",
+                                        "*/*",
+                                    ),
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.FolderZip,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Import", maxLines = 1) },
+                        )
+                    }
+                    item(key = "quick_drive_sync") {
+                        AssistChip(
+                            onClick = { viewModel.openProjectDriveSync(activeProject) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (hasDriveProAccess) {
+                                        Icons.Default.CloudDownload
+                                    } else {
+                                        Icons.Default.Lock
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Drive", maxLines = 1) },
+                        )
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
@@ -1063,20 +1151,20 @@ private fun MultiShotSceneCard(
                     }
                 }
                 if (onMoveToProject != null) {
-                    IconButton(onClick = onMoveToProject, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = onMoveToProject, modifier = Modifier.size(40.dp)) {
                         Icon(
                             imageVector = Icons.Default.Folder,
                             contentDescription = "Move to project",
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "Delete multi-shot scene",
                         tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -1326,22 +1414,22 @@ internal fun SceneCard(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Default.Edit,
                         contentDescription = "Edit shot",
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(19.dp),
                     )
                 }
                 Box {
                     IconButton(
                         onClick = { showCardMenu = true },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             Icons.Default.MoreVert,
                             contentDescription = "More shot options",
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                     DropdownMenu(

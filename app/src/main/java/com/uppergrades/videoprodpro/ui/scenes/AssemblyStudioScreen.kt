@@ -17,8 +17,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -37,6 +42,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +61,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Title
 import androidx.compose.material.icons.filled.Tune
@@ -100,6 +108,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -111,12 +120,17 @@ import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.data.IntroClip
 import com.uppergrades.videoprodpro.data.MusicTrack
 import com.uppergrades.videoprodpro.data.OutroClip
+import com.uppergrades.videoprodpro.domain.CaptionExportMode
+import com.uppergrades.videoprodpro.domain.CaptionPosition
+import com.uppergrades.videoprodpro.domain.CaptionStyle
 import com.uppergrades.videoprodpro.domain.CutTightness
+import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleLayoutMode
 import com.uppergrades.videoprodpro.domain.HookTitleLookPreset
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
+import com.uppergrades.videoprodpro.domain.HookTitleSfxPlanner
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
 import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.SkinToneColorLut
@@ -468,7 +482,11 @@ fun AssemblyStudioScreen(
         onUpdateMusicVolume = { viewModel.updateAssemblyMusicVolume(it) },
         onToggleMatchAudioLoudness = { viewModel.toggleMatchAudioLoudness() },
         onToggleWindFilter = { viewModel.toggleWindFilter() },
-        onToggleBurnCaptions = { viewModel.toggleBurnCaptions() },
+        onToggleVoiceIsolation = { viewModel.toggleVoiceIsolation() },
+        onToggleQuietLeadIn = { viewModel.toggleQuietLeadIn() },
+        onUpdateCaptionExportMode = { viewModel.updateCaptionExportMode(it) },
+        onUpdateCaptionStyle = { viewModel.updateCaptionStyle(it) },
+        onUpdateCaptionPosition = { viewModel.updateCaptionPosition(it) },
         onToggleHookTitle = { viewModel.toggleHookTitle() },
         onUpdateHookTitleText = { viewModel.updateHookTitleText(it) },
         onUpdateHookTitleColor = { viewModel.updateHookTitleColor(it) },
@@ -478,6 +496,8 @@ fun AssemblyStudioScreen(
         onSelectDetectedHorizonLine = { viewModel.selectDetectedHorizonLine(it) },
         onUpdateHookTitleHorizonY = { viewModel.updateHookTitleHorizonY(it) },
         onUpdateHookTitleHorizonTilt = { viewModel.updateHookTitleHorizonTilt(it) },
+        onUpdateHookTitleHorizonPerspectiveYaw = { viewModel.updateHookTitleHorizonPerspectiveYaw(it) },
+        onUpdateHookTitleHorizonLine = { y, tilt -> viewModel.updateHookTitleHorizonLine(y, tilt) },
         onToggleHookTitleClipBehindHorizon = { viewModel.toggleHookTitleClipBehindHorizon() },
         onUpdateHookTitleDuration = { viewModel.updateHookTitleDuration(it) },
         onSelectHookTitleWalkOutExit = { viewModel.selectHookTitleWalkOutExit() },
@@ -490,6 +510,7 @@ fun AssemblyStudioScreen(
         onUpdateHookTitleEntranceTransition = { viewModel.updateHookTitleEntranceTransition(it) },
         onUpdateHookTitleExitTransition = { viewModel.updateHookTitleExitTransition(it) },
         onToggleHookTitleDropMotionBlur = { viewModel.toggleHookTitleDropMotionBlur() },
+        onToggleHookTitleSoundFx = { viewModel.toggleHookTitleSoundFx() },
         onToggleShotIncluded = { viewModel.toggleShotIncluded(it) },
         onToggleShotPreserveSilence = { viewModel.toggleShotPreserveSilence(it) },
         onDismiss = { viewModel.dismissAssemblyOptions() },
@@ -539,9 +560,24 @@ private fun ProPolishPill(label: String = "PRO") {
 
 private enum class AssemblyStudioTab(val label: String) {
     HOOK("Hook"),
+    CAPTIONS("Captions"),
     TRIM("Trim"),
     AUDIO("Audio"),
     LOOK("Look"),
+}
+
+private enum class SurfaceSliderAxis(val label: String) {
+    HEIGHT("Height"),
+    TILT("Tilt"),
+    DEPTH("Depth"),
+}
+
+private enum class PreviewAdjustDock {
+    NONE,
+    HOOK_LINE,
+    HOOK_SIZE,
+    HOOK_WALK_OUT,
+    COLOR_GRADE,
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -573,7 +609,11 @@ private fun AssemblyStudioContent(
     onUpdateMusicVolume: (Float) -> Unit,
     onToggleMatchAudioLoudness: () -> Unit,
     onToggleWindFilter: () -> Unit,
-    onToggleBurnCaptions: () -> Unit,
+    onToggleVoiceIsolation: () -> Unit,
+    onToggleQuietLeadIn: () -> Unit,
+    onUpdateCaptionExportMode: (CaptionExportMode) -> Unit,
+    onUpdateCaptionStyle: (CaptionStyle) -> Unit,
+    onUpdateCaptionPosition: (CaptionPosition) -> Unit,
     onToggleHookTitle: () -> Unit,
     onUpdateHookTitleText: (String) -> Unit,
     onUpdateHookTitleColor: (Long) -> Unit,
@@ -583,6 +623,8 @@ private fun AssemblyStudioContent(
     onSelectDetectedHorizonLine: (com.uppergrades.videoprodpro.domain.DetectedHorizontalLine) -> Unit,
     onUpdateHookTitleHorizonY: (Float) -> Unit,
     onUpdateHookTitleHorizonTilt: (Float) -> Unit,
+    onUpdateHookTitleHorizonPerspectiveYaw: (Float) -> Unit,
+    onUpdateHookTitleHorizonLine: (Float, Float) -> Unit,
     onToggleHookTitleClipBehindHorizon: () -> Unit,
     onUpdateHookTitleDuration: (Long) -> Unit,
     onSelectHookTitleWalkOutExit: () -> Unit,
@@ -595,6 +637,7 @@ private fun AssemblyStudioContent(
     onUpdateHookTitleEntranceTransition: (HookTitleEntranceTransition) -> Unit,
     onUpdateHookTitleExitTransition: (HookTitleExitTransition) -> Unit,
     onToggleHookTitleDropMotionBlur: () -> Unit,
+    onToggleHookTitleSoundFx: () -> Unit,
     onToggleShotIncluded: (String) -> Unit,
     onToggleShotPreserveSilence: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -735,54 +778,34 @@ private fun AssemblyStudioContent(
     val coroutineScope = rememberCoroutineScope()
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
-    // Scroll-linked preview collapse: scrolling down into controls smoothly shrinks the video stage
-    // to a compact live mini-preview (~96dp) with zero scroll jitter; scrolling back to the top or
-    // tapping Expand / Replay glides it right back to full size.
-    val maxPreviewCollapsePx = with(density) { 188.dp.toPx() }
-    var previewCollapsePx by remember { mutableFloatStateOf(0f) }
-    val previewCollapseFraction = (previewCollapsePx / maxPreviewCollapsePx).coerceIn(0f, 1f)
+    // On-demand fine-tune slider dock pinned directly under the live video preview
+    var activeAdjustDock by remember { mutableStateOf(PreviewAdjustDock.NONE) }
+    val isAdjustDockOpen = activeAdjustDock != PreviewAdjustDock.NONE
 
-    fun animatePreviewExpanded() {
-        if (previewCollapsePx <= 0.5f) return
-        coroutineScope.launch {
-            animate(
-                initialValue = previewCollapsePx,
-                targetValue = 0f,
-            ) { value, _ ->
-                previewCollapsePx = value
-            }
+    LaunchedEffect(isImeVisible) {
+        if (isImeVisible && activeAdjustDock != PreviewAdjustDock.NONE) {
+            activeAdjustDock = PreviewAdjustDock.NONE
         }
     }
 
-    val previewNestedScrollConnection = remember(maxPreviewCollapsePx, isImeVisible) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (isImeVisible) return Offset.Zero
-                val dy = available.y
-                if (dy < 0f && previewCollapsePx < maxPreviewCollapsePx) {
-                    val next = (previewCollapsePx - dy).coerceIn(0f, maxPreviewCollapsePx)
-                    val consumedCollapse = next - previewCollapsePx
-                    previewCollapsePx = next
-                    return Offset(0f, -consumedCollapse)
+    LaunchedEffect(state.hookTitle.isActive, state.hookTitle.isHorizonAligned, state.hookTitle.usesWalkOutExit) {
+        when (activeAdjustDock) {
+            PreviewAdjustDock.HOOK_LINE -> {
+                if (!state.hookTitle.isActive || !state.hookTitle.isHorizonAligned) {
+                    activeAdjustDock = PreviewAdjustDock.NONE
                 }
-                return Offset.Zero
             }
-
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
-                if (isImeVisible) return Offset.Zero
-                val dy = available.y
-                if (dy > 0f && previewCollapsePx > 0f) {
-                    val next = (previewCollapsePx - dy).coerceIn(0f, maxPreviewCollapsePx)
-                    val consumedExpand = previewCollapsePx - next
-                    previewCollapsePx = next
-                    return Offset(0f, consumedExpand)
+            PreviewAdjustDock.HOOK_SIZE -> {
+                if (!state.hookTitle.isActive) {
+                    activeAdjustDock = PreviewAdjustDock.NONE
                 }
-                return Offset.Zero
             }
+            PreviewAdjustDock.HOOK_WALK_OUT -> {
+                if (!state.hookTitle.isActive || !state.hookTitle.usesWalkOutExit) {
+                    activeAdjustDock = PreviewAdjustDock.NONE
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -790,133 +813,344 @@ private fun AssemblyStudioContent(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                .nestedScroll(previewNestedScrollConnection),
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
         ) {
-            // Header (compacts with a 1-tap Done button while typing so controls & preview fit comfortably)
-            Row(
+            // Responsive Hero height (~44% of screen) collapsing smoothly down to a 76dp Mini-Bar.
+            val heroPortraitMaxHeight = (maxHeight * 0.44f).coerceIn(290.dp, 360.dp)
+            val maxPreviewCollapsePx = with(density) {
+                (heroPortraitMaxHeight - 76.dp).coerceAtLeast(180.dp).toPx()
+            }
+            var previewCollapsePx by remember { mutableFloatStateOf(0f) }
+            val clampedCollapsePx = previewCollapsePx.coerceIn(0f, maxPreviewCollapsePx)
+            val previewCollapseFraction = if (isAdjustDockOpen) {
+                0f
+            } else {
+                (clampedCollapsePx / maxPreviewCollapsePx).coerceIn(0f, 1f)
+            }
+
+            fun animatePreviewTo(targetPx: Float) {
+                val clampedTarget = targetPx.coerceIn(0f, maxPreviewCollapsePx)
+                if (abs(previewCollapsePx - clampedTarget) <= 0.5f) {
+                    previewCollapsePx = clampedTarget
+                    return
+                }
+                coroutineScope.launch {
+                    animate(
+                        initialValue = previewCollapsePx,
+                        targetValue = clampedTarget,
+                    ) { value, _ ->
+                        previewCollapsePx = value
+                    }
+                }
+            }
+
+            fun animatePreviewExpanded() = animatePreviewTo(0f)
+
+            fun snapPreviewToNearestDetent(velocityY: Float = 0f) {
+                if (isImeVisible || isAdjustDockOpen) return
+                val target = when {
+                    velocityY < -420f -> maxPreviewCollapsePx
+                    velocityY > 420f -> 0f
+                    previewCollapsePx > maxPreviewCollapsePx * 0.35f -> maxPreviewCollapsePx
+                    else -> 0f
+                }
+                animatePreviewTo(target)
+            }
+
+            fun toggleAdjustDock(dock: PreviewAdjustDock) {
+                activeAdjustDock = if (activeAdjustDock == dock) PreviewAdjustDock.NONE else dock
+                if (activeAdjustDock != PreviewAdjustDock.NONE) {
+                    previewCollapsePx = 0f
+                }
+            }
+
+            val previewNestedScrollConnection = remember(maxPreviewCollapsePx, isImeVisible, isAdjustDockOpen) {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        if (isImeVisible || isAdjustDockOpen) return Offset.Zero
+                        val dy = available.y
+                        if (dy < 0f && previewCollapsePx < maxPreviewCollapsePx) {
+                            val next = (previewCollapsePx - dy).coerceIn(0f, maxPreviewCollapsePx)
+                            val consumedCollapse = next - previewCollapsePx
+                            previewCollapsePx = next
+                            return Offset(0f, -consumedCollapse)
+                        }
+                        return Offset.Zero
+                    }
+
+                    override fun onPostScroll(
+                        consumed: Offset,
+                        available: Offset,
+                        source: NestedScrollSource,
+                    ): Offset {
+                        if (isImeVisible || isAdjustDockOpen) return Offset.Zero
+                        val dy = available.y
+                        if (dy > 0f && previewCollapsePx > 0f) {
+                            val next = (previewCollapsePx - dy).coerceIn(0f, maxPreviewCollapsePx)
+                            val consumedExpand = previewCollapsePx - next
+                            previewCollapsePx = next
+                            return Offset(0f, consumedExpand)
+                        }
+                        return Offset.Zero
+                    }
+
+                    override suspend fun onPreFling(available: Velocity): Velocity {
+                        if (isImeVisible || isAdjustDockOpen) return Velocity.Zero
+                        val inTransition = previewCollapsePx > 2f && previewCollapsePx < maxPreviewCollapsePx - 2f
+                        if (inTransition) {
+                            snapPreviewToNearestDetent(available.y)
+                            return available
+                        }
+                        return Velocity.Zero
+                    }
+
+                    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                        if (!isImeVisible && !isAdjustDockOpen &&
+                            previewCollapsePx > 2f && previewCollapsePx < maxPreviewCollapsePx - 2f
+                        ) {
+                            snapPreviewToNearestDetent(available.y)
+                            return available
+                        }
+                        return Velocity.Zero
+                    }
+                }
+            }
+
+            val sheetDragState = rememberDraggableState { delta ->
+                if (!isImeVisible && !isAdjustDockOpen) {
+                    previewCollapsePx = (previewCollapsePx - delta).coerceIn(0f, maxPreviewCollapsePx)
+                }
+            }
+            val isHeaderCompact = isImeVisible || previewCollapseFraction > 0.35f
+
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = if (isImeVisible) 4.dp else 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .fillMaxSize()
+                    .nestedScroll(previewNestedScrollConnection),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Assemble Scene Video",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    if (!isImeVisible) {
-                        Text(
-                            text = state.sceneTitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (isImeVisible) {
-                    FilledTonalButton(
-                        onClick = {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text(
-                            text = "Done",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                } else {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
-                    }
-                }
-            }
-
-            // Live GPU Preview Box (adapts to portrait 9:16 vs landscape 16:9 with WYSIWYG hook title)
-            if (activePreviewPath != null) {
-                val badgeText = when {
-                    previewIntro != null -> "Intro · ${previewIntro.name}"
-                    previewOutro != null -> "Outro · ${previewOutro.name}"
-                    else -> {
-                        val labelPrefix = previewShot?.shotNumber?.let { "Shot $it · " } ?: ""
-                        "$labelPrefix${previewShot?.title.orEmpty()}"
-                    }
-                }
-                val firstIncludedShot = state.shots.firstOrNull { it.included } ?: state.shots.firstOrNull()
-                AssemblyVideoPreviewStage(
-                    previewPlayer = previewPlayer,
-                    activePreviewPath = activePreviewPath,
-                    badgeText = badgeText,
-                    isPreviewingBrandedClip = isPreviewingBrandedClip,
-                    hasActiveColorTransform = hasActiveColorTransform,
-                    showOriginal = showOriginal,
-                    onToggleShowOriginal = { showOriginal = !showOriginal },
-                    isPlaying = isPlaying,
-                    onTogglePlaying = { isPlaying = !isPlaying },
-                    isMuted = isMuted,
-                    onToggleMuted = { isMuted = !isMuted },
-                    hookTitle = state.hookTitle,
-                    entrancePreviewReplayToken = entrancePreviewReplayToken,
-                    exitPreviewReplayToken = exitPreviewReplayToken,
-                    walkOutPreviewReplayToken = walkOutPreviewReplayToken,
-                    firstShotTrimStartMs = firstIncludedShot?.effectiveTrimStartMs ?: 0L,
-                    firstShotDurationMs = firstIncludedShot?.durationMs ?: 8_000L,
-                    burnCaptions = state.burnCaptions,
-                    captionSpokenScript = previewShot?.spokenScript,
-                    compactForIme = isImeVisible,
-                    collapseFraction = previewCollapseFraction,
-                    onRequestExpand = { animatePreviewExpanded() },
-                )
-            }
-
-            // Compact 4-tab Studio Tool Strip right below the live video preview
-            var activeStudioTab by remember { mutableStateOf(AssemblyStudioTab.HOOK) }
-            val controlsScrollState = rememberScrollState()
-            LaunchedEffect(activeStudioTab) {
-                controlsScrollState.scrollTo(0)
-                animatePreviewExpanded()
-            }
-            val hookTabActive = state.hookTitle.isActive || state.burnCaptions
-            val trimTabActive = state.autoCropSilence || state.shots.any { it.hasCustomTrim }
-            val audioTabActive = state.selectedMusicId != null || state.windFilterEnabled || state.matchAudioLoudness
-            val lookTabActive = state.skinRednessReduction > 0.01f ||
-                abs(state.warmth) > 0.01f ||
-                state.selectedIntroId != null ||
-                state.selectedOutroId != null ||
-                (state.matchColorAcrossShots && state.shots.size >= 2)
-
-            AnimatedVisibility(
-                visible = !isImeVisible,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
+                // Header (compacts automatically when scrolled into controls or while typing)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 8.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(
+                            horizontal = 16.dp,
+                            vertical = if (isHeaderCompact) 2.dp else 8.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    AssemblyStudioTab.entries.forEach { tab ->
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Assemble Scene Video",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (!isHeaderCompact) {
+                            Text(
+                                text = state.sceneTitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (isImeVisible) {
+                        FilledTonalButton(
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text(
+                                text = "Done",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(if (isHeaderCompact) 36.dp else 40.dp),
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close")
+                        }
+                    }
+                }
+
+                // Live GPU Preview Box (Hero -> Live-Adjust Mid -> Left-Docked Mini-Bar)
+                if (activePreviewPath != null) {
+                    val badgeText = when {
+                        previewIntro != null -> "Intro · ${previewIntro.name}"
+                        previewOutro != null -> "Outro · ${previewOutro.name}"
+                        else -> {
+                            val labelPrefix = previewShot?.shotNumber?.let { "Shot $it · " } ?: ""
+                            "$labelPrefix${previewShot?.title.orEmpty()}"
+                        }
+                    }
+                    val firstIncludedShot = state.shots.firstOrNull { it.included } ?: state.shots.firstOrNull()
+                    AssemblyVideoPreviewStage(
+                        previewPlayer = previewPlayer,
+                        activePreviewPath = activePreviewPath,
+                        badgeText = badgeText,
+                        isPreviewingBrandedClip = isPreviewingBrandedClip,
+                        hasActiveColorTransform = hasActiveColorTransform,
+                        showOriginal = showOriginal,
+                        onToggleShowOriginal = { showOriginal = !showOriginal },
+                        isPlaying = isPlaying,
+                        onTogglePlaying = { isPlaying = !isPlaying },
+                        isMuted = isMuted,
+                        onToggleMuted = { isMuted = !isMuted },
+                        hookTitle = state.hookTitle,
+                        onUpdateHorizonLine = onUpdateHookTitleHorizonLine,
+                        entrancePreviewReplayToken = entrancePreviewReplayToken,
+                        exitPreviewReplayToken = exitPreviewReplayToken,
+                        walkOutPreviewReplayToken = walkOutPreviewReplayToken,
+                        firstShotTrimStartMs = firstIncludedShot?.effectiveTrimStartMs ?: 0L,
+                        firstShotDurationMs = firstIncludedShot?.durationMs ?: 8_000L,
+                        burnCaptions = state.burnCaptions,
+                        captionStyle = state.captionStyle,
+                        captionPosition = state.captionPosition,
+                        captionSpokenScript = previewShot?.spokenScript,
+                        compactForIme = isImeVisible,
+                        collapseFraction = previewCollapseFraction,
+                        heroMaxHeight = heroPortraitMaxHeight,
+                        isLiveAdjustDockOpen = isAdjustDockOpen,
+                        onRequestExpand = { animatePreviewExpanded() },
+                        isLineSlidersOpen = activeAdjustDock == PreviewAdjustDock.HOOK_LINE,
+                        onToggleLineSliders = { toggleAdjustDock(PreviewAdjustDock.HOOK_LINE) },
+                        onToggleBehindPerson = onToggleHookTitleBehindPerson,
+                    )
+                }
+
+                val firstIncludedShot = state.shots.firstOrNull { it.included } ?: state.shots.firstOrNull()
+                var lastActiveAdjustDock by remember { mutableStateOf(PreviewAdjustDock.HOOK_LINE) }
+                if (activeAdjustDock != PreviewAdjustDock.NONE) {
+                    lastActiveAdjustDock = activeAdjustDock
+                }
+
+                // Pinned Live-Adjust Slider Dock directly under the Mid-height video preview (shown only on demand)
+                AnimatedVisibility(
+                    visible = !isImeVisible && isAdjustDockOpen,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    PreviewLiveAdjustDock(
+                        dock = lastActiveAdjustDock,
+                        hookTitle = state.hookTitle,
+                        firstShotDurationMs = firstIncludedShot?.durationMs ?: 8_000L,
+                        skinRednessReduction = state.skinRednessReduction,
+                        warmth = state.warmth,
+                        isColorGradeIdentity = colorGrade.isIdentity,
+                        onUpdateHorizonY = onUpdateHookTitleHorizonY,
+                        onUpdateHorizonTilt = onUpdateHookTitleHorizonTilt,
+                        onUpdateHorizonPerspectiveYaw = onUpdateHookTitleHorizonPerspectiveYaw,
+                        onUpdateFontSizeScale = onUpdateHookTitleFontSizeScale,
+                        onUpdateWalkOutTriggerMs = onUpdateHookTitleWalkOutTriggerMs,
+                        onReplayWalkOutPreview = {
+                            isPlaying = true
+                            walkOutPreviewReplayToken += 1
+                        },
+                        onUpdateSkinRedness = {
+                            showOriginal = false
+                            onUpdateSkinRedness(it)
+                        },
+                        onUpdateWarmth = {
+                            showOriginal = false
+                            onUpdateWarmth(it)
+                        },
+                        onResetColorGrade = {
+                            showOriginal = false
+                            onResetColorGrade()
+                        },
+                        onDone = { activeAdjustDock = PreviewAdjustDock.NONE },
+                    )
+                }
+
+                // Draggable Controls Sheet Header (grabber pill + 5-tab Studio strip)
+                // Always lets users drag/tap to shrink or expand the video, even on short tabs.
+                var activeStudioTab by remember { mutableStateOf(AssemblyStudioTab.HOOK) }
+                val controlsScrollState = rememberScrollState()
+                LaunchedEffect(activeStudioTab) {
+                    activeAdjustDock = PreviewAdjustDock.NONE
+                    controlsScrollState.scrollTo(0)
+                }
+                val hookTabActive = state.hookTitle.isActive
+                val captionsTabActive = state.burnCaptions || state.exportCaptionFile
+                val trimTabActive = state.autoCropSilence || state.shots.any { it.hasCustomTrim }
+                val audioTabActive = state.selectedMusicId != null ||
+                    state.windFilterEnabled ||
+                    state.voiceIsolationEnabled ||
+                    state.matchAudioLoudness
+                val lookTabActive = state.skinRednessReduction > 0.01f ||
+                    abs(state.warmth) > 0.01f ||
+                    state.selectedIntroId != null ||
+                    state.selectedOutroId != null ||
+                    (state.matchColorAcrossShots && state.shots.size >= 2)
+
+                AnimatedVisibility(
+                    visible = !isImeVisible && !isAdjustDockOpen,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .draggable(
+                                state = sheetDragState,
+                                orientation = Orientation.Vertical,
+                                onDragStopped = { velocity -> snapPreviewToNearestDetent(velocity) },
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        // Subtle grabber pill — tap or drag up/down to toggle Hero vs Mini-Bar
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (previewCollapseFraction > 0.45f) {
+                                        animatePreviewExpanded()
+                                    } else {
+                                        animatePreviewTo(maxPreviewCollapsePx)
+                                    }
+                                }
+                                .padding(top = 6.dp, bottom = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(38.dp)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f),
+                                    ),
+                            )
+                        }
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                    items(AssemblyStudioTab.entries, key = { it.name }) { tab ->
                         val isSelected = activeStudioTab == tab
                         val isActive = when (tab) {
                             AssemblyStudioTab.HOOK -> hookTabActive
+                            AssemblyStudioTab.CAPTIONS -> captionsTabActive
                             AssemblyStudioTab.TRIM -> trimTabActive
                             AssemblyStudioTab.AUDIO -> audioTabActive
                             AssemblyStudioTab.LOOK -> lookTabActive
                         }
                         val tabIcon = when (tab) {
                             AssemblyStudioTab.HOOK -> Icons.Default.Title
+                            AssemblyStudioTab.CAPTIONS -> Icons.Default.Subtitles
                             AssemblyStudioTab.TRIM -> Icons.Default.ContentCut
                             AssemblyStudioTab.AUDIO -> Icons.Default.MusicNote
                             AssemblyStudioTab.LOOK -> Icons.Default.Tune
@@ -937,10 +1171,9 @@ private fun AssemblyStudioContent(
                                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                                 },
                             ),
-                            modifier = Modifier.weight(1f),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,
                             ) {
@@ -954,7 +1187,7 @@ private fun AssemblyStudioContent(
                                     },
                                     modifier = Modifier.size(14.dp),
                                 )
-                                Spacer(Modifier.width(4.dp))
+                                Spacer(Modifier.width(5.dp))
                                 Text(
                                     text = tab.label,
                                     style = MaterialTheme.typography.labelSmall,
@@ -967,7 +1200,7 @@ private fun AssemblyStudioContent(
                                     maxLines = 1,
                                 )
                                 if (isActive) {
-                                    Spacer(Modifier.width(4.dp))
+                                    Spacer(Modifier.width(5.dp))
                                     Box(
                                         modifier = Modifier
                                             .size(6.dp)
@@ -979,17 +1212,24 @@ private fun AssemblyStudioContent(
                         }
                     }
                 }
-            }
+                    }
+                }
 
-            // Scrollable controls for the selected Studio Tab
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(controlsScrollState)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+                // Scrollable controls for the selected Studio Tab (falls back to vertical sheet drag when a short tab doesn't overflow)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .draggable(
+                            state = sheetDragState,
+                            orientation = Orientation.Vertical,
+                            enabled = !isImeVisible && !isAdjustDockOpen && controlsScrollState.maxValue == 0,
+                            onDragStopped = { velocity -> snapPreviewToNearestDetent(velocity) },
+                        )
+                        .verticalScroll(controlsScrollState)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                 if (activeStudioTab == AssemblyStudioTab.LOOK) {
                     // Color & Skin Tone Correction Card
                     Surface(
@@ -1127,71 +1367,45 @@ private fun AssemblyStudioContent(
                                 }
                             }
 
-                            Slider(
-                                value = state.skinRednessReduction,
-                                onValueChange = {
-                                    showOriginal = false
-                                    onUpdateSkinRedness(it)
-                                },
-                                valueRange = 0f..1f,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-
-                            // Warmth / Coolness Tint
+                            // Warmth / Coolness summary + on-demand slider dock right under the live preview
                             val warmthPct = (state.warmth * 100f).roundToInt()
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "Warmth / Coolness",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(
-                                    text = when {
-                                        warmthPct == 0 -> "Neutral"
-                                        warmthPct > 0 -> "Warmer +$warmthPct%"
-                                        else -> "Cooler $warmthPct%"
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Warmth / Coolness",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = when {
+                                            warmthPct == 0 -> "Neutral"
+                                            warmthPct > 0 -> "Warmer +$warmthPct%"
+                                            else -> "Cooler $warmthPct%"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = when {
+                                            warmthPct > 0 -> DirectionStartAmber
+                                            warmthPct < 0 -> DirectionEndCyan
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                AdjustUnderPreviewPill(
+                                    label = if (activeAdjustDock == PreviewAdjustDock.COLOR_GRADE) {
+                                        "Done"
+                                    } else {
+                                        "Fine-tune"
                                     },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = when {
-                                        warmthPct > 0 -> DirectionStartAmber
-                                        warmthPct < 0 -> DirectionEndCyan
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-
-                            Slider(
-                                value = state.warmth,
-                                onValueChange = {
-                                    showOriginal = false
-                                    onUpdateWarmth(it)
-                                },
-                                valueRange = -1f..1f,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "Cooler",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = DirectionEndCyan.copy(alpha = 0.85f),
-                                )
-                                Text(
-                                    text = "Neutral",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "Warmer",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = DirectionStartAmber.copy(alpha = 0.85f),
+                                    isActive = activeAdjustDock == PreviewAdjustDock.COLOR_GRADE,
+                                    onClick = { toggleAdjustDock(PreviewAdjustDock.COLOR_GRADE) },
                                 )
                             }
                         }
@@ -1438,6 +1652,77 @@ private fun AssemblyStudioContent(
                                 )
                             }
 
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Voice isolation & room de-noise",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Reduces background TV, AC hum & room noise between words while boosting vocal clarity.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.voiceIsolationEnabled,
+                                    onCheckedChange = { onToggleVoiceIsolation() },
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Quiet walk-in lead-in",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Softly ducks room noise before your first word so 3D hook titles, SFX & music open cleanly.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = state.quietLeadInEnabled,
+                                    onCheckedChange = { onToggleQuietLeadIn() },
+                                )
+                            }
+
+                            if (state.hookTitle.isActive) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "3D Hook sound FX",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = HookTitleSfxPlanner.describeActiveCues(state.hookTitle),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = state.hookTitle.soundFxEnabled,
+                                        onCheckedChange = { onToggleHookTitleSoundFx() },
+                                    )
+                                }
+                            }
+
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                             )
@@ -1568,12 +1853,11 @@ private fun AssemblyStudioContent(
                         onUpdateLayoutMode = onUpdateHookTitleLayoutMode,
                         onUpdatePosition = onUpdateHookTitlePosition,
                         onSelectDetectedHorizonLine = onSelectDetectedHorizonLine,
-                        onUpdateHorizonY = onUpdateHookTitleHorizonY,
                         onUpdateHorizonTilt = onUpdateHookTitleHorizonTilt,
+                        onUpdateHorizonPerspectiveYaw = onUpdateHookTitleHorizonPerspectiveYaw,
                         onToggleClipBehindHorizon = onToggleHookTitleClipBehindHorizon,
                         onUpdateDuration = onUpdateHookTitleDuration,
                         onSelectWalkOutExit = onSelectHookTitleWalkOutExit,
-                        onUpdateWalkOutTriggerMs = onUpdateHookTitleWalkOutTriggerMs,
                         onReplayWalkOutPreview = {
                             animatePreviewExpanded()
                             isPlaying = true
@@ -1595,60 +1879,171 @@ private fun AssemblyStudioContent(
                             exitPreviewReplayToken += 1
                         },
                         onToggleDropMotionBlur = onToggleHookTitleDropMotionBlur,
+                        onToggleSoundFx = onToggleHookTitleSoundFx,
+                        isSizeAdjustOpen = activeAdjustDock == PreviewAdjustDock.HOOK_SIZE,
+                        onToggleSizeAdjust = { toggleAdjustDock(PreviewAdjustDock.HOOK_SIZE) },
+                        isLineAdjustOpen = activeAdjustDock == PreviewAdjustDock.HOOK_LINE,
+                        onToggleLineAdjust = { toggleAdjustDock(PreviewAdjustDock.HOOK_LINE) },
+                        isWalkOutAdjustOpen = activeAdjustDock == PreviewAdjustDock.HOOK_WALK_OUT,
+                        onToggleWalkOutAdjust = { toggleAdjustDock(PreviewAdjustDock.HOOK_WALK_OUT) },
                         proBadge = { ProPolishPill() },
                     )
+                }
 
-                    // Subtitles & Burned-In Captions Card
+                if (activeStudioTab == AssemblyStudioTab.CAPTIONS) {
+                    // Subtitles & Captions Export Card (Off / File Only for 3rd-party editors / Burned-In + File)
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         border = BorderStroke(
                             1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            if (state.captionExportMode != CaptionExportMode.OFF) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                            },
                         ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Subtitles,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Subtitles,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Captions & Subtitles",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (!hasStudioPolishPro) {
+                                            ProPolishPill()
+                                        }
+                                    }
                                     Text(
-                                        text = "Burn captions into video",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
+                                        text = when {
+                                            !hasStudioPolishPro && state.captionExportMode == CaptionExportMode.FILE_ONLY ->
+                                                "Exports a clean video + script-accurate .SRT / .VTT file for CapCut, YouTube & editors with VideoCrew Pro."
+                                            !hasStudioPolishPro ->
+                                                "Preview animated captions live. Export burned captions or .SRT / .VTT files with VideoCrew Pro."
+                                            state.captionExportMode == CaptionExportMode.FILE_ONLY ->
+                                                "Clean video (no burned text) + script-accurate .SRT / .VTT file ready for CapCut, YouTube, Premiere or LinkedIn."
+                                            state.captionExportMode == CaptionExportMode.BURNED_AND_FILE ->
+                                                "Renders creator-style captions onto the video plus exports a companion .SRT / .VTT file."
+                                            else ->
+                                                "Choose File Only for 3rd-party editors, or Burned + File for ready-to-post captions."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    if (!hasStudioPolishPro) {
-                                        ProPolishPill()
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                CaptionExportMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = state.captionExportMode == mode,
+                                        onClick = { onUpdateCaptionExportMode(mode) },
+                                        label = {
+                                            Text(
+                                                text = mode.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(visible = state.burnCaptions) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "Caption style",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = state.captionStyle.subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            CaptionStyle.entries.forEach { style ->
+                                                FilterChip(
+                                                    selected = state.captionStyle == style,
+                                                    onClick = { onUpdateCaptionStyle(style) },
+                                                    label = { Text(style.label, style = MaterialTheme.typography.labelSmall) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "Position",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = if (state.captionPosition == CaptionPosition.SOCIAL_SAFE) {
+                                                    "Clears Reels / Shorts / TikTok UI"
+                                                } else {
+                                                    "Classic lower third"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            CaptionPosition.entries.forEach { pos ->
+                                                FilterChip(
+                                                    selected = state.captionPosition == pos,
+                                                    onClick = { onUpdateCaptionPosition(pos) },
+                                                    label = { Text(pos.label, style = MaterialTheme.typography.labelSmall) },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                                Text(
-                                    text = if (hasStudioPolishPro) {
-                                        "Renders crisp lower-third subtitles directly onto the video. A companion .srt file is always generated too."
-                                    } else {
-                                        "Try lower-third captions live in preview. Export burned-in captions & .srt with VideoCrew Pro."
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
                             }
-                            Switch(
-                                checked = state.burnCaptions,
-                                onCheckedChange = { onToggleBurnCaptions() },
-                            )
                         }
                     }
                 }
@@ -2035,23 +2430,68 @@ private fun AssemblyStudioContent(
                             }
                         }
                     }
+                    // Compact 1-line active export recipe so users see what's enabled before tapping Assemble
+                    val activeRecipe = remember(
+                        state.hookTitle,
+                        state.captionExportMode,
+                        state.autoCropSilence,
+                        state.matchAudioLoudness,
+                        state.windFilterEnabled,
+                        state.voiceIsolationEnabled,
+                        state.selectedMusicId,
+                        state.matchColorAcrossShots,
+                        state.skinRednessReduction,
+                        state.warmth,
+                        selectedIntro,
+                        selectedOutro,
+                    ) {
+                        buildList {
+                            if (state.hookTitle.isActive) {
+                                add(
+                                    if (state.hookTitle.placeBehindPerson) {
+                                        "3D Hook (Behind)"
+                                    } else {
+                                        "3D Hook"
+                                    },
+                                )
+                            }
+                            when (state.captionExportMode) {
+                                CaptionExportMode.BURNED_AND_FILE -> add("Captions + .SRT")
+                                CaptionExportMode.FILE_ONLY -> add(".SRT / .VTT")
+                                CaptionExportMode.OFF -> Unit
+                            }
+                            if (state.autoCropSilence) add("Auto-Crop")
+                            if (state.matchAudioLoudness) add("Loudness")
+                            if (state.windFilterEnabled) add("Wind Filter")
+                            if (state.voiceIsolationEnabled) add("Voice Boost")
+                            if (state.selectedMusicId != null) add("Music")
+                            if (state.matchColorAcrossShots && state.shots.size >= 2) add("Color Match")
+                            if (state.skinRednessReduction > 0.01f || abs(state.warmth) > 0.01f) add("Grade")
+                            if (selectedIntro != null) add("Intro")
+                            if (selectedOutro != null) add("Outro")
+                        }
+                    }
+                    if (activeRecipe.isNotEmpty()) {
+                        Text(
+                            text = activeRecipe.joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 6.dp),
+                        )
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text("Cancel")
-                        }
                         Button(
                             onClick = onConfirm,
                             enabled = includedCount > 0,
-                            modifier = Modifier.weight(1.4f),
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                         ) {
                             Icon(
@@ -2077,6 +2517,7 @@ private fun AssemblyStudioContent(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -2475,6 +2916,515 @@ private fun AssemblyStudioPreview() {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AdjustUnderPreviewPill(
+    label: String,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (isActive) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isActive) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            },
+        ),
+        modifier = modifier,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = null,
+                tint = if (isActive) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isActive) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewLiveAdjustDock(
+    dock: PreviewAdjustDock,
+    hookTitle: HookTitleConfig,
+    firstShotDurationMs: Long,
+    skinRednessReduction: Float,
+    warmth: Float,
+    isColorGradeIdentity: Boolean,
+    onUpdateHorizonY: (Float) -> Unit,
+    onUpdateHorizonTilt: (Float) -> Unit,
+    onUpdateHorizonPerspectiveYaw: (Float) -> Unit,
+    onUpdateFontSizeScale: (Float) -> Unit,
+    onUpdateWalkOutTriggerMs: (Long) -> Unit,
+    onReplayWalkOutPreview: () -> Unit,
+    onUpdateSkinRedness: (Float) -> Unit,
+    onUpdateWarmth: (Float) -> Unit,
+    onResetColorGrade: () -> Unit,
+    onDone: () -> Unit,
+) {
+    val dockTitle = when (dock) {
+        PreviewAdjustDock.HOOK_LINE -> "Surface Line & Perspective"
+        PreviewAdjustDock.HOOK_SIZE -> "Title Size"
+        PreviewAdjustDock.HOOK_WALK_OUT -> "Walk-Out Collapse Timing"
+        PreviewAdjustDock.COLOR_GRADE -> "Skin Tone & Warmth"
+        PreviewAdjustDock.NONE -> return
+    }
+
+    val safeClipMs = firstShotDurationMs.coerceAtLeast(2_500L)
+    val maxTriggerMs = (safeClipMs - 300L).coerceAtLeast(1_500L)
+    val activeTriggerMs = (hookTitle.resolveExitStartMs(safeClipMs) ?: 3_000L)
+        .coerceIn(1_000L, maxTriggerMs)
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(top = 8.dp, bottom = 4.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            // Compact header with live context action + Done button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = dockTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    when (dock) {
+                        PreviewAdjustDock.HOOK_LINE -> {
+                            val hasTilt = abs(hookTitle.resolvedHorizonLineTiltDeg) >= 0.1f
+                            val hasPersp = abs(hookTitle.resolvedHorizonPerspectiveYawDeg) >= 0.5f
+                            if (hasTilt || hasPersp) {
+                                TextButton(
+                                    onClick = {
+                                        onUpdateHorizonTilt(0f)
+                                        onUpdateHorizonPerspectiveYaw(0f)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Text(
+                                        text = if (hasPersp) "Flat & Level" else "Level",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
+                        }
+                        PreviewAdjustDock.HOOK_WALK_OUT -> {
+                            TextButton(
+                                onClick = onReplayWalkOutPreview,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Replay,
+                                    contentDescription = "Replay walk-out",
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text("Replay", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        PreviewAdjustDock.COLOR_GRADE -> {
+                            if (!isColorGradeIdentity) {
+                                TextButton(
+                                    onClick = onResetColorGrade,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp),
+                                ) {
+                                    Text("Reset", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                    FilledTonalButton(
+                        onClick = onDone,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.height(28.dp),
+                    ) {
+                        Text(
+                            text = "Done",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+
+            when (dock) {
+                PreviewAdjustDock.HOOK_LINE -> {
+                    var selectedAxis by remember { mutableStateOf(SurfaceSliderAxis.HEIGHT) }
+                    val yPct = (hookTitle.resolvedHorizonLineYFraction * 100f).roundToInt()
+                    val tilt = hookTitle.resolvedHorizonLineTiltDeg
+                    val angleText = if (abs(tilt) < 0.1f) {
+                        "0°"
+                    } else {
+                        String.format(Locale.US, "%+.1f°", tilt)
+                    }
+                    val perspYaw = hookTitle.resolvedHorizonPerspectiveYawDeg
+                    val perspText = when {
+                        abs(perspYaw) < 0.5f -> "0°"
+                        perspYaw > 0f -> "R +${perspYaw.roundToInt()}°"
+                        else -> "L ${perspYaw.roundToInt()}°"
+                    }
+
+                    // Compact 3-chip selector sharing ONE slider so the live preview stays generous
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val axisChips = listOf(
+                            Triple(SurfaceSliderAxis.HEIGHT, "Height", "$yPct%"),
+                            Triple(SurfaceSliderAxis.TILT, "Tilt", angleText),
+                            Triple(SurfaceSliderAxis.DEPTH, "Depth", perspText),
+                        )
+                        axisChips.forEach { (axis, label, valueText) ->
+                            val isSelected = selectedAxis == axis
+                            Surface(
+                                onClick = { selectedAxis = axis },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                    },
+                                ),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "$label · $valueText",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    when (selectedAxis) {
+                        SurfaceSliderAxis.HEIGHT -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { onUpdateHorizonY(hookTitle.resolvedHorizonLineYFraction - 0.01f) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Text("Up", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Slider(
+                                    value = hookTitle.resolvedHorizonLineYFraction,
+                                    onValueChange = onUpdateHorizonY,
+                                    valueRange = HookTitleConfig.MIN_HORIZON_Y_FRACTION..HookTitleConfig.MAX_HORIZON_Y_FRACTION,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { onUpdateHorizonY(hookTitle.resolvedHorizonLineYFraction + 0.01f) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Text("Down", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        SurfaceSliderAxis.TILT -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { onUpdateHorizonTilt(tilt - 0.5f) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Text("-0.5°", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Slider(
+                                    value = tilt,
+                                    onValueChange = onUpdateHorizonTilt,
+                                    valueRange = HookTitleConfig.MIN_HORIZON_TILT_DEG..HookTitleConfig.MAX_HORIZON_TILT_DEG,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { onUpdateHorizonTilt(tilt + 0.5f) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Text("+0.5°", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                        SurfaceSliderAxis.DEPTH -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { onUpdateHorizonPerspectiveYaw(perspYaw - 5f) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Text("-5°", style = MaterialTheme.typography.labelSmall)
+                                }
+                                Slider(
+                                    value = perspYaw,
+                                    onValueChange = onUpdateHorizonPerspectiveYaw,
+                                    valueRange = HookTitleConfig.MIN_HORIZON_PERSPECTIVE_YAW_DEG..HookTitleConfig.MAX_HORIZON_PERSPECTIVE_YAW_DEG,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { onUpdateHorizonPerspectiveYaw(perspYaw + 5f) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.heightIn(min = 36.dp),
+                                ) {
+                                    Text("+5°", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                PreviewAdjustDock.HOOK_SIZE -> {
+                    val scalePct = (hookTitle.fontSizeScale * 100f).roundToInt()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Scale",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "$scalePct%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        TextButton(
+                            onClick = {
+                                onUpdateFontSizeScale(
+                                    (hookTitle.fontSizeScale - 0.10f).coerceIn(
+                                        HookTitleConfig.MIN_FONT_SIZE_SCALE,
+                                        HookTitleConfig.MAX_FONT_SIZE_SCALE,
+                                    ),
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp),
+                        ) {
+                            Text("−10%", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Slider(
+                            value = hookTitle.fontSizeScale.coerceIn(
+                                HookTitleConfig.MIN_FONT_SIZE_SCALE,
+                                HookTitleConfig.MAX_FONT_SIZE_SCALE,
+                            ),
+                            onValueChange = onUpdateFontSizeScale,
+                            valueRange = HookTitleConfig.MIN_FONT_SIZE_SCALE..HookTitleConfig.MAX_FONT_SIZE_SCALE,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                onUpdateFontSizeScale(
+                                    (hookTitle.fontSizeScale + 0.10f).coerceIn(
+                                        HookTitleConfig.MIN_FONT_SIZE_SCALE,
+                                        HookTitleConfig.MAX_FONT_SIZE_SCALE,
+                                    ),
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.height(26.dp),
+                        ) {
+                            Text("+10%", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                PreviewAdjustDock.HOOK_WALK_OUT -> {
+                    val triggerSecText = String.format(Locale.US, "%.1fs", activeTriggerMs / 1000f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Collapse starts at",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = triggerSecText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = activeTriggerMs.toFloat(),
+                        onValueChange = { onUpdateWalkOutTriggerMs(it.roundToInt().toLong()) },
+                        valueRange = 1_000f..maxTriggerMs.toFloat().coerceAtLeast(1_500f),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                PreviewAdjustDock.COLOR_GRADE -> {
+                    val rednessPct = (skinRednessReduction * 100f).roundToInt()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Skin redness reduction",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = if (rednessPct == 0) "Off" else "$rednessPct%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (rednessPct > 0) StudioTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = skinRednessReduction,
+                        onValueChange = onUpdateSkinRedness,
+                        valueRange = 0f..1f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    val warmthPct = (warmth * 100f).roundToInt()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Warmth / Coolness",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = when {
+                                warmthPct == 0 -> "Neutral"
+                                warmthPct > 0 -> "Warmer +$warmthPct%"
+                                else -> "Cooler $warmthPct%"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = when {
+                                warmthPct > 0 -> DirectionStartAmber
+                                warmthPct < 0 -> DirectionEndCyan
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Slider(
+                        value = warmth,
+                        onValueChange = onUpdateWarmth,
+                        valueRange = -1f..1f,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                PreviewAdjustDock.NONE -> Unit
             }
         }
     }

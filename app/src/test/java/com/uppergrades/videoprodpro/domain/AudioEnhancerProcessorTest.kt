@@ -107,4 +107,75 @@ class AudioEnhancerProcessorTest {
         assertEquals(0.09, speechGain, 0.005)
         assertTrue("End of video should fade nearly to zero, got $outroFadeGain", abs(outroFadeGain) < 0.02)
     }
+
+    @Test
+    fun `quiet lead-in ducks room noise before speech and smoothly ramps to unity at first word`() {
+        val leadInEndMs = 2_400L
+
+        val emptyRoomGain = ClipAudioAnalyzer.computeQuietLeadInGain(
+            timeMs = 500.0,
+            quietLeadInEndMs = leadInEndMs,
+        )
+        val midRampGain = ClipAudioAnalyzer.computeQuietLeadInGain(
+            timeMs = 2_330.0, // midpoint of 140ms ramp (2260..2400)
+            quietLeadInEndMs = leadInEndMs,
+        )
+        val speakingGain = ClipAudioAnalyzer.computeQuietLeadInGain(
+            timeMs = 2_400.0,
+            quietLeadInEndMs = leadInEndMs,
+        )
+        val bypassedGain = ClipAudioAnalyzer.computeQuietLeadInGain(
+            timeMs = 50.0,
+            quietLeadInEndMs = 150L,
+        )
+
+        assertEquals(0.05, emptyRoomGain, 1e-4)
+        assertTrue("Mid-ramp should smoothly transition near ~0.525, got $midRampGain", midRampGain in 0.45..0.60)
+        assertEquals(1.0, speakingGain, 1e-6)
+        assertEquals("Short lead-in <=200ms should stay untouched", 1.0, bypassedGain, 1e-6)
+    }
+
+    @Test
+    fun `voice isolation attenuates quiet room noise while keeping vocal-level speech full`() {
+        val sampleRate = 48_000
+        val filter = VoiceIsolationFilter(
+            sampleRateHz = sampleRate,
+            channelCount = 1,
+            referenceSpeechRms = 0.16f,
+        )
+
+        fun processSteadySine(freqHz: Double, amplitude: Double, durationSec: Double = 0.4): Double {
+            filter.reset()
+            val n = (sampleRate * durationSec).toInt()
+            var sumSq = 0.0
+            var count = 0
+            for (i in 0 until n) {
+                val raw = amplitude * sin(2.0 * PI * freqHz * i / sampleRate)
+                val eq = filter.processEqSample(0, raw)
+                val gain = filter.updateFrameExpanderGain(abs(eq))
+                val out = eq * gain
+                if (i >= n / 2) {
+                    sumSq += out * out
+                    count++
+                }
+            }
+            return sqrt(sumSq / count)
+        }
+
+        // Low-level ambient background TV/chatter (amplitude 0.008 @ 500 Hz)
+        val inputNoiseRms = 0.008 / sqrt(2.0)
+        val outputNoiseRms = processSteadySine(freqHz = 500.0, amplitude = 0.008)
+        // Normal speaking voice (amplitude 0.25 @ 500 Hz)
+        val inputSpeechRms = 0.25 / sqrt(2.0)
+        val outputSpeechRms = processSteadySine(freqHz = 500.0, amplitude = 0.25)
+
+        assertTrue(
+            "Expected quiet room noise to be reduced below 45% of input, got ${outputNoiseRms / inputNoiseRms}",
+            outputNoiseRms < inputNoiseRms * 0.45,
+        )
+        assertTrue(
+            "Expected speaking voice to stay near full level (>90%), got ${outputSpeechRms / inputSpeechRms}",
+            outputSpeechRms > inputSpeechRms * 0.90,
+        )
+    }
 }

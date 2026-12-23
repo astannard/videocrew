@@ -779,4 +779,275 @@ class HookTitleOverlayTest {
         assertThat(animFrame.enterProgress).isGreaterThan(0f)
         assertThat(animFrame.enterProgress).isLessThan(1f)
     }
+
+    @Test
+    fun horizonHandleMath_roundTripsEndpointsAndSnapsNearLevel() {
+        val w = 360f
+        val h = 640f
+
+        // Positive tilt round-trip on 9:16 portrait preview
+        val endpoints = HorizonHandleMath.endpointsFromLine(
+            yFraction = 0.62f,
+            tiltDeg = 4.5f,
+            frameWidthPx = w,
+            frameHeightPx = h,
+        )
+        assertThat(endpoints.rightYFraction).isGreaterThan(endpoints.leftYFraction)
+
+        val (resolvedY, resolvedTilt) = HorizonHandleMath.lineFromEndpoints(
+            leftYFraction = endpoints.leftYFraction,
+            rightYFraction = endpoints.rightYFraction,
+            frameWidthPx = w,
+            frameHeightPx = h,
+        )
+        assertThat(resolvedY).isWithin(0.002f).of(0.62f)
+        assertThat(resolvedTilt).isWithin(0.15f).of(4.5f)
+
+        // Near-level tiny tilt magnetically snaps cleanly to 0°
+        val nearLevel = HorizonHandleMath.endpointsFromLine(
+            yFraction = 0.55f,
+            tiltDeg = 0.25f,
+            frameWidthPx = w,
+            frameHeightPx = h,
+        )
+        val (_, snappedTilt) = HorizonHandleMath.lineFromEndpoints(
+            leftYFraction = nearLevel.leftYFraction,
+            rightYFraction = nearLevel.rightYFraction,
+            frameWidthPx = w,
+            frameHeightPx = h,
+        )
+        assertThat(snappedTilt).isEqualTo(0f)
+
+        // Vertical whole-line shift preserves tilt and clamps safely inside valid range
+        val (shiftedY, shiftedTilt) = HorizonHandleMath.shiftLineVertically(
+            yFraction = 0.58f,
+            deltaYFraction = 0.10f,
+            tiltDeg = -3.2f,
+        )
+        assertThat(shiftedY).isWithin(0.0001f).of(0.68f)
+        assertThat(shiftedTilt).isWithin(0.0001f).of(-3.2f)
+    }
+
+    @Test
+    fun horizonHandleMath_hitTestsLeftRightHandlesAndCenterLine() {
+        val leftX = 50f
+        val leftY = 300f
+        val rightX = 310f
+        val rightY = 320f
+
+        assertThat(
+            HorizonHandleMath.hitTestHandle(54f, 304f, leftX, leftY, rightX, rightY, 26f, 18f),
+        ).isEqualTo(HorizonDragTarget.LEFT_HANDLE)
+
+        assertThat(
+            HorizonHandleMath.hitTestHandle(306f, 318f, leftX, leftY, rightX, rightY, 26f, 18f),
+        ).isEqualTo(HorizonDragTarget.RIGHT_HANDLE)
+
+        assertThat(
+            HorizonHandleMath.hitTestHandle(180f, 312f, leftX, leftY, rightX, rightY, 26f, 18f),
+        ).isEqualTo(HorizonDragTarget.CENTER_LINE)
+
+        assertThat(
+            HorizonHandleMath.hitTestHandle(180f, 100f, leftX, leftY, rightX, rightY, 26f, 18f),
+        ).isEqualTo(HorizonDragTarget.NONE)
+    }
+
+    @Test
+    fun horizonPerspectiveMath_shrinksRecedingSideAndAnchorsTrapezoidToSurfaceLine() {
+        val focal = HorizonPerspectiveMath.resolveFocalPx(1080, 1920)
+        assertThat(focal).isGreaterThan(900f)
+
+        // Flat (0°): uniform 1.0 scale everywhere
+        assertThat(HorizonPerspectiveMath.scaleAtOffsetX(-300f, 0f, focal)).isWithin(0.0001f).of(1f)
+        assertThat(HorizonPerspectiveMath.scaleAtOffsetX(300f, 0f, focal)).isWithin(0.0001f).of(1f)
+        assertThat(HorizonPerspectiveMath.nearSideScale(600f, 0f, focal)).isWithin(0.0001f).of(1f)
+        assertThat(HorizonPerspectiveMath.nearToFarRatio(600f, 0f, focal)).isWithin(0.0001f).of(1f)
+
+        // Positive yaw (+28°): right side recedes away (shrinks < 1), left side comes closer (> 1)
+        val leftScalePos = HorizonPerspectiveMath.scaleAtOffsetX(-300f, 28f, focal)
+        val centerScalePos = HorizonPerspectiveMath.scaleAtOffsetX(0f, 28f, focal)
+        val rightScalePos = HorizonPerspectiveMath.scaleAtOffsetX(300f, 28f, focal)
+        assertThat(leftScalePos).isGreaterThan(centerScalePos)
+        assertThat(centerScalePos).isWithin(0.001f).of(1f)
+        assertThat(rightScalePos).isLessThan(centerScalePos)
+        assertThat(HorizonPerspectiveMath.nearSideScale(600f, 28f, focal)).isWithin(0.001f).of(leftScalePos)
+        assertThat(HorizonPerspectiveMath.nearToFarRatio(600f, 28f, focal)).isGreaterThan(1.15f)
+
+        // Negative yaw (-28°): left side recedes away (shrinks < 1), right side comes closer (> 1)
+        val leftScaleNeg = HorizonPerspectiveMath.scaleAtOffsetX(-300f, -28f, focal)
+        val rightScaleNeg = HorizonPerspectiveMath.scaleAtOffsetX(300f, -28f, focal)
+        assertThat(leftScaleNeg).isLessThan(1f)
+        assertThat(rightScaleNeg).isGreaterThan(1f)
+        assertThat(leftScaleNeg).isWithin(0.001f).of(rightScalePos)
+
+        // Trapezoid guide anchored on a tilted surface line: far edge is strictly shorter than near edge
+        val guide = HorizonPerspectiveMath.projectTrapezoidGuide(
+            leftX = 80f,
+            leftY = 600f,
+            rightX = 680f,
+            rightY = 540f,
+            baseGuideHeightPx = 100f,
+            yawDeg = 30f,
+            focalPx = focal,
+        )
+        assertThat(guide.bottomLeftX).isEqualTo(80f)
+        assertThat(guide.bottomLeftY).isEqualTo(600f)
+        assertThat(guide.bottomRightX).isEqualTo(680f)
+        assertThat(guide.bottomRightY).isEqualTo(540f)
+        val nearEdgeLen = kotlin.math.hypot(
+            (guide.topLeftX - guide.bottomLeftX).toDouble(),
+            (guide.topLeftY - guide.bottomLeftY).toDouble(),
+        )
+        val farEdgeLen = kotlin.math.hypot(
+            (guide.topRightX - guide.bottomRightX).toDouble(),
+            (guide.topRightY - guide.bottomRightY).toDouble(),
+        )
+        assertThat(nearEdgeLen).isGreaterThan(100.0)
+        assertThat(farEdgeLen).isLessThan(100.0)
+        assertThat(nearEdgeLen / farEdgeLen).isGreaterThan(1.15)
+    }
+
+    @Test
+    fun hookTitleConfig_resolvesHorizonPerspectiveYawOnlyWhenHorizonAlignedAndClampsRange() {
+        val nonHorizon = HookTitleConfig(
+            enabled = true,
+            text = "TABLE SHOT",
+            position = HookTitlePosition.UPPER,
+            horizonPerspectiveYawDeg = 25f,
+        )
+        assertThat(nonHorizon.resolvedHorizonPerspectiveYawDeg).isEqualTo(0f)
+
+        val alignedPositive = nonHorizon.copy(
+            position = HookTitlePosition.HORIZON,
+            horizonPerspectiveYawDeg = 99f,
+        )
+        assertThat(alignedPositive.resolvedHorizonPerspectiveYawDeg)
+            .isEqualTo(HookTitleConfig.MAX_HORIZON_PERSPECTIVE_YAW_DEG)
+
+        val alignedNegative = nonHorizon.copy(
+            position = HookTitlePosition.HORIZON,
+            horizonPerspectiveYawDeg = -99f,
+        )
+        assertThat(alignedNegative.resolvedHorizonPerspectiveYawDeg)
+            .isEqualTo(HookTitleConfig.MIN_HORIZON_PERSPECTIVE_YAW_DEG)
+    }
+
+    @Test
+    fun roomLightingAnalyzer_samplesWarmWoodVsCoolSlateSurfaceShadowTintBelowHorizon() {
+        val w = 48
+        val h = 64
+        val wallColor = (0xFF shl 24) or (170 shl 16) or (172 shl 8) or 175
+        val warmWood = (0xFF shl 24) or (188 shl 16) or (118 shl 8) or 58
+        val coolSlate = (0xFF shl 24) or (74 shl 16) or (122 shl 8) or 184
+
+        fun buildFrame(surfaceColor: Int): IntArray {
+            val px = IntArray(w * h)
+            val splitY = (h * 0.60f).toInt()
+            for (y in 0 until h) {
+                val c = if (y < splitY) wallColor else surfaceColor
+                for (x in 0 until w) {
+                    px[y * w + x] = c
+                }
+            }
+            return px
+        }
+
+        val woodProfile = RoomLightingAnalyzer.analyzeRgbPixels(
+            pixels = buildFrame(warmWood),
+            width = w,
+            height = h,
+            horizonYFraction = 0.60f,
+        )
+        val slateProfile = RoomLightingAnalyzer.analyzeRgbPixels(
+            pixels = buildFrame(coolSlate),
+            width = w,
+            height = h,
+            horizonYFraction = 0.60f,
+        )
+        assertThat(woodProfile).isNotNull()
+        assertThat(slateProfile).isNotNull()
+
+        val woodShadowR = (woodProfile!!.surfaceShadowTintArgb ushr 16) and 0xFF
+        val woodShadowB = woodProfile.surfaceShadowTintArgb and 0xFF
+        assertThat(woodShadowR).isGreaterThan(woodShadowB)
+
+        val slateShadowR = (slateProfile!!.surfaceShadowTintArgb ushr 16) and 0xFF
+        val slateShadowB = slateProfile.surfaceShadowTintArgb and 0xFF
+        assertThat(slateShadowB).isGreaterThan(slateShadowR)
+
+        // Surface bounce light also preserves the table hue
+        val woodBounceR = (woodProfile.surfaceBounceArgb ushr 16) and 0xFF
+        val woodBounceB = woodProfile.surfaceBounceArgb and 0xFF
+        assertThat(woodBounceR).isGreaterThan(woodBounceB)
+
+        val slateBounceR = (slateProfile.surfaceBounceArgb ushr 16) and 0xFF
+        val slateBounceB = slateProfile.surfaceBounceArgb and 0xFF
+        assertThat(slateBounceB).isGreaterThan(slateBounceR)
+    }
+
+    @Test
+    fun `Walk-Out exit clamps early enough on short clips so Peel and Drop completes before video ends`() {
+        val clipDurationMs = 5_200L
+        val config = HookTitleConfig(
+            enabled = true,
+            text = "ARE YOU EXAM READY",
+            exitTrigger = HookTitleExitTrigger.ON_WALK_OUT,
+            exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+            walkOutTriggerMs = 4_600L, // Late walk-out leaving only 600ms if unclamped
+        )
+
+        val exitStart = config.resolveExitStartMs(clipKeptDurationMs = clipDurationMs)!!
+        val effectiveDuration = config.resolveEffectiveDurationMs(clipKeptDurationMs = clipDurationMs)
+
+        // Exit must finish cleanly BEFORE clip ends (5,200ms) with full collapse room
+        assertThat(effectiveDuration).isLessThan(clipDurationMs)
+        assertThat(effectiveDuration - exitStart).isAtLeast(1_200L)
+
+        // Evaluate animator right at effectiveDuration -> full exit reached, then hidden before clip end
+        val atFinish = HookTitleAnimator.evaluate(
+            presentationTimeMs = effectiveDuration,
+            startTimeMs = 0L,
+            durationMs = effectiveDuration,
+            exitTransition = config.exitTransition,
+            entranceTransition = config.entranceTransition,
+            explicitExitStartMs = exitStart,
+            maxDurationMs = HookTitleConfig.MAX_WALK_OUT_DURATION_MS,
+        )
+        assertThat(atFinish.exitProgress).isAtLeast(0.99f)
+
+        val atClipEnd = HookTitleAnimator.evaluate(
+            presentationTimeMs = clipDurationMs,
+            startTimeMs = 0L,
+            durationMs = effectiveDuration,
+            exitTransition = config.exitTransition,
+            entranceTransition = config.entranceTransition,
+            explicitExitStartMs = exitStart,
+            maxDurationMs = HookTitleConfig.MAX_WALK_OUT_DURATION_MS,
+        )
+        assertThat(atClipEnd.visible).isFalse()
+    }
+
+    @Test
+    fun `fixed-timer hook clamps to clip duration so exit animation completes before cut`() {
+        val clipDurationMs = 4_800L
+        val config = HookTitleConfig(
+            enabled = true,
+            text = "ARE YOU EXAM READY",
+            durationMs = 6_000L,
+            exitTrigger = HookTitleExitTrigger.FIXED_TIMER,
+            exitTransition = HookTitleExitTransition.UNSTICK_DROP,
+        )
+
+        val effectiveDuration = config.resolveEffectiveDurationMs(clipKeptDurationMs = clipDurationMs)
+        assertThat(effectiveDuration).isLessThan(clipDurationMs)
+
+        val atFinish = HookTitleAnimator.evaluate(
+            presentationTimeMs = effectiveDuration,
+            startTimeMs = 0L,
+            durationMs = effectiveDuration,
+            exitTransition = config.exitTransition,
+            entranceTransition = config.entranceTransition,
+        )
+        assertThat(atFinish.exitProgress).isAtLeast(0.99f)
+    }
 }

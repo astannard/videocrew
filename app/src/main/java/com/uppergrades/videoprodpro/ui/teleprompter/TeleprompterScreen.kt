@@ -142,6 +142,7 @@ import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -204,6 +205,14 @@ fun TeleprompterScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showMicSheet by remember { mutableStateOf(false) }
     var isLandscapePreferred by remember { mutableStateOf(false) }
+    var assistCoachMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(assistCoachMessage) {
+        if (assistCoachMessage != null) {
+            delay(2800L)
+            assistCoachMessage = null
+        }
+    }
 
     val requiredPermissions = remember {
         arrayOf(
@@ -635,8 +644,68 @@ fun TeleprompterScreen(
                     label = walkInLabel,
                     active = walkInSec > 0f,
                     activeColor = Color(0xFF4ADE80),
-                    onClick = { viewModel.cycleWalkInHookSeconds() },
+                    onClick = {
+                        val presets = listOf(0f, 1.5f, 2f, 3f)
+                        val nextWalkIn = presets.firstOrNull { it > walkInSec + 0.05f } ?: 0f
+                        viewModel.cycleWalkInHookSeconds()
+                        assistCoachMessage = if (nextWalkIn <= 0f) {
+                            "Walk-In off — starts straight on your lines."
+                        } else {
+                            val nextText = if (nextWalkIn % 1f == 0f) {
+                                "${nextWalkIn.toInt()}s"
+                            } else {
+                                String.format(Locale.US, "%.1fs", nextWalkIn)
+                            }
+                            "Walk-In $nextText: records an empty intro frame for 3D titles behind you, then cues you to step in."
+                        }
+                    },
                 )
+                val autoStopEnabled = settings.autoStopOnSilence
+                val silenceSecLabel = if (settings.silenceStopSeconds % 1f == 0f) {
+                    "${settings.silenceStopSeconds.toInt()}s"
+                } else {
+                    String.format(Locale.US, "%.1fs", settings.silenceStopSeconds)
+                }
+                FilmingAssistChip(
+                    icon = Icons.Default.Mic,
+                    label = if (autoStopEnabled) "Auto-Stop $silenceSecLabel" else "Auto-Stop",
+                    active = autoStopEnabled,
+                    activeColor = DirectionCueViolet,
+                    onClick = {
+                        val nextEnabled = !autoStopEnabled
+                        viewModel.updateAutoStopOnSilence(nextEnabled)
+                        assistCoachMessage = if (nextEnabled) {
+                            "Auto-Stop on: stops recording hands-free after $silenceSecLabel of silence at the end of your script."
+                        } else {
+                            "Auto-Stop off — tap Stop when you finish your take."
+                        }
+                    },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = assistCoachMessage != null && !uiState.isRecording,
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+            ) {
+                assistCoachMessage?.let { coachText ->
+                    Surface(
+                        color = Color(0xFF101824).copy(alpha = 0.90f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .clickable { assistCoachMessage = null },
+                    ) {
+                        Text(
+                            text = coachText,
+                            color = Color.White.copy(alpha = 0.92f),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
             }
 
             // 2b. Middle Stage: Teleprompter Script anchored cleanly at the top near the camera lens,
@@ -712,6 +781,21 @@ fun TeleprompterScreen(
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         softWrap = false,
+                                    )
+                                }
+                            } else if (uiState.isScrolling) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = DirectionEndCyan.copy(alpha = 0.22f),
+                                    border = BorderStroke(1.dp, DirectionEndCyan.copy(alpha = 0.65f)),
+                                ) {
+                                    Text(
+                                        text = "REHEARSE",
+                                        color = DirectionEndCyan,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        maxLines = 1,
                                     )
                                 }
                             }
@@ -1275,17 +1359,49 @@ fun TeleprompterScreen(
                     )
                 }
 
-                // Play / Pause scroll manually
-                IconButton(
-                    onClick = { scene?.let { viewModel.toggleScrolling(it) } },
-                    enabled = scene != null && !uiState.isCountingDown,
+                // Rehearse (dry-run scroll without saving a take) / Pause scroll
+                val isRehearsing = uiState.isScrolling && !uiState.isRecording
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isRehearsing) {
+                        DirectionEndCyan.copy(alpha = 0.24f)
+                    } else {
+                        Color.White.copy(alpha = 0.14f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isRehearsing) DirectionEndCyan.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.18f),
+                    ),
+                    modifier = Modifier
+                        .semantics(mergeDescendants = true) {}
+                        .clickable(enabled = scene != null && !uiState.isCountingDown) {
+                            scene?.let { viewModel.toggleScrolling(it) }
+                        },
                 ) {
-                    Icon(
-                        imageVector = if (uiState.isScrolling) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (uiState.isScrolling) "Pause script scroll" else "Start script scroll",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp),
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (uiState.isScrolling) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (uiState.isScrolling) "Pause script scroll" else "Rehearse script scroll",
+                            tint = if (isRehearsing) DirectionEndCyan else Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = when {
+                                uiState.isRecording && uiState.isScrolling -> "Pause"
+                                uiState.isRecording -> "Scroll"
+                                isRehearsing -> "Pause"
+                                else -> "Rehearse"
+                            },
+                            color = if (isRehearsing) DirectionEndCyan else Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 // Primary Record / Stop shutter button

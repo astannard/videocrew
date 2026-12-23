@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VideoCrew — Google Play Store Assets Preview (Staged)</title>
+<style>
+  :root {
+    --bg: #0E1117;
+    --surface: #171C24;
+    --line: #2C3644;
+    --ink: #F2F5F9;
+    --muted: #9AA6B6;
+    --sky: #5BC4FF;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: 36px 28px 64px;
+    max-width: 1400px;
+    margin: 0 auto;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 20px;
+    margin-bottom: 32px;
+  }
+  h1 { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
+  .badge {
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(91, 196, 255, 0.14);
+    border: 1px solid rgba(91, 196, 255, 0.4);
+    color: var(--sky);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  h2 {
+    font-size: 15px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--muted);
+    margin: 28px 0 14px;
+  }
+  .feature-wrap {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 16px;
+    display: inline-block;
+    max-width: 100%;
+  }
+  .feature-wrap img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 10px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 20px;
+  }
+  figure {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  figure img {
+    width: 100%;
+    height: auto;
+    border-radius: 10px;
+    display: block;
+  }
+  figcaption {
+    font-size: 13px;
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  figcaption strong { color: var(--ink); display: block; margin-bottom: 2px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>VideoCrew — Google Play Store Assets</h1>
+    <span class="badge">Staged locally · Not uploaded yet</span>
+  </header>
+
+  <h2>Feature Graphic (1024 × 500 RGB PNG)</h2>
+  <div class="feature-wrap">
+    <img src="../google-play/feature-graphic-1024x500.png" alt="VideoCrew Feature Graphic" />
+  </div>
+
+  <h2>Phone Screenshots (8 × 1080 × 1920 RGB PNG)</h2>
+  <div class="grid">
+    <figure>
+      <img src="../google-play/phone-screenshots/01_film_shot_by_shot_1080x1920.png" alt="Slide 1" />
+      <figcaption><strong>01 · Shot-by-Shot Teleprompter</strong>Direction banners, external mic VU meter &amp; silence auto-stop</figcaption>
+    </figure>
+    <figure>
+      <img src="../google-play/phone-screenshots/02_3d_hook_titles_1080x1920.png" alt="Slide 2" />
+      <figcaption><strong>02 · 3D Room-Anchored Hooks (New)</strong>Receding 3D surface perspective, cast shadows &amp; live slider dock</figcaption>
+    </figure>
+    <figure>
+      <img src="../google-play/phone-screenshots/03_hands_free_auto_zoom_1080x1920.png" alt="Slide 3" />
+      <figcaption><strong>03 · Hands-Free Auto-Zoom</strong>Automatic punch-ins &amp; mid-shot cue cards</figcaption>
+    </figure>
+    <figure>
+      <img src="../google-play/phone-screenshots/04_ai_directed_scripts_1080x1920.png" alt="Slide 4" />
+      <figcaption><strong>04 · AI Script Studio</strong>Timed directed shots, brand voices &amp; 3 opening hooks</figcaption>
+    </figure>
+    <figure>
+      <img src="../google-play/phone-screenshots/05_break_scripts_into_shots_1080x1920.png" alt="Slide 5" />
+      <figcaption><strong>05 · Bite-Sized Shot Lists</strong>Shot progress, rehearsal mode &amp; Google Drive import</figcaption>
+    </figure>
+    <figure>
+      <img src="../google-play/phone-screenshots/06_pick_your_best_take_1080x1920.png" alt="Slide 6" />
+      <figcaption><strong>06 · Best-Take Review</strong>1-tap star keeper &amp; instant reshoot</figcaption>
+    </figure>
+    <figure>
+      <img src="../google-play/phone-screenshots/07_one_tap_finished_video_1080x1920.png" alt="Slide 7" />
+      <figcaption><strong>07 · On-Device Assembly</strong>Silence auto-crop, GPU colour match &amp; zero timeline</figcaption>
+    </figure>
+    <figure>
+      <img src="../google-play/phone-screenshots/08_export_srt_vtt_wear_1080x1920.png" alt="Slide 8" />
+      <figcaption><strong>08 · .SRT / .VTT Handoff + Wear OS (New)</strong>CapCut, Premiere, DaVinci, YouTube export + wrist viewfinder</figcaption>
+    </figure>
+  </div>
+</body>
+</html>

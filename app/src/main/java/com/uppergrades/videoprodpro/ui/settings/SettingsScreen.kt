@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -103,6 +106,14 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private enum class SettingsCategory(val label: String) {
+    ALL("All"),
+    FILMING("Filming"),
+    AI("AI & Voices"),
+    CLOUD("Cloud"),
+    PLAN("Plan"),
+}
 
 @Composable
 fun SettingsScreen(
@@ -262,15 +273,52 @@ fun SettingsScreenContent(
             )
         },
     ) { innerPadding ->
+        var selectedCategory by remember { mutableStateOf(SettingsCategory.ALL) }
+        val scrollState = rememberScrollState()
+        LaunchedEffect(selectedCategory) {
+            scrollState.scrollTo(0)
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(innerPadding),
         ) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(SettingsCategory.entries, key = { it.name }) { category ->
+                    FilterChip(
+                        selected = selectedCategory == category,
+                        onClick = { selectedCategory = category },
+                        label = {
+                            Text(
+                                text = category.label,
+                                maxLines = 1,
+                                fontWeight = if (selectedCategory == category) {
+                                    FontWeight.SemiBold
+                                } else {
+                                    FontWeight.Normal
+                                },
+                            )
+                        },
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
             // Section 0: VideoProdPro Studio Subscription
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.PLAN) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -406,8 +454,10 @@ fun SettingsScreenContent(
                     }
                 }
             }
+            }
 
             // Section 1: Pacing & Cut Targets
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.FILMING) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -728,8 +778,10 @@ fun SettingsScreenContent(
                     }
                 }
             }
+            }
 
             // Section 2: Teleprompter Defaults
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.FILMING) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -859,8 +911,10 @@ fun SettingsScreenContent(
                     }
                 }
             }
+            }
 
             // Section 2.5: Script Voices
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.AI) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -1068,8 +1122,10 @@ fun SettingsScreenContent(
                     }
                 }
             }
+            }
 
             // Section 3: AI Scripting Engine (Hybrid: Managed Cloud AI + On-Device Nano + Optional BYOK)
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.AI) {
             var apiKeyDraft by remember { mutableStateOf(settings.geminiApiKey) }
             var endpointDraft by remember { mutableStateOf(settings.managedAiEndpointUrl) }
             var showApiKey by remember { mutableStateOf(false) }
@@ -1391,8 +1447,10 @@ fun SettingsScreenContent(
                     }
                 }
             }
+            }
 
             // Section 3.5: Google Drive Script Sync (Pro)
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.CLOUD) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -1549,8 +1607,10 @@ fun SettingsScreenContent(
                     }
                 }
             }
+            }
 
             // Section 4: About & Legal
+            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.PLAN) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -1616,8 +1676,10 @@ fun SettingsScreenContent(
                     }
                 }
             }
+            }
 
             Spacer(Modifier.height(16.dp))
+            }
         }
     }
 

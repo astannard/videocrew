@@ -231,10 +231,12 @@ object ProTrialPolicy {
         windFilterEnabled: Boolean,
         hasMusic: Boolean,
         burnCaptions: Boolean,
+        exportCaptionFile: Boolean = false,
         hasIntro: Boolean,
         hasOutro: Boolean,
         hasHookTitle: Boolean = false,
         hasHookTitleBehindPerson: Boolean = false,
+        voiceIsolationEnabled: Boolean = false,
     ): AssemblyProPolishSummary {
         val features = buildList {
             if (hasHookTitle) {
@@ -252,18 +254,21 @@ object ProTrialPolicy {
             if (kotlin.math.abs(skinRednessReduction) > 0.01f || kotlin.math.abs(warmth) > 0.01f) {
                 add("Skin Tone & Warmth color grade")
             }
-            if (matchAudioLoudness || windFilterEnabled) {
+            if (matchAudioLoudness || windFilterEnabled || voiceIsolationEnabled) {
                 val parts = buildList {
                     if (matchAudioLoudness) add("loudness match")
                     if (windFilterEnabled) add("wind filter")
+                    if (voiceIsolationEnabled) add("voice isolation")
                 }
-                add("Audio Polish (${parts.joinToString(" & ")})")
+                add("Audio Polish (${parts.joinToString(", ")})")
             }
             if (hasMusic) {
                 add("Background Music (auto-ducking)")
             }
             if (burnCaptions) {
-                add("Burned-in Captions + .SRT")
+                add("Burned-in Captions + .SRT / .VTT")
+            } else if (exportCaptionFile) {
+                add("Captions File (.SRT / .VTT)")
             }
             if (hasIntro && hasOutro) {
                 add("Branded Intro & Outro clips")

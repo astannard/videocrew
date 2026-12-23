@@ -5,6 +5,8 @@ import android.media.MediaMetadataRetriever
 import android.util.Log
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -281,6 +283,141 @@ object HorizonLineMath {
                 isSurfaceBand = item.isSurfaceBand,
             )
         }
+    }
+}
+
+enum class HorizonDragTarget {
+    NONE,
+    LEFT_HANDLE,
+    RIGHT_HANDLE,
+    CENTER_LINE,
+}
+
+data class HorizonLineEndpoints(
+    val leftYFraction: Float,
+    val rightYFraction: Float,
+)
+
+/**
+ * Pure-JVM geometry & hit-testing math for the interactive **2-Point Drag Handles** on the
+ * "Snap to Line" preview overlay. Keeps handles inset at `16%` and `84%` width so dragging them
+ * never fights Android's system back-edge swipe gesture, and converts screen-space drags cleanly
+ * into `(horizonLineYFraction, horizonLineTiltDeg)` matching [HookTitleRenderer] pixel-for-pixel.
+ */
+object HorizonHandleMath {
+    const val LEFT_HANDLE_X_FRACTION = 0.16f
+    const val RIGHT_HANDLE_X_FRACTION = 0.84f
+    const val LEVEL_SNAP_THRESHOLD_DEG = 0.45f
+
+    /** Computes the normalized Y fractions of the left and right handles for a given line pose. */
+    fun endpointsFromLine(
+        yFraction: Float,
+        tiltDeg: Float,
+        frameWidthPx: Float,
+        frameHeightPx: Float,
+    ): HorizonLineEndpoints {
+        val safeW = frameWidthPx.coerceAtLeast(1f)
+        val safeH = frameHeightPx.coerceAtLeast(1f)
+        val clampedY = yFraction.coerceIn(
+            HookTitleConfig.MIN_HORIZON_Y_FRACTION,
+            HookTitleConfig.MAX_HORIZON_Y_FRACTION,
+        )
+        val clampedTilt = tiltDeg.coerceIn(
+            HookTitleConfig.MIN_HORIZON_TILT_DEG,
+            HookTitleConfig.MAX_HORIZON_TILT_DEG,
+        )
+        val halfSpanXFraction = (RIGHT_HANDLE_X_FRACTION - LEFT_HANDLE_X_FRACTION) * 0.5f
+        val dyPx = (halfSpanXFraction * safeW) * tan(Math.toRadians(clampedTilt.toDouble())).toFloat()
+        val dyFrac = dyPx / safeH
+        return HorizonLineEndpoints(
+            leftYFraction = (clampedY - dyFrac).coerceIn(0.05f, 0.95f),
+            rightYFraction = (clampedY + dyFrac).coerceIn(0.05f, 0.95f),
+        )
+    }
+
+    /**
+     * Converts dragged `(leftYFraction, rightYFraction)` endpoints back into clamped
+     * `(yFraction, tiltDeg)` with a gentle magnetic snap to `0°` when nearly level.
+     */
+    fun lineFromEndpoints(
+        leftYFraction: Float,
+        rightYFraction: Float,
+        frameWidthPx: Float,
+        frameHeightPx: Float,
+    ): Pair<Float, Float> {
+        val safeW = frameWidthPx.coerceAtLeast(1f)
+        val safeH = frameHeightPx.coerceAtLeast(1f)
+        val centerY = ((leftYFraction + rightYFraction) * 0.5f).coerceIn(
+            HookTitleConfig.MIN_HORIZON_Y_FRACTION,
+            HookTitleConfig.MAX_HORIZON_Y_FRACTION,
+        )
+        val dxPx = (RIGHT_HANDLE_X_FRACTION - LEFT_HANDLE_X_FRACTION) * safeW
+        val dyPx = (rightYFraction - leftYFraction) * safeH
+        val rawDeg = Math.toDegrees(atan2(dyPx.toDouble(), dxPx.toDouble())).toFloat()
+        val snappedDeg = if (abs(rawDeg) < LEVEL_SNAP_THRESHOLD_DEG) {
+            0f
+        } else {
+            rawDeg.coerceIn(
+                HookTitleConfig.MIN_HORIZON_TILT_DEG,
+                HookTitleConfig.MAX_HORIZON_TILT_DEG,
+            )
+        }
+        return centerY to snappedDeg
+    }
+
+    /** Shifts the whole line vertically while preserving its exact angle. */
+    fun shiftLineVertically(
+        yFraction: Float,
+        deltaYFraction: Float,
+        tiltDeg: Float,
+    ): Pair<Float, Float> {
+        val nextY = (yFraction + deltaYFraction).coerceIn(
+            HookTitleConfig.MIN_HORIZON_Y_FRACTION,
+            HookTitleConfig.MAX_HORIZON_Y_FRACTION,
+        )
+        val clampedTilt = tiltDeg.coerceIn(
+            HookTitleConfig.MIN_HORIZON_TILT_DEG,
+            HookTitleConfig.MAX_HORIZON_TILT_DEG,
+        )
+        return nextY to clampedTilt
+    }
+
+    /**
+     * Determines whether a touch at `(touchX, touchY)` grabbed the left handle, right handle,
+     * the middle line segment, or missed.
+     */
+    fun hitTestHandle(
+        touchX: Float,
+        touchY: Float,
+        leftPtX: Float,
+        leftPtY: Float,
+        rightPtX: Float,
+        rightPtY: Float,
+        handleHitRadiusPx: Float,
+        lineHitTolerancePx: Float,
+    ): HorizonDragTarget {
+        val distLeft = hypot(touchX - leftPtX, touchY - leftPtY)
+        val distRight = hypot(touchX - rightPtX, touchY - rightPtY)
+        if (distLeft <= handleHitRadiusPx || distRight <= handleHitRadiusPx) {
+            return if (distLeft <= distRight) {
+                HorizonDragTarget.LEFT_HANDLE
+            } else {
+                HorizonDragTarget.RIGHT_HANDLE
+            }
+        }
+        // Check perpendicular distance to the line segment between handles
+        val dx = rightPtX - leftPtX
+        val dy = rightPtY - leftPtY
+        val lenSq = dx * dx + dy * dy
+        if (lenSq > 1f) {
+            val t = (((touchX - leftPtX) * dx + (touchY - leftPtY) * dy) / lenSq).coerceIn(0f, 1f)
+            val projX = leftPtX + t * dx
+            val projY = leftPtY + t * dy
+            if (hypot(touchX - projX, touchY - projY) <= lineHitTolerancePx) {
+                return HorizonDragTarget.CENTER_LINE
+            }
+        }
+        return HorizonDragTarget.NONE
     }
 }
 

@@ -37,6 +37,10 @@ data class RoomLightingProfile(
     val sensorGrainAmount: Float,
     /** Gentle highlight exposure harmony `[0.86f..1.0f]` so bright text doesn't glow in dim rooms. */
     val exposureScale: Float,
+    /** Chromatic dark shadow tone sampled from the horizontal surface below the aligned horizon. */
+    val surfaceShadowTintArgb: Int = shadowFloorArgb,
+    /** Midtone bounced surface color sampled just below the aligned horizon for bottom-edge bounce. */
+    val surfaceBounceArgb: Int = ambientBounceArgb,
 )
 
 /**
@@ -51,6 +55,7 @@ object RoomLightingAnalyzer {
     suspend fun extractFromVideo(
         videoFile: File,
         sampleTimeMs: Long = 0L,
+        horizonYFraction: Float? = null,
     ): RoomLightingProfile? = withContext(Dispatchers.Default) {
         if (!videoFile.exists() || videoFile.length() <= 0L) return@withContext null
         val retriever = MediaMetadataRetriever()
@@ -95,7 +100,7 @@ object RoomLightingAnalyzer {
                 if (w <= 0 || h <= 0) return@withContext null
                 val pixels = IntArray(w * h)
                 sampleBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-                analyzeRgbPixels(pixels, w, h)
+                analyzeRgbPixels(pixels, w, h, horizonYFraction = horizonYFraction)
             } finally {
                 if (!sampleBitmap.isRecycled) sampleBitmap.recycle()
             }
@@ -109,11 +114,14 @@ object RoomLightingAnalyzer {
 
     /**
      * Pure-JVM room lighting analysis over ARGB pixel array [pixels] of size [width] × [height].
+     * When [horizonYFraction] is supplied, samples the horizontal surface strip directly below
+     * the horizon line to compute physically plausible surface-tinted cast shadows & bounce light.
      */
     fun analyzeRgbPixels(
         pixels: IntArray,
         width: Int,
         height: Int,
+        horizonYFraction: Float? = null,
     ): RoomLightingProfile? {
         val count = width * height
         if (width < 4 || height < 4 || pixels.size < count) return null
@@ -329,6 +337,15 @@ object RoomLightingAnalyzer {
         // Exposure harmony: gently dial back peak brightness in dim indoor rooms so text sits naturally
         val exposureScale = (0.87f + (meanLuma / 0.60f).coerceIn(0f, 1f) * 0.13f).coerceIn(0.87f, 1.0f)
 
+        val (surfaceShadowTintArgb, surfaceBounceArgb) = sampleSurfaceStripColors(
+            pixels = pixels,
+            width = width,
+            height = height,
+            horizonYFraction = horizonYFraction,
+            fallbackShadowArgb = shadowFloorArgb,
+            fallbackBounceArgb = ambientBounceArgb,
+        )
+
         return RoomLightingProfile(
             keyLightX = keyLightX,
             keyLightY = keyLightY,
@@ -341,7 +358,70 @@ object RoomLightingAnalyzer {
             backlightWrapYNorm = backlightWrapYNorm,
             sensorGrainAmount = sensorGrainAmount,
             exposureScale = exposureScale,
+            surfaceShadowTintArgb = surfaceShadowTintArgb,
+            surfaceBounceArgb = surfaceBounceArgb,
         )
+    }
+
+    /**
+     * Samples the horizontal surface band directly below [horizonYFraction] (or the lower third
+     * when no horizon is provided) to derive:
+     * 1. A darkened chromatic shadow tint matching the surface material (warm walnut on wood,
+     *    cool slate on marble/concrete) rather than flat neutral gray.
+     * 2. A soft surface bounce color for subtle light reflection onto the bottom of 3D letters.
+     */
+    internal fun sampleSurfaceStripColors(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        horizonYFraction: Float?,
+        fallbackShadowArgb: Int,
+        fallbackBounceArgb: Int,
+    ): Pair<Int, Int> {
+        val anchorY = (horizonYFraction ?: 0.68f).coerceIn(0.15f, 0.92f)
+        val yStart = ((anchorY + 0.012f) * height).roundToInt().coerceIn(0, height - 1)
+        val yEnd = ((anchorY + 0.095f) * height).roundToInt().coerceIn(yStart + 1, height)
+        val xStart = (width * 0.18f).roundToInt().coerceIn(0, width - 1)
+        val xEnd = (width * 0.82f).roundToInt().coerceIn(xStart + 1, width)
+
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        var n = 0
+        for (y in yStart until yEnd) {
+            val row = y * width
+            for (x in xStart until xEnd) {
+                val px = pixels[row + x]
+                sumR += (px ushr 16) and 0xFF
+                sumG += (px ushr 8) and 0xFF
+                sumB += px and 0xFF
+                n++
+            }
+        }
+        if (n <= 0) return fallbackShadowArgb to fallbackBounceArgb
+
+        val avgR = (sumR / n).toFloat()
+        val avgG = (sumG / n).toFloat()
+        val avgB = (sumB / n).toFloat()
+
+        // Preserve chromatic hue of the surface while compressing luminance into a deep shadow range
+        val surfaceLuma = (0.2126f * avgR + 0.7152f * avgG + 0.0722f * avgB) / 255f
+        val targetShadowLuma = 0.085f + (surfaceLuma * 0.045f)
+        val darkenRatio = if (surfaceLuma > 0.01f) (targetShadowLuma / surfaceLuma).coerceIn(0.10f, 0.42f) else 0.25f
+
+        val fbR = (fallbackShadowArgb ushr 16) and 0xFF
+        val fbG = (fallbackShadowArgb ushr 8) and 0xFF
+        val fbB = fallbackShadowArgb and 0xFF
+        // Blend 65% surface-darkened hue + 35% global camera black floor for natural indoor shadows
+        val shR = (avgR * darkenRatio * 0.65f + fbR * 0.35f).roundToInt().coerceIn(8, 62)
+        val shG = (avgG * darkenRatio * 0.65f + fbG * 0.35f).roundToInt().coerceIn(8, 62)
+        val shB = (avgB * darkenRatio * 0.65f + fbB * 0.35f).roundToInt().coerceIn(8, 62)
+
+        val bounceR = avgR.roundToInt().coerceIn(24, 240)
+        val bounceG = avgG.roundToInt().coerceIn(24, 240)
+        val bounceB = avgB.roundToInt().coerceIn(24, 240)
+
+        return packRgb(shR, shG, shB) to packRgb(bounceR, bounceG, bounceB)
     }
 
     private fun percentileFromHistogram(hist: IntArray, totalCount: Int, fraction: Float): Float {

@@ -96,6 +96,115 @@ class TakeStorageManager(private val context: Context) {
         }
     }
 
+    /**
+     * Saves a companion subtitle file (`.srt` or `.vtt`) to public `Downloads/VideoCrew/` via
+     * [MediaStore.Downloads] so creators can immediately pick it from CapCut, YouTube Studio,
+     * Chrome, Premiere, or the Files app with zero extra storage permissions.
+     */
+    suspend fun exportTextFileToDownloads(
+        content: String,
+        displayName: String,
+        mimeType: String = "text/plain",
+    ): Result<Uri> = withContext(Dispatchers.IO) {
+        if (content.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("Captions file is empty"))
+        }
+
+        val resolver = context.contentResolver
+        val contentValues = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(
+                MediaStore.Downloads.RELATIVE_PATH,
+                "${Environment.DIRECTORY_DOWNLOADS}/VideoCrew",
+            )
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+            ?: return@withContext Result.failure(IllegalStateException("Could not create Downloads entry"))
+
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+            } ?: throw IllegalStateException("Could not open Downloads output stream")
+
+            val publishValues = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(uri, publishValues, null, null)
+            Result.success(uri)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Writes [content] into the FileProvider-backed `cache/share/` folder and returns a share
+     * chooser Intent using `text/plain` MIME so third-party transfer/editing apps (LocalSend,
+     * Quick Share, Drive, CapCut, Gmail) reliably accept `.srt` and `.vtt` files.
+     */
+    fun createShareIntentForTextContent(
+        content: String,
+        fileName: String,
+        mimeType: String = "text/plain",
+    ): Intent? {
+        if (content.isBlank()) return null
+        val shareDir = File(context.cacheDir, "share").apply { mkdirs() }
+        val safeName = fileName
+            .replace(Regex("""[\\/:*?"<>|]"""), "")
+            .trim()
+            .ifBlank { "subtitles.srt" }
+        val outFile = File(shareDir, safeName)
+        runCatching { outFile.writeText(content, Charsets.UTF_8) }.onFailure { return null }
+        return createShareIntentForFile(
+            file = outFile,
+            displayName = safeName,
+            mimeType = mimeType,
+        )
+    }
+
+    /**
+     * Shares both the assembled `.mp4` video and its companion `.srt` captions file together in a
+     * single `ACTION_SEND_MULTIPLE` transfer (ideal for sending both files side-by-side to a
+     * desktop editor via LocalSend / Quick Share / Drive).
+     */
+    fun createVideoAndCaptionsBundleShareIntent(
+        videoFile: File,
+        videoDisplayName: String,
+        preferredVideoMediaStoreUri: String?,
+        captionFile: File,
+        captionDisplayName: String,
+    ): Intent? {
+        val videoUri = resolveShareUri(
+            file = videoFile,
+            displayName = videoDisplayName,
+            preferredMediaStoreUri = preferredVideoMediaStoreUri,
+        ) ?: return null
+        val captionUri = resolveShareUri(
+            file = captionFile,
+            displayName = captionDisplayName,
+        ) ?: return null
+
+        val uris = arrayListOf(videoUri, captionUri)
+        val clipData = ClipData.newUri(context.contentResolver, videoDisplayName, videoUri).apply {
+            addItem(ClipData.Item(captionUri))
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, videoDisplayName)
+            this.clipData = clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(sendIntent, "Share Video + Captions").apply {
+            this.clipData = clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
     fun createShareIntent(take: Take): Intent? =
         createShareIntentForFile(
             file = File(take.filePath),

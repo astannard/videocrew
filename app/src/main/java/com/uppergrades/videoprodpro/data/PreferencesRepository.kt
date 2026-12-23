@@ -38,8 +38,12 @@ class PreferencesRepository(private val context: Context) {
         val DEFAULT_COLOR_WARMTH = floatPreferencesKey("default_color_warmth")
         val DEFAULT_MATCH_AUDIO_LOUDNESS = booleanPreferencesKey("default_match_audio_loudness")
         val DEFAULT_WIND_FILTER_ENABLED = booleanPreferencesKey("default_wind_filter_enabled")
+        val DEFAULT_VOICE_ISOLATION_ENABLED = booleanPreferencesKey("default_voice_isolation_enabled")
+        val DEFAULT_QUIET_LEAD_IN_ENABLED = booleanPreferencesKey("default_quiet_lead_in_enabled")
         val DEFAULT_MUSIC_VOLUME = floatPreferencesKey("default_music_volume")
         val DEFAULT_BURN_CAPTIONS = booleanPreferencesKey("default_burn_captions")
+        val DEFAULT_CAPTION_STYLE = stringPreferencesKey("default_caption_style")
+        val DEFAULT_CAPTION_POSITION = stringPreferencesKey("default_caption_position")
         val DEFAULT_HOOK_TITLE_COLOR_ARGB = longPreferencesKey("default_hook_title_color_argb")
         val DEFAULT_HOOK_TITLE_STYLE = stringPreferencesKey("default_hook_title_style")
         val DEFAULT_CUT_TIGHTNESS = stringPreferencesKey("default_cut_tightness")
@@ -90,9 +94,15 @@ class PreferencesRepository(private val context: Context) {
                 .coerceIn(-1f, 1f),
             defaultMatchAudioLoudness = prefs[Keys.DEFAULT_MATCH_AUDIO_LOUDNESS] ?: true,
             defaultWindFilterEnabled = prefs[Keys.DEFAULT_WIND_FILTER_ENABLED] ?: false,
+            defaultVoiceIsolationEnabled = prefs[Keys.DEFAULT_VOICE_ISOLATION_ENABLED] ?: false,
+            defaultQuietLeadInEnabled = prefs[Keys.DEFAULT_QUIET_LEAD_IN_ENABLED] ?: true,
             defaultMusicVolume = (prefs[Keys.DEFAULT_MUSIC_VOLUME] ?: 0.25f)
                 .coerceIn(0.05f, 0.8f),
             defaultBurnCaptions = prefs[Keys.DEFAULT_BURN_CAPTIONS] ?: false,
+            defaultCaptionStyle = prefs[Keys.DEFAULT_CAPTION_STYLE]
+                ?: com.uppergrades.videoprodpro.domain.CaptionStyle.BOLD_POP.key,
+            defaultCaptionPosition = prefs[Keys.DEFAULT_CAPTION_POSITION]
+                ?: com.uppergrades.videoprodpro.domain.CaptionPosition.SOCIAL_SAFE.key,
             defaultHookTitleColorArgb = prefs[Keys.DEFAULT_HOOK_TITLE_COLOR_ARGB]
                 ?: com.uppergrades.videoprodpro.domain.HookTitleConfig.DEFAULT_OFF_WHITE_ARGB,
             defaultHookTitleStyle = prefs[Keys.DEFAULT_HOOK_TITLE_STYLE]
@@ -201,12 +211,20 @@ class PreferencesRepository(private val context: Context) {
         musicVolume: Float,
         burnCaptions: Boolean,
         cutTightnessKey: String = TeleprompterSettings.DEFAULT_CUT_TIGHTNESS,
+        voiceIsolationEnabled: Boolean = false,
+        quietLeadInEnabled: Boolean = true,
+        captionStyleKey: String = com.uppergrades.videoprodpro.domain.CaptionStyle.BOLD_POP.key,
+        captionPositionKey: String = com.uppergrades.videoprodpro.domain.CaptionPosition.SOCIAL_SAFE.key,
     ) {
         context.teleprompterDataStore.edit {
             it[Keys.DEFAULT_MATCH_AUDIO_LOUDNESS] = matchAudioLoudness
             it[Keys.DEFAULT_WIND_FILTER_ENABLED] = windFilterEnabled
+            it[Keys.DEFAULT_VOICE_ISOLATION_ENABLED] = voiceIsolationEnabled
+            it[Keys.DEFAULT_QUIET_LEAD_IN_ENABLED] = quietLeadInEnabled
             it[Keys.DEFAULT_MUSIC_VOLUME] = musicVolume.coerceIn(0.05f, 0.8f)
             it[Keys.DEFAULT_BURN_CAPTIONS] = burnCaptions
+            it[Keys.DEFAULT_CAPTION_STYLE] = captionStyleKey
+            it[Keys.DEFAULT_CAPTION_POSITION] = captionPositionKey
             it[Keys.DEFAULT_CUT_TIGHTNESS] = cutTightnessKey
         }
     }

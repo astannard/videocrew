@@ -11,9 +11,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,22 +44,37 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -66,12 +84,17 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.uppergrades.videoprodpro.domain.CaptionPosition
+import com.uppergrades.videoprodpro.domain.CaptionStyle
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.HookTitleDropPhysics
 import com.uppergrades.videoprodpro.domain.HookTitleEntrancePhysics
 import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
 import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleRenderer
+import com.uppergrades.videoprodpro.domain.HorizonDragTarget
+import com.uppergrades.videoprodpro.domain.HorizonHandleMath
+import com.uppergrades.videoprodpro.domain.HorizonPerspectiveMath
 import com.uppergrades.videoprodpro.domain.NormalizedOverlayRect
 import com.uppergrades.videoprodpro.domain.RoomLightingAnalyzer
 import com.uppergrades.videoprodpro.domain.RoomLightingProfile
@@ -82,6 +105,8 @@ import com.uppergrades.videoprodpro.domain.SubjectMaskSequence
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import java.io.File
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -111,16 +136,24 @@ internal fun AssemblyVideoPreviewStage(
     isMuted: Boolean,
     onToggleMuted: () -> Unit,
     hookTitle: HookTitleConfig,
+    onUpdateHorizonLine: ((Float, Float) -> Unit)? = null,
     entrancePreviewReplayToken: Int = 0,
     exitPreviewReplayToken: Int = 0,
     walkOutPreviewReplayToken: Int = 0,
     firstShotTrimStartMs: Long = 0L,
     firstShotDurationMs: Long = 8_000L,
     burnCaptions: Boolean,
+    captionStyle: CaptionStyle = CaptionStyle.BOLD_POP,
+    captionPosition: CaptionPosition = CaptionPosition.SOCIAL_SAFE,
     captionSpokenScript: String?,
     compactForIme: Boolean = false,
     collapseFraction: Float = 0f,
+    heroMaxHeight: Dp? = null,
+    isLiveAdjustDockOpen: Boolean = false,
     onRequestExpand: (() -> Unit)? = null,
+    isLineSlidersOpen: Boolean = false,
+    onToggleLineSliders: (() -> Unit)? = null,
+    onToggleBehindPerson: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val subjectMaskExtractor = remember(context) {
@@ -168,10 +201,23 @@ internal fun AssemblyVideoPreviewStage(
             (resolvedH * scale).roundToInt().coerceAtLeast(360)
     }
 
-    // Sample room lighting once per preview clip so Hook Title preview matches export lighting live
+    // Sample room lighting + surface strip tint whenever clip or horizon line height changes
+    val lightingHorizonBucket = if (hookTitle.isHorizonAligned) {
+        (hookTitle.resolvedHorizonLineYFraction * 20f).roundToInt()
+    } else {
+        -1
+    }
     var roomLighting by remember(activePreviewPath) { mutableStateOf<RoomLightingProfile?>(null) }
-    LaunchedEffect(activePreviewPath) {
-        roomLighting = RoomLightingAnalyzer.extractFromVideo(File(activePreviewPath))
+    LaunchedEffect(activePreviewPath, lightingHorizonBucket) {
+        val surfaceY = if (hookTitle.isHorizonAligned) {
+            hookTitle.resolvedHorizonLineYFraction
+        } else {
+            null
+        }
+        roomLighting = RoomLightingAnalyzer.extractFromVideo(
+            videoFile = File(activePreviewPath),
+            horizonYFraction = surfaceY,
+        )
     }
 
     // Live Behind-Person ML Kit preview masks (instant single frame -> full clip sequence)
@@ -207,13 +253,23 @@ internal fun AssemblyVideoPreviewStage(
         }
     }
 
-    // Track current playback position for live behind-person mask frame selection
+    // Track current playback position for live behind-person mask & Bold Pop caption highlight
+    val needsBoldPopCaptionPreview = !isPreviewingBrandedClip &&
+        burnCaptions &&
+        captionStyle == CaptionStyle.BOLD_POP &&
+        !captionSpokenScript.isNullOrBlank()
     var sampledPlaybackPosMs by remember(activePreviewPath) { mutableLongStateOf(0L) }
-    LaunchedEffect(previewPlayer, activePreviewPath, needsBehindPersonPreview, previewMaskSequence) {
-        if (!needsBehindPersonPreview) return@LaunchedEffect
+    LaunchedEffect(
+        previewPlayer,
+        activePreviewPath,
+        needsBehindPersonPreview,
+        needsBoldPopCaptionPreview,
+        previewMaskSequence,
+    ) {
+        if (!needsBehindPersonPreview && !needsBoldPopCaptionPreview) return@LaunchedEffect
         while (true) {
             sampledPlaybackPosMs = previewPlayer.currentPosition.coerceAtLeast(0L)
-            delay(110L)
+            delay(33L)
         }
     }
 
@@ -248,6 +304,7 @@ internal fun AssemblyVideoPreviewStage(
     // Render the exact same unmasked base Bitmap that Media3 exports whenever hook title changes
     var renderedHookBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var baseHookPixels by remember { mutableStateOf<IntArray?>(null) }
+    var renderedHookTiltDeg by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(
         isPreviewingBrandedClip,
         hookTitle.enabled,
@@ -258,6 +315,7 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.position,
         hookTitle.horizonLineYFraction,
         hookTitle.horizonLineTiltDeg,
+        hookTitle.horizonPerspectiveYawDeg,
         hookTitle.clipBehindHorizonLine,
         hookTitle.fontSizeScale,
         hookTitle.entranceTransition,
@@ -267,6 +325,7 @@ internal fun AssemblyVideoPreviewStage(
         refDims,
     ) {
         if (!isPreviewingBrandedClip && hookTitle.isActive) {
+            val targetTilt = hookTitle.resolvedHorizonLineTiltDeg
             val (fresh, pixels) = withContext(Dispatchers.Default) {
                 val usesVolumetric = hookTitle.exitTransition == HookTitleExitTransition.UNSTICK_DROP ||
                     hookTitle.entranceTransition != HookTitleEntranceTransition.SOFT_FADE
@@ -291,9 +350,11 @@ internal fun AssemblyVideoPreviewStage(
             }
             renderedHookBitmap = fresh
             baseHookPixels = pixels
+            renderedHookTiltDeg = targetTilt
         } else {
             renderedHookBitmap = null
             baseHookPixels = null
+            renderedHookTiltDeg = 0f
         }
     }
 
@@ -307,6 +368,7 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.position,
         hookTitle.horizonLineYFraction,
         hookTitle.horizonLineTiltDeg,
+        hookTitle.horizonPerspectiveYawDeg,
         hookTitle.clipBehindHorizonLine,
         refDims,
     ) {
@@ -368,6 +430,7 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.position,
         hookTitle.horizonLineYFraction,
         hookTitle.horizonLineTiltDeg,
+        hookTitle.horizonPerspectiveYawDeg,
         hookTitle.clipBehindHorizonLine,
         hookTitle.fontSizeScale,
         hookTitle.entranceTransition,
@@ -472,6 +535,7 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.position,
         hookTitle.horizonLineYFraction,
         hookTitle.horizonLineTiltDeg,
+        hookTitle.horizonPerspectiveYawDeg,
         hookTitle.clipBehindHorizonLine,
         hookTitle.fontSizeScale,
         hookTitle.exitTransition,
@@ -572,6 +636,7 @@ internal fun AssemblyVideoPreviewStage(
         hookTitle.position,
         hookTitle.horizonLineYFraction,
         hookTitle.horizonLineTiltDeg,
+        hookTitle.horizonPerspectiveYawDeg,
         hookTitle.clipBehindHorizonLine,
         hookTitle.fontSizeScale,
         hookTitle.dropMotionBlur,
@@ -674,23 +739,36 @@ internal fun AssemblyVideoPreviewStage(
         }
     }
 
-    // Outer dark theater stage: tall at top of scroll for crisp 9:16 preview, and smoothly shrinks
-    // into a compact live mini-preview as you scroll down through controls or open the keyboard.
+    // Adaptive 3-height preview theater:
+    //  1) Hero (expanded): tall preview (~300-360dp portrait) for inspecting 3D depth & dragging handles
+    //  2) Live-Adjust (mid): balanced height (~236dp) when a fine-tune slider dock is pinned underneath
+    //  3) Mini-Bar (collapsed / IME): sleek 76dp bar with live thumbnail on left + controls on right
     val imeBlend by animateFloatAsState(
         targetValue = if (compactForIme) 1f else 0f,
         label = "previewImeBlend",
     )
+    val adjustBlend by animateFloatAsState(
+        targetValue = if (isLiveAdjustDockOpen && !compactForIme) 1f else 0f,
+        label = "previewAdjustBlend",
+    )
     val clampedCollapse = collapseFraction.coerceIn(0f, 1f)
-    val expandedHeight = if (isPortraitVideo) 284.dp else 204.dp
-    val collapsedHeight = if (isPortraitVideo) 96.dp else 88.dp
-    val imeMaxHeight = if (isPortraitVideo) 120.dp else 96.dp
-    val scrollHeight = lerp(expandedHeight, collapsedHeight, clampedCollapse)
-    val stageHeight = lerp(scrollHeight, minOf(scrollHeight, imeMaxHeight), imeBlend)
-    val isCompact = clampedCollapse > 0.55f || compactForIme
+    val effectiveCollapse = maxOf(clampedCollapse, imeBlend)
+    val expandedHeight = if (isPortraitVideo) {
+        heroMaxHeight ?: 330.dp
+    } else {
+        ((heroMaxHeight ?: 330.dp) * 0.65f).coerceIn(190.dp, 240.dp)
+    }
+    val liveAdjustHeight = if (isPortraitVideo) 236.dp else 174.dp
+    val collapsedHeight = 76.dp
+    val baseExpandedHeight = lerp(expandedHeight, liveAdjustHeight, adjustBlend)
+    val stageHeight = lerp(baseExpandedHeight, collapsedHeight, effectiveCollapse)
+    val isCompact = effectiveCollapse > 0.55f
+    val heroOverlaysAlpha = (1f - (effectiveCollapse - 0.18f) / 0.32f).coerceIn(0f, 1f)
+    val miniBarAlpha = ((effectiveCollapse - 0.52f) / 0.34f).coerceIn(0f, 1f)
     val canTapToExpand = clampedCollapse > 0.35f && !compactForIme && onRequestExpand != null
     val overlayPadding = if (isCompact) 6.dp else 8.dp
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
@@ -705,47 +783,46 @@ internal fun AssemblyVideoPreviewStage(
                 },
             ),
     ) {
-        // Centered exact-aspect-ratio Video Frame (zero black pillarboxes inside the frame!)
+        val stageMaxW = maxWidth
+        val stageMaxH = maxHeight
+        val frameVerticalPad = when {
+            isCompact -> 4.dp
+            !isPortraitVideo -> 0.dp
+            else -> 8.dp
+        }
+        val availFrameH = (stageMaxH - frameVerticalPad * 2).coerceAtLeast(32.dp)
+        val availFrameW = stageMaxW
+        val fitByHeightW = availFrameH * aspectRatio
+        val (targetW, targetH) = if (fitByHeightW <= availFrameW) {
+            fitByHeightW to availFrameH
+        } else {
+            availFrameW to (availFrameW / aspectRatio)
+        }
+        val centeredStartX = ((stageMaxW - targetW) / 2f).coerceAtLeast(0.dp)
+        val frameStartX = lerp(centeredStartX, 8.dp, effectiveCollapse)
+        val miniBarContentStartX = (8.dp + targetW + 10.dp).coerceAtMost(stageMaxW * 0.55f)
+
+        // Exact-aspect-ratio Video Frame (glides smoothly from centered Hero to left-docked Mini-Bar)
         BoxWithConstraints(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    vertical = when {
-                        !isPortraitVideo -> 0.dp
-                        isCompact -> 4.dp
-                        else -> 8.dp
+                .align(Alignment.CenterStart)
+                .offset(x = frameStartX)
+                .width(targetW)
+                .height(targetH)
+                .clip(RoundedCornerShape(if (isPortraitVideo || isCompact) 8.dp else 14.dp))
+                .background(Color.Black)
+                .then(
+                    if (isPortraitVideo || isCompact) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = Color.White.copy(alpha = 0.22f),
+                            shape = RoundedCornerShape(8.dp),
+                        )
+                    } else {
+                        Modifier
                     },
                 ),
-            contentAlignment = Alignment.Center,
         ) {
-            val maxW = maxWidth
-            val maxH = maxHeight
-            val frameModifier = if (isPortraitVideo) {
-                val targetW = (maxH * aspectRatio).coerceAtMost(maxW)
-                val targetH = targetW / aspectRatio
-                Modifier.width(targetW).height(targetH)
-            } else {
-                val targetH = (maxW / aspectRatio).coerceAtMost(maxH)
-                val targetW = targetH * aspectRatio
-                Modifier.width(targetW).height(targetH)
-            }
-
-            BoxWithConstraints(
-                modifier = frameModifier
-                    .clip(RoundedCornerShape(if (isPortraitVideo) 10.dp else 14.dp))
-                    .background(Color.Black)
-                    .then(
-                        if (isPortraitVideo) {
-                            Modifier.border(
-                                width = 1.dp,
-                                color = Color.White.copy(alpha = 0.20f),
-                                shape = RoundedCornerShape(10.dp),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
                 val frameW = this.maxWidth
                 val frameH = this.maxHeight
 
@@ -793,6 +870,11 @@ internal fun AssemblyVideoPreviewStage(
                     val centerY = frameH * (1f - safeAnchorY) * 0.5f
                     val topOffsetY = (centerY - displayH * 0.5f).coerceIn(0.dp, (frameH - displayH).coerceAtLeast(0.dp))
 
+                    val liveTiltDeltaDeg = if (hookTitle.isHorizonAligned) {
+                        hookTitle.resolvedHorizonLineTiltDeg - renderedHookTiltDeg
+                    } else {
+                        0f
+                    }
                     Image(
                         bitmap = bmpImage,
                         contentDescription = "Opening hook title preview",
@@ -801,252 +883,711 @@ internal fun AssemblyVideoPreviewStage(
                             .align(Alignment.TopCenter)
                             .offset(y = topOffsetY)
                             .width(displayW)
-                            .height(displayH),
+                            .height(displayH)
+                            .graphicsLayer {
+                                if (abs(liveTiltDeltaDeg) > 0.05f) {
+                                    rotationZ = liveTiltDeltaDeg
+                                }
+                            },
                     )
                 }
 
-                // Subtle alignment guide line when "Snap to Line" (Horizon) is active
+                // Interactive 2-Point Drag Handles + Alignment Guide Line for "Snap to Line"
                 if (!isPreviewingBrandedClip && hookTitle.isActive && hookTitle.isHorizonAligned) {
                     val yFrac = hookTitle.resolvedHorizonLineYFraction
                     val tiltDeg = hookTitle.resolvedHorizonLineTiltDeg
                     val lineColor = if (hookTitle.clipBehindHorizonLine) DirectionStartAmber else StudioTertiary
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val yPx = size.height * yFrac
-                        val dy = (size.width * 0.5f) *
-                            kotlin.math.tan(Math.toRadians(tiltDeg.toDouble())).toFloat()
-                        val startPt = Offset(0f, yPx - dy)
-                        val endPt = Offset(size.width, yPx + dy)
-                        drawLine(
-                            color = Color.Black.copy(alpha = 0.55f),
-                            start = startPt,
-                            end = endPt,
-                            strokeWidth = 4f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
-                        )
-                        drawLine(
-                            color = lineColor.copy(alpha = 0.92f),
-                            start = startPt,
-                            end = endPt,
-                            strokeWidth = 2.2f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
-                        )
-                    }
-                }
+                    val haptics = LocalHapticFeedback.current
+                    val density = LocalDensity.current
+                    val latestHookTitle by rememberUpdatedState(hookTitle)
+                    val latestOnUpdateHorizonLine by rememberUpdatedState(onUpdateHorizonLine)
+                    var activeDragTarget by remember { mutableStateOf(HorizonDragTarget.NONE) }
+                    val canDragHandles = !isCompact && onUpdateHorizonLine != null
 
-                // True-to-frame lower-third caption preview (scaled proportionally to the video frame)
-                if (!isPreviewingBrandedClip && burnCaptions && !captionSpokenScript.isNullOrBlank()) {
-                    val sampleCaption = remember(captionSpokenScript) {
-                        captionSpokenScript
-                            .trim()
-                            .split(Regex("\\s+"))
-                            .take(7)
-                            .joinToString(" ")
-                    }
-                    if (sampleCaption.isNotBlank()) {
-                        val density = LocalDensity.current
-                        val minFramePx = with(density) { minOf(frameW, frameH).toPx() }
-                        val captionSp = with(density) { (minFramePx * 0.052f).coerceIn(18f, 44f).toSp() }
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.72f),
-                            shape = RoundedCornerShape(4.dp),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 8.dp, vertical = frameH * 0.07f),
-                        ) {
-                            Text(
-                                text = sampleCaption,
-                                color = Color.White,
-                                fontSize = captionSp,
-                                lineHeight = captionSp * 1.18f,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    val handleHitRadiusPx = with(density) { 26.dp.toPx() }
+                    val lineHitTolerancePx = with(density) { 18.dp.toPx() }
+                    val handleRadiusPx = with(density) { 7.dp.toPx() }
+                    val activeHandleRadiusPx = with(density) { 9.5.dp.toPx() }
+                    val handleRingStrokePx = with(density) { 2.2.dp.toPx() }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (canDragHandles) {
+                                    Modifier.pointerInput(Unit) {
+                                        var leftYFrac = 0.56f
+                                        var rightYFrac = 0.56f
+                                        var dragCenterYFrac = 0.56f
+                                        var dragTiltDeg = 0f
+                                        var wasSnappedLevel = false
+
+                                        detectDragGestures(
+                                            onDragStart = { startOffset ->
+                                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                                val curY = latestHookTitle.resolvedHorizonLineYFraction
+                                                val curTilt = latestHookTitle.resolvedHorizonLineTiltDeg
+                                                val endpoints = HorizonHandleMath.endpointsFromLine(
+                                                    yFraction = curY,
+                                                    tiltDeg = curTilt,
+                                                    frameWidthPx = w,
+                                                    frameHeightPx = h,
+                                                )
+                                                val leftPt = Offset(
+                                                    HorizonHandleMath.LEFT_HANDLE_X_FRACTION * w,
+                                                    endpoints.leftYFraction * h,
+                                                )
+                                                val rightPt = Offset(
+                                                    HorizonHandleMath.RIGHT_HANDLE_X_FRACTION * w,
+                                                    endpoints.rightYFraction * h,
+                                                )
+                                                val target = HorizonHandleMath.hitTestHandle(
+                                                    touchX = startOffset.x,
+                                                    touchY = startOffset.y,
+                                                    leftPtX = leftPt.x,
+                                                    leftPtY = leftPt.y,
+                                                    rightPtX = rightPt.x,
+                                                    rightPtY = rightPt.y,
+                                                    handleHitRadiusPx = handleHitRadiusPx,
+                                                    lineHitTolerancePx = lineHitTolerancePx,
+                                                )
+                                                activeDragTarget = target
+                                                if (target != HorizonDragTarget.NONE) {
+                                                    leftYFrac = endpoints.leftYFraction
+                                                    rightYFrac = endpoints.rightYFraction
+                                                    dragCenterYFrac = curY
+                                                    dragTiltDeg = curTilt
+                                                    wasSnappedLevel = abs(curTilt) < 0.05f
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            },
+                                            onDragEnd = { activeDragTarget = HorizonDragTarget.NONE },
+                                            onDragCancel = { activeDragTarget = HorizonDragTarget.NONE },
+                                            onDrag = { change, dragAmount ->
+                                                val target = activeDragTarget
+                                                if (target == HorizonDragTarget.NONE) return@detectDragGestures
+                                                change.consume()
+                                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                                val dyFrac = dragAmount.y / h
+
+                                                val (nextY, nextTilt) = if (target == HorizonDragTarget.LEFT_HANDLE) {
+                                                    leftYFrac = (leftYFrac + dyFrac).coerceIn(0.08f, 0.92f)
+                                                    HorizonHandleMath.lineFromEndpoints(
+                                                        leftYFraction = leftYFrac,
+                                                        rightYFraction = rightYFrac,
+                                                        frameWidthPx = w,
+                                                        frameHeightPx = h,
+                                                    )
+                                                } else if (target == HorizonDragTarget.RIGHT_HANDLE) {
+                                                    rightYFrac = (rightYFrac + dyFrac).coerceIn(0.08f, 0.92f)
+                                                    HorizonHandleMath.lineFromEndpoints(
+                                                        leftYFraction = leftYFrac,
+                                                        rightYFraction = rightYFrac,
+                                                        frameWidthPx = w,
+                                                        frameHeightPx = h,
+                                                    )
+                                                } else {
+                                                    val shifted = HorizonHandleMath.shiftLineVertically(
+                                                        yFraction = dragCenterYFrac,
+                                                        deltaYFraction = dyFrac,
+                                                        tiltDeg = dragTiltDeg,
+                                                    )
+                                                    dragCenterYFrac = shifted.first
+                                                    shifted
+                                                }
+
+                                                val isSnappedLevel = abs(nextTilt) < 0.05f
+                                                if (isSnappedLevel && !wasSnappedLevel && target != HorizonDragTarget.CENTER_LINE) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                                wasSnappedLevel = isSnappedLevel
+                                                latestOnUpdateHorizonLine?.invoke(nextY, nextTilt)
+                                            },
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val yPx = size.height * yFrac
+                            val dy = (size.width * 0.5f) *
+                                kotlin.math.tan(Math.toRadians(tiltDeg.toDouble())).toFloat()
+                            val startPt = Offset(0f, yPx - dy)
+                            val endPt = Offset(size.width, yPx + dy)
+                            val isDraggingAny = activeDragTarget != HorizonDragTarget.NONE
+                            val perspYawDeg = hookTitle.resolvedHorizonPerspectiveYawDeg
+
+                            // Subtle receding perspective plane guide above the aligned surface line
+                            if (abs(perspYawDeg) >= 0.5f) {
+                                val guideEndpoints = HorizonHandleMath.endpointsFromLine(
+                                    yFraction = yFrac,
+                                    tiltDeg = tiltDeg,
+                                    frameWidthPx = size.width,
+                                    frameHeightPx = size.height,
+                                )
+                                val gLeftX = HorizonHandleMath.LEFT_HANDLE_X_FRACTION * size.width
+                                val gLeftY = guideEndpoints.leftYFraction * size.height
+                                val gRightX = HorizonHandleMath.RIGHT_HANDLE_X_FRACTION * size.width
+                                val gRightY = guideEndpoints.rightYFraction * size.height
+                                val trap = HorizonPerspectiveMath.projectTrapezoidGuide(
+                                    leftX = gLeftX,
+                                    leftY = gLeftY,
+                                    rightX = gRightX,
+                                    rightY = gRightY,
+                                    baseGuideHeightPx = (size.height * 0.14f).coerceIn(28f, 110f),
+                                    yawDeg = perspYawDeg,
+                                    focalPx = HorizonPerspectiveMath.resolveFocalPx(
+                                        size.width.roundToInt().coerceAtLeast(360),
+                                        size.height.roundToInt().coerceAtLeast(360),
+                                    ),
+                                )
+                                val guidePath = Path().apply {
+                                    moveTo(trap.bottomLeftX, trap.bottomLeftY)
+                                    lineTo(trap.topLeftX, trap.topLeftY)
+                                    lineTo(trap.topRightX, trap.topRightY)
+                                    lineTo(trap.bottomRightX, trap.bottomRightY)
+                                    close()
+                                }
+                                drawPath(
+                                    path = guidePath,
+                                    color = lineColor.copy(alpha = 0.10f),
+                                )
+                                drawLine(
+                                    color = lineColor.copy(alpha = 0.55f),
+                                    start = Offset(trap.topLeftX, trap.topLeftY),
+                                    end = Offset(trap.topRightX, trap.topRightY),
+                                    strokeWidth = 1.6f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
+                                )
+                                drawLine(
+                                    color = lineColor.copy(alpha = 0.40f),
+                                    start = Offset(trap.bottomLeftX, trap.bottomLeftY),
+                                    end = Offset(trap.topLeftX, trap.topLeftY),
+                                    strokeWidth = 1.4f,
+                                )
+                                drawLine(
+                                    color = lineColor.copy(alpha = 0.40f),
+                                    start = Offset(trap.bottomRightX, trap.bottomRightY),
+                                    end = Offset(trap.topRightX, trap.topRightY),
+                                    strokeWidth = 1.4f,
+                                )
+                            }
+
+                            drawLine(
+                                color = Color.Black.copy(alpha = if (isDraggingAny) 0.72f else 0.55f),
+                                start = startPt,
+                                end = endPt,
+                                strokeWidth = if (isDraggingAny) 5f else 4f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
                             )
+                            drawLine(
+                                color = lineColor.copy(alpha = if (isDraggingAny) 1f else 0.92f),
+                                start = startPt,
+                                end = endPt,
+                                strokeWidth = if (isDraggingAny) 3.0f else 2.2f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+                            )
+
+                            if (canDragHandles) {
+                                val endpoints = HorizonHandleMath.endpointsFromLine(
+                                    yFraction = yFrac,
+                                    tiltDeg = tiltDeg,
+                                    frameWidthPx = size.width,
+                                    frameHeightPx = size.height,
+                                )
+                                val leftCenter = Offset(
+                                    HorizonHandleMath.LEFT_HANDLE_X_FRACTION * size.width,
+                                    endpoints.leftYFraction * size.height,
+                                )
+                                val rightCenter = Offset(
+                                    HorizonHandleMath.RIGHT_HANDLE_X_FRACTION * size.width,
+                                    endpoints.rightYFraction * size.height,
+                                )
+
+                                fun drawHandle(center: Offset, isActive: Boolean) {
+                                    val r = if (isActive) activeHandleRadiusPx else handleRadiusPx
+                                    // Soft outer halo while dragging so finger never obscures anchor
+                                    if (isActive) {
+                                        drawCircle(
+                                            color = lineColor.copy(alpha = 0.28f),
+                                            radius = r * 1.95f,
+                                            center = center,
+                                        )
+                                    }
+                                    drawCircle(
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                        radius = r + handleRingStrokePx * 0.75f,
+                                        center = center,
+                                    )
+                                    drawCircle(
+                                        color = if (isActive) lineColor else Color.White,
+                                        radius = r,
+                                        center = center,
+                                    )
+                                    drawCircle(
+                                        color = if (isActive) Color.White else lineColor,
+                                        radius = r,
+                                        center = center,
+                                        style = Stroke(width = handleRingStrokePx),
+                                    )
+                                    drawCircle(
+                                        color = if (isActive) Color.White else lineColor,
+                                        radius = r * 0.34f,
+                                        center = center,
+                                    )
+                                }
+
+                                drawHandle(leftCenter, activeDragTarget == HorizonDragTarget.LEFT_HANDLE)
+                                drawHandle(rightCenter, activeDragTarget == HorizonDragTarget.RIGHT_HANDLE)
+                            }
+                        }
+
+                        // Compact floating HUD readout while dragging height / angle
+                        if (activeDragTarget != HorizonDragTarget.NONE) {
+                            val angleText = if (abs(tiltDeg) < 0.1f) {
+                                "Level 0°"
+                            } else {
+                                String.format(Locale.US, "%+.1f°", tiltDeg)
+                            }
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.80f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 8.dp),
+                            ) {
+                                Text(
+                                    text = "${(yFrac * 100f).roundToInt()}% · $angleText",
+                                    color = lineColor,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                                )
+                            }
                         }
                     }
                 }
-            }
+
+                // True-to-frame creator-style caption preview (matches style & Social Safe / Bottom anchor)
+                if (!isPreviewingBrandedClip && burnCaptions && !captionSpokenScript.isNullOrBlank()) {
+                    val sampleWords = remember(captionSpokenScript) {
+                        captionSpokenScript
+                            .trim()
+                            .split(Regex("\\s+"))
+                            .filter { it.isNotBlank() }
+                            .take(6)
+                    }
+                    if (sampleWords.isNotEmpty()) {
+                        val density = LocalDensity.current
+                        val minFramePx = with(density) { minOf(frameW, frameH).toPx() }
+                        val bottomInset = when (captionPosition) {
+                            CaptionPosition.SOCIAL_SAFE -> frameH * 0.21f
+                            CaptionPosition.CLASSIC_BOTTOM -> frameH * 0.075f
+                        }
+
+                        when (captionStyle) {
+                            CaptionStyle.BOLD_POP -> {
+                                val activeWordIdx = ((sampledPlaybackPosMs / 420L).toInt())
+                                    .coerceAtLeast(0) % sampleWords.size
+                                val popSp = with(density) { (minFramePx * 0.058f).coerceIn(18f, 48f).toSp() }
+                                val annotated = buildAnnotatedString {
+                                    sampleWords.forEachIndexed { idx, w ->
+                                        if (idx > 0) append(" ")
+                                        val upper = w.uppercase()
+                                        if (idx == activeWordIdx) {
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = Color(0xFFFFD64F),
+                                                    background = Color(0xC410121C),
+                                                    fontWeight = FontWeight.Black,
+                                                ),
+                                            ) {
+                                                append(" $upper ")
+                                            }
+                                        } else {
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Black,
+                                                ),
+                                            ) {
+                                                append(upper)
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = annotated,
+                                    style = TextStyle(
+                                        fontSize = popSp,
+                                        lineHeight = popSp * 1.18f,
+                                        textAlign = TextAlign.Center,
+                                        shadow = Shadow(
+                                            color = Color.Black,
+                                            offset = Offset(0f, 3f),
+                                            blurRadius = 8f,
+                                        ),
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 10.dp)
+                                        .padding(bottom = bottomInset),
+                                )
+                            }
+
+                            CaptionStyle.MINIMAL_SHADOW -> {
+                                val captionSp = with(density) { (minFramePx * 0.052f).coerceIn(18f, 44f).toSp() }
+                                Text(
+                                    text = sampleWords.joinToString(" "),
+                                    style = TextStyle(
+                                        color = Color.White,
+                                        fontSize = captionSp,
+                                        lineHeight = captionSp * 1.18f,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                        shadow = Shadow(
+                                            color = Color.Black,
+                                            offset = Offset(0f, 3f),
+                                            blurRadius = 7f,
+                                        ),
+                                    ),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 10.dp)
+                                        .padding(bottom = bottomInset),
+                                )
+                            }
+
+                            CaptionStyle.CLEAN_BOX -> {
+                                val captionSp = with(density) { (minFramePx * 0.050f).coerceIn(18f, 42f).toSp() }
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 8.dp)
+                                        .padding(bottom = bottomInset),
+                                ) {
+                                    Text(
+                                        text = sampleWords.joinToString(" "),
+                                        color = Color.White,
+                                        fontSize = captionSp,
+                                        lineHeight = captionSp * 1.18f,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
         }
 
-        // Preview clip & aspect ratio badge (top-left of outer stage)
-        Surface(
-            color = Color.Black.copy(alpha = 0.68f),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(overlayPadding),
-        ) {
+        // Mini-Bar horizontal layout (shown when scrolled compact or typing so controls never cover the thumbnail)
+        if (miniBarAlpha > 0.02f) {
             Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = miniBarContentStartX, end = 8.dp)
+                    .graphicsLayer { alpha = miniBarAlpha },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.padding(
-                    horizontal = if (isCompact) 6.dp else 8.dp,
-                    vertical = if (isCompact) 3.dp else 4.dp,
-                ),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = orientationTag,
-                    color = StudioTertiary,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (!isCompact) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
-                        text = badgeText,
+                        text = badgeText.ifBlank { "Live Preview" },
                         color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val miniStatus = buildList {
+                        add(orientationTag)
+                        if (!isPreviewingBrandedClip && hookTitle.isActive) {
+                            add(if (hookTitle.placeBehindPerson) "Behind You" else "3D Hook")
+                        }
+                        if (canTapToExpand) add("Tap to expand")
+                    }.joinToString(" · ")
+                    Text(
+                        text = miniStatus,
+                        color = StudioTertiary.copy(alpha = 0.92f),
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        }
-
-        // Live 3D Depth indicator pill (bottom-left of outer stage when Behind-Person preview is on)
-        if (needsBehindPersonPreview && !isCompact) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.72f),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(overlayPadding),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Layers,
-                        contentDescription = null,
-                        tint = StudioTertiary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = when {
-                            activePreviewMask == null && isExtractingPreviewMask -> "Masking…"
-                            hookTitle.castSubjectShadow -> "3D Depth + Shadow"
-                            else -> "3D Depth"
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
-
-        // Top-right controls: 1-tap Expand pill when scrolled compact, or Before/After compare toggle
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(overlayPadding),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (hasActiveColorTransform && !canTapToExpand) {
                 Surface(
-                    color = if (showOriginal) {
-                        DirectionStartAmber.copy(alpha = 0.90f)
-                    } else {
-                        StudioTertiary.copy(alpha = 0.90f)
-                    },
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.clickable { onToggleShowOriginal() },
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = CircleShape,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    IconButton(
+                        onClick = onTogglePlaying,
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Compare,
-                            contentDescription = null,
-                            tint = Color.Black,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = if (showOriginal) "Original" else "Graded",
-                            color = Color.Black,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
+                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause preview" else "Play preview",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
-            }
-
-            if (canTapToExpand) {
                 Surface(
-                    color = Color.Black.copy(alpha = 0.72f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.clickable { onRequestExpand?.invoke() },
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = CircleShape,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    IconButton(
+                        onClick = onToggleMuted,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) {
+                                Icons.AutoMirrored.Filled.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Filled.VolumeUp
+                            },
+                            contentDescription = if (isMuted) "Unmute preview" else "Mute preview",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (canTapToExpand) {
+                    Surface(
+                        color = StudioTertiary.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable { onRequestExpand?.invoke() },
                     ) {
                         Icon(
                             imageVector = Icons.Default.OpenInFull,
                             contentDescription = "Expand video preview",
                             tint = StudioTertiary,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = "Expand",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .size(16.dp),
                         )
                     }
                 }
             }
         }
 
-        // Play/Pause + Mute controls (bottom-right of outer stage)
-        val controlBtnSize = if (isCompact) 30.dp else 34.dp
-        val controlIconSize = if (isCompact) 16.dp else 18.dp
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(overlayPadding),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.68f),
-                shape = CircleShape,
+        // Expanded Hero corner overlays (smoothly fade out as the preview shrinks into the Mini-Bar)
+        if (heroOverlaysAlpha > 0.02f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = heroOverlaysAlpha },
             ) {
-                IconButton(
-                    onClick = onTogglePlaying,
-                    modifier = Modifier.size(controlBtnSize),
+                // Preview clip & aspect ratio badge (top-left of outer stage)
+                Surface(
+                    color = Color.Black.copy(alpha = 0.68f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(overlayPadding),
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause preview" else "Play preview",
-                        tint = Color.White,
-                        modifier = Modifier.size(controlIconSize),
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = orientationTag,
+                            color = StudioTertiary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = badgeText,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
-            Surface(
-                color = Color.Black.copy(alpha = 0.68f),
-                shape = CircleShape,
-            ) {
-                IconButton(
-                    onClick = onToggleMuted,
-                    modifier = Modifier.size(controlBtnSize),
-                ) {
-                    Icon(
-                        imageVector = if (isMuted) {
-                            Icons.AutoMirrored.Filled.VolumeOff
+
+                // Bottom-left preview pills: 1-tap Behind You depth toggle + Sliders button when Snap to Surface is active
+                val showBehindPersonPill = !isPreviewingBrandedClip &&
+                    hookTitle.isActive &&
+                    (onToggleBehindPerson != null || needsBehindPersonPreview)
+                val showLineSlidersPill = !isPreviewingBrandedClip &&
+                    hookTitle.isActive &&
+                    hookTitle.isHorizonAligned &&
+                    onToggleLineSliders != null
+                if (showBehindPersonPill || showLineSlidersPill) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(overlayPadding),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showBehindPersonPill) {
+                            val isBehind = hookTitle.placeBehindPerson
+                            Surface(
+                                color = if (isBehind) {
+                                    StudioTertiary.copy(alpha = 0.92f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.74f)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = if (onToggleBehindPerson != null) {
+                                    Modifier.clickable { onToggleBehindPerson() }
+                                } else {
+                                    Modifier
+                                },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Layers,
+                                        contentDescription = if (isBehind) "Text behind person on" else "Place text behind person",
+                                        tint = if (isBehind) Color.Black else StudioTertiary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = when {
+                                            isBehind && activePreviewMask == null && isExtractingPreviewMask -> "Masking…"
+                                            isBehind -> "Behind You"
+                                            else -> "Behind You?"
+                                        },
+                                        color = if (isBehind) Color.Black else Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                        if (showLineSlidersPill) {
+                            Surface(
+                                color = if (isLineSlidersOpen) {
+                                    StudioTertiary.copy(alpha = 0.94f)
+                                } else {
+                                    Color.Black.copy(alpha = 0.74f)
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.clickable { onToggleLineSliders?.invoke() },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Tune,
+                                        contentDescription = if (isLineSlidersOpen) "Hide line sliders" else "Adjust line sliders",
+                                        tint = if (isLineSlidersOpen) Color.Black else StudioTertiary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = if (isLineSlidersOpen) "Hide sliders" else "Sliders",
+                                        color = if (isLineSlidersOpen) Color.Black else Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Top-right controls: Before/After compare toggle
+                if (hasActiveColorTransform) {
+                    Surface(
+                        color = if (showOriginal) {
+                            DirectionStartAmber.copy(alpha = 0.90f)
                         } else {
-                            Icons.AutoMirrored.Filled.VolumeUp
+                            StudioTertiary.copy(alpha = 0.90f)
                         },
-                        contentDescription = if (isMuted) "Unmute preview" else "Mute preview",
-                        tint = Color.White,
-                        modifier = Modifier.size(controlIconSize),
-                    )
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(overlayPadding)
+                            .clickable { onToggleShowOriginal() },
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Compare,
+                                contentDescription = null,
+                                tint = Color.Black,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (showOriginal) "Original" else "Graded",
+                                color = Color.Black,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+
+                // Play/Pause + Mute controls (bottom-right of outer stage)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(overlayPadding),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.68f),
+                        shape = CircleShape,
+                    ) {
+                        IconButton(
+                            onClick = onTogglePlaying,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause preview" else "Play preview",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.68f),
+                        shape = CircleShape,
+                    ) {
+                        IconButton(
+                            onClick = onToggleMuted,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isMuted) {
+                                    Icons.AutoMirrored.Filled.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Filled.VolumeUp
+                                },
+                                contentDescription = if (isMuted) "Unmute preview" else "Mute preview",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

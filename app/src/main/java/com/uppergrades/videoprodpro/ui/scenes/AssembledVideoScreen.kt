@@ -1,5 +1,8 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -23,9 +26,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Subtitles
@@ -33,14 +39,18 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -127,15 +137,35 @@ fun AssembledVideoScreen(
                 context.startActivity(intent)
             }
         },
-        onShareSrt = state.result.srtFilePath?.let { srtPath ->
-            {
-                viewModel.takeStorageManager.createShareIntentForFile(
-                    file = File(srtPath),
-                    displayName = state.result.srtDisplayName ?: "subtitles.srt",
-                    mimeType = "application/x-subrip",
-                )?.let { intent ->
-                    context.startActivity(intent)
-                }
+        hasCaptionsFile = state.result.srtFilePath?.let { File(it).exists() } == true,
+        onSaveSrtToDownloads = { viewModel.saveCaptionsToDownloads(state.result, asVtt = false) },
+        onSaveVttToDownloads = { viewModel.saveCaptionsToDownloads(state.result, asVtt = true) },
+        onShareSrt = {
+            viewModel.createShareCaptionsIntent(state.result, asVtt = false)?.let { intent ->
+                context.startActivity(intent)
+            }
+        },
+        onShareVtt = {
+            viewModel.createShareCaptionsIntent(state.result, asVtt = true)?.let { intent ->
+                context.startActivity(intent)
+            }
+        },
+        onShareVideoAndSrtBundle = {
+            viewModel.createShareVideoAndCaptionsBundleIntent(
+                result = state.result,
+                preferredVideoMediaStoreUri = state.exportedMediaStoreUri,
+            )?.let { intent ->
+                context.startActivity(intent)
+            }
+        },
+        onCopyPlainTranscript = {
+            val transcript = viewModel.readPlainTranscript(state.result)
+            if (transcript != null) {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Transcript", transcript))
+                viewModel.notifyMessage("Copied transcript to clipboard")
+            } else {
+                viewModel.notifyMessage("Transcript unavailable")
             }
         },
         onTweakAndReassemble = if (state.sceneIds.isNotEmpty()) {
@@ -175,6 +205,7 @@ fun AssembledVideoScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AssembledVideoPlayerContent(
     result: AssembledVideoResult,
@@ -184,7 +215,13 @@ private fun AssembledVideoPlayerContent(
     onDismiss: () -> Unit,
     onExportToPhotos: () -> Unit,
     onShare: () -> Unit,
-    onShareSrt: (() -> Unit)? = null,
+    hasCaptionsFile: Boolean = false,
+    onSaveSrtToDownloads: () -> Unit = {},
+    onSaveVttToDownloads: () -> Unit = {},
+    onShareSrt: () -> Unit = {},
+    onShareVtt: () -> Unit = {},
+    onShareVideoAndSrtBundle: () -> Unit = {},
+    onCopyPlainTranscript: () -> Unit = {},
     onTweakAndReassemble: (() -> Unit)? = null,
     onDeleteVideo: (() -> Unit)? = null,
     onOpenProPaywall: () -> Unit = {},
@@ -192,6 +229,7 @@ private fun AssembledVideoPlayerContent(
 ) {
     val context = LocalContext.current
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showCaptionsExportSheet by remember { mutableStateOf(false) }
     val resolvedSizeBytes = remember(result.filePath, fileSizeBytes) {
         if (fileSizeBytes > 0L) fileSizeBytes else File(result.filePath).length().coerceAtLeast(0L)
     }
@@ -439,13 +477,13 @@ private fun AssembledVideoPlayerContent(
                                     )
                                     IconButton(
                                         onClick = onDismissMilestoneNudge,
-                                        modifier = Modifier.size(24.dp),
+                                        modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
                                             contentDescription = "Dismiss Pro suggestion",
                                             tint = Color(0xFF9EA6B4),
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
                                 }
@@ -519,22 +557,166 @@ private fun AssembledVideoPlayerContent(
                             Spacer(Modifier.width(4.dp))
                             Text("Share", maxLines = 1)
                         }
-                        if (onShareSrt != null) {
+                        if (hasCaptionsFile) {
                             OutlinedButton(
-                                onClick = onShareSrt,
-                                modifier = Modifier.weight(0.95f),
+                                onClick = { showCaptionsExportSheet = true },
+                                modifier = Modifier.weight(1.05f),
                                 shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Subtitles,
-                                    contentDescription = null,
+                                    contentDescription = "Export captions file",
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text(".SRT", maxLines = 1)
+                                Text("Captions", maxLines = 1)
+                            }
+                        } else if (onTweakAndReassemble != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    player.pause()
+                                    onTweakAndReassemble()
+                                },
+                                modifier = Modifier.weight(1.05f),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Subtitles,
+                                    contentDescription = "Open Assembly Studio to enable captions",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add .SRT", maxLines = 1)
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showCaptionsExportSheet && hasCaptionsFile) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCaptionsExportSheet = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Subtitles,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Export Captions File",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        val cueLabel = if (result.captionCount > 0) {
+                            "${result.captionCount} timed cues · script-accurate for 3rd-party editors"
+                        } else {
+                            "Script-accurate timed captions for 3rd-party editors"
+                        }
+                        Text(
+                            text = cueLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                // Save to public Downloads/VideoCrew so CapCut, YouTube Studio, Chrome & Files see it immediately
+                CaptionExportActionCard(
+                    icon = Icons.Default.Download,
+                    title = "Save .SRT to Downloads",
+                    subtitle = "Best for CapCut, Premiere Pro, DaVinci Resolve, YouTube & LinkedIn",
+                    onClick = {
+                        showCaptionsExportSheet = false
+                        onSaveSrtToDownloads()
+                    },
+                )
+                CaptionExportActionCard(
+                    icon = Icons.Default.Download,
+                    title = "Save .VTT to Downloads",
+                    subtitle = "WebVTT format for YouTube, Vimeo & browser-based editors",
+                    onClick = {
+                        showCaptionsExportSheet = false
+                        onSaveVttToDownloads()
+                    },
+                )
+                CaptionExportActionCard(
+                    icon = Icons.Default.FolderZip,
+                    title = "Share Video + .SRT together",
+                    subtitle = "Sends both files side-by-side (LocalSend, Quick Share, Drive)",
+                    highlighted = true,
+                    onClick = {
+                        showCaptionsExportSheet = false
+                        onShareVideoAndSrtBundle()
+                    },
+                )
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            showCaptionsExportSheet = false
+                            onShareSrt()
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Share .SRT", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showCaptionsExportSheet = false
+                            onShareVtt()
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Share .VTT", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                TextButton(
+                    onClick = {
+                        showCaptionsExportSheet = false
+                        onCopyPlainTranscript()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy plain transcript (for descriptions & posts)")
                 }
             }
         }
@@ -571,5 +753,60 @@ private fun AssembledVideoPlayerContent(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun CaptionExportActionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        },
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (highlighted) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            },
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }

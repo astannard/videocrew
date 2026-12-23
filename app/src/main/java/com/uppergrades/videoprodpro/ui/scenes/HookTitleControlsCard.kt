@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,17 +25,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contrast
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Title
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -55,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +75,7 @@ import com.uppergrades.videoprodpro.domain.HookTitleExitTransition
 import com.uppergrades.videoprodpro.domain.HookTitleLayoutMode
 import com.uppergrades.videoprodpro.domain.HookTitleLookPreset
 import com.uppergrades.videoprodpro.domain.HookTitlePosition
+import com.uppergrades.videoprodpro.domain.HookTitleSfxPlanner
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
 import com.uppergrades.videoprodpro.domain.WalkOutDirection
 import java.util.Locale
@@ -79,6 +83,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.delay
+
+private enum class HookControlSection(val label: String) {
+    LOOK("Look"),
+    POSITION("Position"),
+    MOTION("Motion"),
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -99,12 +109,11 @@ internal fun HookTitleControlsCard(
     onUpdateLayoutMode: (HookTitleLayoutMode) -> Unit = {},
     onUpdatePosition: (HookTitlePosition) -> Unit,
     onSelectDetectedHorizonLine: (DetectedHorizontalLine) -> Unit = {},
-    onUpdateHorizonY: (Float) -> Unit = {},
     onUpdateHorizonTilt: (Float) -> Unit = {},
+    onUpdateHorizonPerspectiveYaw: (Float) -> Unit = {},
     onToggleClipBehindHorizon: () -> Unit = {},
     onUpdateDuration: (Long) -> Unit,
     onSelectWalkOutExit: () -> Unit = {},
-    onUpdateWalkOutTriggerMs: (Long) -> Unit = {},
     onReplayWalkOutPreview: () -> Unit = {},
     onUpdateFontSizeScale: (Float) -> Unit = {},
     onApplyPreset: (HookTitleLookPreset) -> Unit = {},
@@ -116,10 +125,18 @@ internal fun HookTitleControlsCard(
     onUpdateExitTransition: (HookTitleExitTransition) -> Unit = {},
     onPreviewExitTransition: () -> Unit = {},
     onToggleDropMotionBlur: () -> Unit = {},
+    onToggleSoundFx: () -> Unit = {},
+    isSizeAdjustOpen: Boolean = false,
+    onToggleSizeAdjust: () -> Unit = {},
+    isLineAdjustOpen: Boolean = false,
+    onToggleLineAdjust: () -> Unit = {},
+    isWalkOutAdjustOpen: Boolean = false,
+    onToggleWalkOutAdjust: () -> Unit = {},
     proBadge: (@Composable () -> Unit)? = null,
 ) {
     var showCustomColorDialog by remember { mutableStateOf(false) }
-    var showAdvancedFx by remember { mutableStateOf(false) }
+    var activeSection by rememberSaveable { mutableStateOf(HookControlSection.LOOK) }
+    var dismissedDiscoveryTip by rememberSaveable { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -165,15 +182,17 @@ internal fun HookTitleControlsCard(
                             proBadge()
                         }
                     }
-                    Text(
-                        text = if (hasStudioPolishPro) {
-                            "Large high-contrast sans-serif title at the start of Shot 1 with 3D depth."
-                        } else {
-                            "Preview a 3D high-contrast opening hook title live. Export with VideoCrew Pro."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (!config.enabled) {
+                        Text(
+                            text = if (hasStudioPolishPro) {
+                                "3D title anchored to your room or placed behind you at 30 fps."
+                            } else {
+                                "Preview 3D hook titles live (behind you or on surfaces). Export with VideoCrew Pro."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Switch(
                     checked = config.enabled,
@@ -204,15 +223,19 @@ internal fun HookTitleControlsCard(
                     placeholder = { Text("e.g. STOP DOING THIS") },
                     singleLine = false,
                     maxLines = if (config.layoutMode == HookTitleLayoutMode.WORD_STACK) 4 else 2,
-                    supportingText = {
-                        Text(
-                            text = if (config.layoutMode == HookTitleLayoutMode.WORD_STACK) {
-                                "${config.text.length}/${HookTitleConfig.MAX_CHARS} • Each word fills width (Enter groups words)"
-                            } else {
-                                "${config.text.length}/${HookTitleConfig.MAX_CHARS} • Sans-serif bold"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                        )
+                    supportingText = if (isTextFieldFocused) {
+                        {
+                            Text(
+                                text = if (config.layoutMode == HookTitleLayoutMode.WORD_STACK) {
+                                    "${config.text.length}/${HookTitleConfig.MAX_CHARS} • Each word fills width (Enter groups words)"
+                                } else {
+                                    "${config.text.length}/${HookTitleConfig.MAX_CHARS} • Bold 3D title"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    } else {
+                        null
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -221,6 +244,149 @@ internal fun HookTitleControlsCard(
                             isTextFieldFocused = focusState.isFocused
                         },
                 )
+
+                // Always-visible 1-tap flagship feature strip so Behind Person, Surface Snap,
+                // Room Lighting, and Sound FX are never hidden inside collapsed accordions.
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                        item(key = "quick_behind_person") {
+                            FilterChip(
+                                selected = config.placeBehindPerson,
+                                onClick = onToggleBehindPerson,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Layers,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (config.placeBehindPerson) "Behind Person ✓" else "Behind Person",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (config.placeBehindPerson) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                            )
+                        }
+                        item(key = "quick_snap_surface") {
+                            FilterChip(
+                                selected = config.isHorizonAligned,
+                                onClick = {
+                                    if (config.isHorizonAligned) {
+                                        onUpdatePosition(HookTitlePosition.UPPER)
+                                    } else {
+                                        onUpdatePosition(HookTitlePosition.HORIZON)
+                                        activeSection = HookControlSection.POSITION
+                                    }
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Straighten,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = if (config.isHorizonAligned) "On Surface ✓" else "Snap to Surface",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (config.isHorizonAligned) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                },
+                            )
+                        }
+                        item(key = "quick_room_light") {
+                            FilterChip(
+                                selected = config.matchRoomLighting,
+                                onClick = onToggleMatchRoomLighting,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.WbSunny,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "Room Light",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                            )
+                        }
+                        item(key = "quick_sound_fx") {
+                            FilterChip(
+                                selected = config.soundFxEnabled,
+                                onClick = onToggleSoundFx,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (config.soundFxEnabled) {
+                                            Icons.AutoMirrored.Filled.VolumeUp
+                                        } else {
+                                            Icons.AutoMirrored.Filled.VolumeOff
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "Sound FX",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                },
+                            )
+                        }
+                }
+
+                // First-use discovery tip (dismissible in 1 tap; auto-hides once user tries Behind Person or Surface)
+                AnimatedVisibility(
+                    visible = !dismissedDiscoveryTip && !config.placeBehindPerson && !config.isHorizonAligned,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = "Tip: Tap Behind Person for 3D depth cutout, or Snap to Surface to sit text on a wall or desk.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { dismissedDiscoveryTip = true },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss tip",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // 1-Tap Quick Looks row
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -274,17 +440,30 @@ internal fun HookTitleControlsCard(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Text(
-                                        text = preset.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        maxLines = 1,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Text(
+                                            text = preset.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                        )
+                                        if (preset.placeBehindPerson) {
+                                            Icon(
+                                                imageVector = Icons.Default.Layers,
+                                                contentDescription = "Behind person",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                    }
                                     Text(
                                         text = preset.subtitle,
                                         style = MaterialTheme.typography.labelSmall,
@@ -297,755 +476,842 @@ internal fun HookTitleControlsCard(
                     }
                 }
 
-                // Color picker swatches (Off-White default + curated palette + Custom RGB picker)
-                val isCustomColor = HookTitleConfig.COLOR_SWATCHES.none { it.argb == config.textColorArgb }
-                val colorLabel = if (isCustomColor) {
-                    String.format(Locale.US, "Custom (#%06X)", config.textColorArgb and 0xFFFFFFL)
-                } else {
-                    HookTitleConfig.colorNameFor(config.textColorArgb)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Text color: $colorLabel",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        items(HookTitleConfig.COLOR_SWATCHES, key = { it.name }) { swatch ->
-                            val isSelected = config.textColorArgb == swatch.argb
-                            val swatchColor = Color(swatch.argb.toInt())
-                            val isDarkSwatch = HookTitleConfig.isDarkColor(swatch.argb)
-                            Surface(
-                                shape = CircleShape,
-                                color = swatchColor,
-                                border = BorderStroke(
-                                    width = if (isSelected) 2.5.dp else 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onUpdateColor(swatch.argb) },
+                // Compact 3-section segmented bar (replaces the long vertical stack & buried FX accordion)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    HookControlSection.entries.forEach { section ->
+                        val isSelected = activeSection == section
+                        Surface(
+                            onClick = { activeSection = section },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                },
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 38.dp),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                             ) {
-                                if (isSelected) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = "${swatch.name} selected",
-                                            tint = if (isDarkSwatch) Color.White else Color(0xFF14171D),
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                                Text(
+                                    text = section.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when (activeSection) {
+                    HookControlSection.LOOK -> {
+                        // Color picker swatches (Off-White default + curated palette + Custom RGB picker)
+                        val isCustomColor = HookTitleConfig.COLOR_SWATCHES.none { it.argb == config.textColorArgb }
+                        val colorLabel = if (isCustomColor) {
+                            String.format(Locale.US, "Custom (#%06X)", config.textColorArgb and 0xFFFFFFL)
+                        } else {
+                            HookTitleConfig.colorNameFor(config.textColorArgb)
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Text color: $colorLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                items(HookTitleConfig.COLOR_SWATCHES, key = { it.name }) { swatch ->
+                                    val isSelected = config.textColorArgb == swatch.argb
+                                    val swatchColor = Color(swatch.argb.toInt())
+                                    val isDarkSwatch = HookTitleConfig.isDarkColor(swatch.argb)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = swatchColor,
+                                        border = BorderStroke(
+                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+                                            },
+                                        ),
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable { onUpdateColor(swatch.argb) },
+                                    ) {
+                                        if (isSelected) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "${swatch.name} selected",
+                                                    tint = if (isDarkSwatch) Color.White else Color(0xFF14171D),
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                item(key = "custom_color_picker") {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isCustomColor) {
+                                            Color(config.textColorArgb.toInt())
+                                        } else {
+                                            MaterialTheme.colorScheme.surface
+                                        },
+                                        border = BorderStroke(
+                                            width = if (isCustomColor) 2.5.dp else 1.dp,
+                                            color = if (isCustomColor) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outline
+                                            },
+                                        ),
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable { showCustomColorDialog = true },
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Palette,
+                                                contentDescription = "Pick custom text color",
+                                                tint = if (isCustomColor) {
+                                                    if (HookTitleConfig.isDarkColor(config.textColorArgb)) {
+                                                        Color.White
+                                                    } else {
+                                                        Color(0xFF14171D)
+                                                    }
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                        item(key = "custom_color_picker") {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (isCustomColor) {
-                                    Color(config.textColorArgb.toInt())
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                                border = BorderStroke(
-                                    width = if (isCustomColor) 2.5.dp else 1.dp,
-                                    color = if (isCustomColor) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outline
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable { showCustomColorDialog = true },
+
+                        // Text size presets + on-demand slider dock
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Palette,
-                                        contentDescription = "Pick custom text color",
-                                        tint = if (isCustomColor) {
-                                            if (HookTitleConfig.isDarkColor(config.textColorArgb)) {
-                                                Color.White
-                                            } else {
-                                                Color(0xFF14171D)
-                                            }
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        },
-                                        modifier = Modifier.size(16.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Text size",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        text = "${(config.fontSizeScale * 100f).roundToInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                AdjustUnderPreviewPill(
+                                    label = if (isSizeAdjustOpen) "Done" else "Fine-tune",
+                                    isActive = isSizeAdjustOpen,
+                                    onClick = onToggleSizeAdjust,
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                HookTitleConfig.SIZE_PRESETS.forEach { preset ->
+                                    val tol = if (preset.scale >= 2.5f) 0.14f else 0.08f
+                                    FilterChip(
+                                        selected = abs(config.fontSizeScale - preset.scale) < tol,
+                                        onClick = { onUpdateFontSizeScale(preset.scale) },
+                                        label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
                                     )
                                 }
                             }
                         }
-                    }
-                }
 
-                // Text size presets (Normal -> Big -> Huge -> Chunky -> Massive -> Gigantic 400%) + slider
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Text size",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(
-                            text = "${(config.fontSizeScale * 100f).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        HookTitleConfig.SIZE_PRESETS.forEach { preset ->
-                            val tol = if (preset.scale >= 2.5f) 0.14f else 0.08f
-                            FilterChip(
-                                selected = abs(config.fontSizeScale - preset.scale) < tol,
-                                onClick = { onUpdateFontSizeScale(preset.scale) },
-                                label = { Text(preset.label, style = MaterialTheme.typography.labelSmall) },
+                        // Layout mode selector (Standard vs full-width Word Stack poster typography)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Layout",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
                             )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                HookTitleLayoutMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = config.layoutMode == mode,
+                                        onClick = { onUpdateLayoutMode(mode) },
+                                        label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                            }
+                            if (config.layoutMode == HookTitleLayoutMode.WORD_STACK) {
+                                Text(
+                                    text = "Every word scales to span the full frame width and stacks tightly like a movie poster.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                    }
-                    Slider(
-                        value = config.fontSizeScale.coerceIn(
-                            HookTitleConfig.MIN_FONT_SIZE_SCALE,
-                            HookTitleConfig.MAX_FONT_SIZE_SCALE,
-                        ),
-                        onValueChange = { onUpdateFontSizeScale(it) },
-                        valueRange = HookTitleConfig.MIN_FONT_SIZE_SCALE..HookTitleConfig.MAX_FONT_SIZE_SCALE,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
 
-                // Layout mode selector (Standard vs full-width Word Stack poster typography)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Layout",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        HookTitleLayoutMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = config.layoutMode == mode,
-                                onClick = { onUpdateLayoutMode(mode) },
-                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
+                        // Style selector chips
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Effect style",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
                             )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                HookTitleStyle.entries.forEach { style ->
+                                    FilterChip(
+                                        selected = config.style == style,
+                                        onClick = { onUpdateStyle(style) },
+                                        label = { Text(style.label, style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                            }
                         }
-                    }
-                    if (config.layoutMode == HookTitleLayoutMode.WORD_STACK) {
-                        Text(
-                            text = "Every word scales to span the full frame width and stacks tightly like a movie poster.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
 
-                // Style selector chips
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Effect style",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        HookTitleStyle.entries.forEach { style ->
-                            FilterChip(
-                                selected = config.style == style,
-                                onClick = { onUpdateStyle(style) },
-                                label = { Text(style.label, style = MaterialTheme.typography.labelSmall) },
-                            )
-                        }
-                    }
-                }
-
-                // Position selector (Top, Upper Third, Center, Snap to Line / Horizon)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Position",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        HookTitlePosition.entries.forEach { pos ->
-                            FilterChip(
-                                selected = config.position == pos,
-                                onClick = { onUpdatePosition(pos) },
-                                label = { Text(pos.label, style = MaterialTheme.typography.labelSmall) },
-                            )
+                        // Room Lighting Integration toggle
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (config.matchRoomLighting) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.50f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WbSunny,
+                                    contentDescription = null,
+                                    tint = if (config.matchRoomLighting) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Match room lighting",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Samples lamp angle, warmth, surface bounce, shadow floor & grain.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = config.matchRoomLighting,
+                                    onCheckedChange = { onToggleMatchRoomLighting() },
+                                )
+                            }
                         }
                     }
 
-                    AnimatedVisibility(visible = config.isHorizonAligned) {
+                    HookControlSection.POSITION -> {
+                        // Behind-Person 3D Depth Cutout + Cast Shadow (front and center in Position)
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                             border = BorderStroke(
                                 1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                                if (config.placeBehindPerson) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                },
                             ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "Horizon / Wall line",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        if (isDetectingHorizonLines) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(12.dp),
-                                                strokeWidth = 1.8.dp,
-                                            )
-                                            Text(
-                                                text = "Detecting…",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        } else {
-                                            Text(
-                                                text = "${(config.resolvedHorizonLineYFraction * 100f).roundToInt()}% down",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
-                                    }
-                                }
-                                if (detectedHorizonLines.isNotEmpty()) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        detectedHorizonLines.forEach { candidate ->
-                                            val isSelected = abs(config.resolvedHorizonLineYFraction - candidate.yFraction) < 0.025f &&
-                                                abs(config.resolvedHorizonLineTiltDeg - candidate.tiltDeg) < 1.5f
-                                            val angleTag = if (abs(candidate.tiltDeg) >= 0.5f) {
-                                                String.format(Locale.US, ", %+.1f°", candidate.tiltDeg)
-                                            } else {
-                                                ""
-                                            }
-                                            val kindTag = if (candidate.isSurfaceBand) "Surface" else candidate.label
-                                            FilterChip(
-                                                selected = isSelected,
-                                                onClick = { onSelectDetectedHorizonLine(candidate) },
-                                                label = {
-                                                    Text(
-                                                        "$kindTag (${(candidate.yFraction * 100f).roundToInt()}%$angleTag)",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                    )
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    TextButton(
-                                        onClick = { onUpdateHorizonY(config.resolvedHorizonLineYFraction - 0.01f) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp),
-                                    ) {
-                                        Text("Up", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    Slider(
-                                        value = config.resolvedHorizonLineYFraction,
-                                        onValueChange = { onUpdateHorizonY(it) },
-                                        valueRange = HookTitleConfig.MIN_HORIZON_Y_FRACTION..HookTitleConfig.MAX_HORIZON_Y_FRACTION,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = { onUpdateHorizonY(config.resolvedHorizonLineYFraction + 0.01f) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp),
-                                    ) {
-                                        Text("Down", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "Surface angle",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        val tilt = config.resolvedHorizonLineTiltDeg
-                                        Text(
-                                            text = if (abs(tilt) < 0.1f) {
-                                                "Level 0°"
-                                            } else {
-                                                String.format(Locale.US, "%+.1f°", tilt)
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        if (abs(tilt) >= 0.1f) {
-                                            TextButton(
-                                                onClick = { onUpdateHorizonTilt(0f) },
-                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                                modifier = Modifier.height(24.dp),
-                                            ) {
-                                                Text("Level", style = MaterialTheme.typography.labelSmall)
-                                            }
-                                        }
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    TextButton(
-                                        onClick = { onUpdateHorizonTilt(config.resolvedHorizonLineTiltDeg - 0.5f) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp),
-                                    ) {
-                                        Text("-0.5°", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    Slider(
-                                        value = config.resolvedHorizonLineTiltDeg,
-                                        onValueChange = { onUpdateHorizonTilt(it) },
-                                        valueRange = HookTitleConfig.MIN_HORIZON_TILT_DEG..HookTitleConfig.MAX_HORIZON_TILT_DEG,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = { onUpdateHorizonTilt(config.resolvedHorizonLineTiltDeg + 0.5f) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp),
-                                    ) {
-                                        Text("+0.5°", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Layers,
+                                        contentDescription = null,
+                                        tint = if (config.placeBehindPerson) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Tucked behind wall / line",
+                                            text = "Place behind person (3D depth)",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                         )
                                         Text(
-                                            text = "Off: sat on surface with contact shadow. On: clips cleanly behind a wall.",
+                                            text = "Live cutout preview + 30 fps masking during export.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                     Switch(
-                                        checked = config.clipBehindHorizonLine,
-                                        onCheckedChange = { onToggleClipBehindHorizon() },
+                                        checked = config.placeBehindPerson,
+                                        onCheckedChange = { onToggleBehindPerson() },
                                     )
                                 }
-                            }
-                        }
-                    }
-                }
-
-                // Duration selector (2s..8s timed presets + Walk-Out collapse pill)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Duration",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        HookTitleConfig.DURATION_PRESETS_MS.forEach { durMs ->
-                            val secLabel = "${(durMs / 1000L)}s"
-                            FilterChip(
-                                selected = !config.usesWalkOutExit && config.durationMs == durMs,
-                                onClick = { onUpdateDuration(durMs) },
-                                label = { Text(secLabel, style = MaterialTheme.typography.labelSmall) },
-                            )
-                        }
-                        FilterChip(
-                            selected = config.usesWalkOutExit,
-                            onClick = { onSelectWalkOutExit() },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.DirectionsWalk,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            },
-                            label = { Text("Walk-Out", style = MaterialTheme.typography.labelSmall) },
-                        )
-                    }
-
-                    AnimatedVisibility(visible = config.usesWalkOutExit) {
-                        val safeClipMs = firstShotDurationMs.coerceAtLeast(2_500L)
-                        val maxTriggerMs = (safeClipMs - 300L).coerceAtLeast(1_500L)
-                        val activeTriggerMs = (config.resolveExitStartMs(safeClipMs) ?: 3_000L)
-                            .coerceIn(1_000L, maxTriggerMs)
-                        val triggerSecText = String.format(Locale.US, "%.1fs", activeTriggerMs / 1000f)
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 4.dp),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
+                                if (config.placeBehindPerson) {
                                     Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 18.dp, end = 10.dp, bottom = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        if (isDetectingWalkOut) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(13.dp),
-                                                strokeWidth = 1.8.dp,
+                                        Icon(
+                                            imageVector = Icons.Default.Contrast,
+                                            contentDescription = null,
+                                            tint = if (config.castSubjectShadow) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Cast shadow onto letters",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
                                             )
                                             Text(
-                                                text = "Scanning Shot 1 for walk-out…",
+                                                text = "Projects a soft directional shadow from you onto the 3D text behind you.",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
-                                        } else {
-                                            Text(
-                                                text = if (detectedWalkOutMs != null && walkOutDirection != WalkOutDirection.NONE) {
-                                                    "Collapse at $triggerSecText · ${walkOutDirection.label}"
-                                                } else {
-                                                    "Collapse at $triggerSecText · End of shot"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
                                         }
-                                    }
-                                    if (config.isActive) {
-                                        TextButton(
-                                            onClick = onReplayWalkOutPreview,
-                                            modifier = Modifier.height(28.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Replay,
-                                                contentDescription = "Replay walk-out collapse",
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Spacer(Modifier.width(3.dp))
-                                            Text(
-                                                text = "Replay",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
+                                        Switch(
+                                            checked = config.castSubjectShadow,
+                                            onCheckedChange = { onToggleCastSubjectShadow() },
+                                        )
                                     }
                                 }
-                                Text(
-                                    text = "Title stays up while you speak and collapses as you walk out of scene.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Slider(
-                                    value = activeTriggerMs.toFloat(),
-                                    onValueChange = { onUpdateWalkOutTriggerMs(it.roundToInt().toLong()) },
-                                    valueRange = 1_000f..maxTriggerMs.toFloat().coerceAtLeast(1_500f),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
                             }
                         }
-                    }
-                }
 
-                // Collapsible "Motion, Depth & Lighting FX" section so the Hook tab stays sleek & scannable
-                val fxSummary = remember(
-                    config.entranceTransition,
-                    config.exitTransition,
-                    config.dropMotionBlur,
-                    config.placeBehindPerson,
-                    config.castSubjectShadow,
-                    config.matchRoomLighting,
-                ) {
-                    buildList {
-                        if (config.placeBehindPerson) {
-                            add(if (config.castSubjectShadow) "Behind Person + Shadow" else "Behind Person")
-                        }
-                        if (config.matchRoomLighting) add("Room Light")
-                        if (config.entranceTransition != HookTitleEntranceTransition.SOFT_FADE) {
-                            add(config.entranceTransition.label)
-                        }
-                        if (config.exitTransition != HookTitleExitTransition.FADE) {
-                            add(config.exitTransition.label)
-                        }
-                    }.ifEmpty { listOf("Soft Fade · Standard") }.joinToString(" · ")
-                }
-                val hasAnimatedMotion = config.isActive && (
-                    config.entranceTransition != HookTitleEntranceTransition.SOFT_FADE ||
-                        config.exitTransition == HookTitleExitTransition.UNSTICK_DROP
-                    )
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (showAdvancedFx || config.placeBehindPerson || config.exitTransition == HookTitleExitTransition.UNSTICK_DROP) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                        },
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showAdvancedFx = !showAdvancedFx }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Tune,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(17.dp),
+                        // Position selector (Top, Upper Third, Center, Snap to Surface)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Placement",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Motion, Depth & Lighting FX",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = fxSummary,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (!showAdvancedFx && hasAnimatedMotion) {
-                                IconButton(
-                                    onClick = {
-                                        if (config.entranceTransition != HookTitleEntranceTransition.SOFT_FADE) {
-                                            onPreviewEntranceTransition()
-                                        } else {
-                                            onPreviewExitTransition()
-                                        }
-                                    },
-                                    modifier = Modifier.size(30.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Replay,
-                                        contentDescription = "Replay 3D animation preview",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp),
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                HookTitlePosition.entries.forEach { pos ->
+                                    FilterChip(
+                                        selected = config.position == pos,
+                                        onClick = { onUpdatePosition(pos) },
+                                        label = { Text(pos.label, style = MaterialTheme.typography.labelSmall) },
                                     )
                                 }
                             }
-                            Icon(
-                                imageVector = if (showAdvancedFx) {
-                                    Icons.Default.ExpandLess
-                                } else {
-                                    Icons.Default.ExpandMore
-                                },
-                                contentDescription = if (showAdvancedFx) "Collapse FX options" else "Expand FX options",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
 
-                        AnimatedVisibility(visible = showAdvancedFx) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                // Behind-Person 3D Depth Cutout + Cast Shadow
+                            AnimatedVisibility(visible = config.isHorizonAligned) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                                     border = BorderStroke(
                                         1.dp,
-                                        if (config.placeBehindPerson) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                                        },
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
                                     ),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
                                 ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "Surface / Wall line",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                if (isDetectingHorizonLines) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(12.dp),
+                                                        strokeWidth = 1.8.dp,
+                                                    )
+                                                    Text(
+                                                        text = "Detecting…",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                } else {
+                                                    val tilt = config.resolvedHorizonLineTiltDeg
+                                                    val persp = config.resolvedHorizonPerspectiveYawDeg
+                                                    val angleSummary = if (abs(tilt) < 0.1f) {
+                                                        "Level"
+                                                    } else {
+                                                        String.format(Locale.US, "%+.1f°", tilt)
+                                                    }
+                                                    val perspTag = when {
+                                                        abs(persp) < 0.5f -> ""
+                                                        persp > 0f -> " · Far R ${persp.roundToInt()}°"
+                                                        else -> " · Far L ${abs(persp).roundToInt()}°"
+                                                    }
+                                                    Text(
+                                                        text = "${(config.resolvedHorizonLineYFraction * 100f).roundToInt()}% · $angleSummary$perspTag",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "Drag the two dots on the preview, or open sliders directly under the video.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        if (detectedHorizonLines.isNotEmpty()) {
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                detectedHorizonLines.forEach { candidate ->
+                                                    val isSelected = abs(config.resolvedHorizonLineYFraction - candidate.yFraction) < 0.025f &&
+                                                        abs(config.resolvedHorizonLineTiltDeg - candidate.tiltDeg) < 1.5f
+                                                    val angleTag = if (abs(candidate.tiltDeg) >= 0.5f) {
+                                                        String.format(Locale.US, ", %+.1f°", candidate.tiltDeg)
+                                                    } else {
+                                                        ""
+                                                    }
+                                                    val kindTag = if (candidate.isSurfaceBand) "Surface" else candidate.label
+                                                    FilterChip(
+                                                        selected = isSelected,
+                                                        onClick = { onSelectDetectedHorizonLine(candidate) },
+                                                        label = {
+                                                            Text(
+                                                                "$kindTag (${(candidate.yFraction * 100f).roundToInt()}%$angleTag)",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                            )
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            AdjustUnderPreviewPill(
+                                                label = if (isLineAdjustOpen) {
+                                                    "Hide surface sliders"
+                                                } else {
+                                                    "Adjust height, angle & depth"
+                                                },
+                                                isActive = isLineAdjustOpen,
+                                                onClick = onToggleLineAdjust,
+                                            )
+                                            val hasTilt = abs(config.resolvedHorizonLineTiltDeg) >= 0.1f
+                                            val hasPersp = abs(config.resolvedHorizonPerspectiveYawDeg) >= 0.5f
+                                            if (hasTilt || hasPersp) {
+                                                TextButton(
+                                                    onClick = {
+                                                        onUpdateHorizonTilt(0f)
+                                                        onUpdateHorizonPerspectiveYaw(0f)
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                    modifier = Modifier.heightIn(min = 36.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (hasPersp) "Flat 0°" else "Level 0°",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Layers,
-                                                contentDescription = null,
-                                                tint = if (config.placeBehindPerson) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.size(18.dp),
-                                            )
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = "Place behind person (3D depth)",
+                                                    text = "Tucked behind wall / line",
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.SemiBold,
                                                 )
                                                 Text(
-                                                    text = "Live cutout preview + frame-accurate masking during export.",
+                                                    text = "Off: sat on surface with cast shadow. On: clips cleanly behind an edge.",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
                                             Switch(
-                                                checked = config.placeBehindPerson,
-                                                onCheckedChange = { onToggleBehindPerson() },
+                                                checked = config.clipBehindHorizonLine,
+                                                onCheckedChange = { onToggleClipBehindHorizon() },
                                             )
-                                        }
-                                        if (config.placeBehindPerson) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(start = 18.dp, end = 10.dp, bottom = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Contrast,
-                                                    contentDescription = null,
-                                                    tint = if (config.castSubjectShadow) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Cast shadow onto letters",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                    Text(
-                                                        text = "Projects a soft directional shadow from your silhouette onto the 3D text behind you.",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                                Switch(
-                                                    checked = config.castSubjectShadow,
-                                                    onCheckedChange = { onToggleCastSubjectShadow() },
-                                                )
-                                            }
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
 
-                                // Automatic Room Lighting Integration toggle
+                    HookControlSection.MOTION -> {
+                        // Duration selector (2s..8s timed presets + Walk-Out collapse pill)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Duration",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                HookTitleConfig.DURATION_PRESETS_MS.forEach { durMs ->
+                                    val secLabel = "${(durMs / 1000L)}s"
+                                    FilterChip(
+                                        selected = !config.usesWalkOutExit && config.durationMs == durMs,
+                                        onClick = { onUpdateDuration(durMs) },
+                                        label = { Text(secLabel, style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                                FilterChip(
+                                    selected = config.usesWalkOutExit,
+                                    onClick = { onSelectWalkOutExit() },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.DirectionsWalk,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    },
+                                    label = { Text("Walk-Out", style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+
+                            AnimatedVisibility(visible = config.usesWalkOutExit) {
+                                val safeClipMs = firstShotDurationMs.coerceAtLeast(2_500L)
+                                val maxTriggerMs = (safeClipMs - 300L).coerceAtLeast(1_500L)
+                                val activeTriggerMs = (config.resolveExitStartMs(safeClipMs) ?: 3_000L)
+                                    .coerceIn(1_000L, maxTriggerMs)
+                                val triggerSecText = String.format(Locale.US, "%.1fs", activeTriggerMs / 1000f)
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                                     border = BorderStroke(
                                         1.dp,
-                                        if (config.matchRoomLighting) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                if (isDetectingWalkOut) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(13.dp),
+                                                        strokeWidth = 1.8.dp,
+                                                    )
+                                                    Text(
+                                                        text = "Scanning Shot 1 for walk-out…",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = if (detectedWalkOutMs != null && walkOutDirection != WalkOutDirection.NONE) {
+                                                            "Collapse at $triggerSecText · ${walkOutDirection.label}"
+                                                        } else {
+                                                            "Collapse at $triggerSecText · End of shot"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            if (config.isActive) {
+                                                TextButton(
+                                                    onClick = onReplayWalkOutPreview,
+                                                    modifier = Modifier.heightIn(min = 36.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Replay,
+                                                        contentDescription = "Replay walk-out collapse",
+                                                        modifier = Modifier.size(14.dp),
+                                                    )
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Text(
+                                                        text = "Replay",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "Title stays up while you speak and collapses as you walk out of scene.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        AdjustUnderPreviewPill(
+                                            label = if (isWalkOutAdjustOpen) {
+                                                "Hide timing slider"
+                                            } else {
+                                                "Adjust timing under preview"
+                                            },
+                                            isActive = isWalkOutAdjustOpen,
+                                            onClick = onToggleWalkOutAdjust,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Entrance animation selector
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Entrance animation",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (config.entranceTransition != HookTitleEntranceTransition.SOFT_FADE && config.isActive) {
+                                    TextButton(
+                                        onClick = onPreviewEntranceTransition,
+                                        modifier = Modifier.heightIn(min = 36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Replay,
+                                            contentDescription = "Replay entrance animation preview",
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(
+                                            text = "Replay",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                HookTitleEntranceTransition.entries.forEach { transition ->
+                                    FilterChip(
+                                        selected = config.entranceTransition == transition,
+                                        onClick = {
+                                            onUpdateEntranceTransition(transition)
+                                            if (transition != HookTitleEntranceTransition.SOFT_FADE) {
+                                                onPreviewEntranceTransition()
+                                            }
+                                        },
+                                        label = { Text(transition.label, style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                            }
+                            if (config.entranceTransition == HookTitleEntranceTransition.DROP_IN) {
+                                Text(
+                                    text = "Solid 3D letters drop from above under gravity and land with a weighty bounce settle.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (config.entranceTransition == HookTitleEntranceTransition.WALL_SNAP) {
+                                Text(
+                                    text = "Solid 3D letters swing magnetically onto the room wall with a subtle weight settle.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (config.entranceTransition == HookTitleEntranceTransition.WORD_POP) {
+                                Text(
+                                    text = "Words punch onto the wall one by one in reading order with crisp 3D depth.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        // Exit animation selector
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Exit animation",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                if (config.exitTransition == HookTitleExitTransition.UNSTICK_DROP && config.isActive) {
+                                    TextButton(
+                                        onClick = onPreviewExitTransition,
+                                        modifier = Modifier.heightIn(min = 36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Replay,
+                                            contentDescription = "Replay Peel & Drop preview",
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(
+                                            text = "Replay",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                HookTitleExitTransition.entries.forEach { transition ->
+                                    FilterChip(
+                                        selected = config.exitTransition == transition,
+                                        onClick = {
+                                            onUpdateExitTransition(transition)
+                                            if (transition == HookTitleExitTransition.UNSTICK_DROP) {
+                                                onPreviewExitTransition()
+                                            }
+                                        },
+                                        label = { Text(transition.label, style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                            }
+                            if (config.exitTransition == HookTitleExitTransition.UNSTICK_DROP) {
+                                Text(
+                                    text = "Solid 3D letters unglue one by one, tip forward, and tumble out of shot.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (config.dropMotionBlur) {
                                             MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                                         } else {
                                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                                         },
                                     ),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.WbSunny,
+                                            imageVector = Icons.Default.BlurOn,
                                             contentDescription = null,
-                                            tint = if (config.matchRoomLighting) {
+                                            tint = if (config.dropMotionBlur) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -1054,200 +1320,76 @@ internal fun HookTitleControlsCard(
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Match room lighting",
+                                                text = "Cinematic motion blur",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
                                             Text(
-                                                text = "Samples your room's lamp angle, warmth, wall bounce, shadow floor, light-wrap & grain.",
+                                                text = "Adds subtle 180° shutter streaks as heavy letters accelerate downward.",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
                                         Switch(
-                                            checked = config.matchRoomLighting,
-                                            onCheckedChange = { onToggleMatchRoomLighting() },
+                                            checked = config.dropMotionBlur,
+                                            onCheckedChange = { onToggleDropMotionBlur() },
                                         )
                                     }
                                 }
+                            }
+                        }
 
-                                // Entrance animation selector
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "Entrance animation",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        if (config.entranceTransition != HookTitleEntranceTransition.SOFT_FADE && config.isActive) {
-                                            TextButton(
-                                                onClick = onPreviewEntranceTransition,
-                                                modifier = Modifier.height(28.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Replay,
-                                                    contentDescription = "Replay entrance animation preview",
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                                Spacer(Modifier.width(3.dp))
-                                                Text(
-                                                    text = "Replay",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        HookTitleEntranceTransition.entries.forEach { transition ->
-                                            FilterChip(
-                                                selected = config.entranceTransition == transition,
-                                                onClick = {
-                                                    onUpdateEntranceTransition(transition)
-                                                    if (transition != HookTitleEntranceTransition.SOFT_FADE) {
-                                                        onPreviewEntranceTransition()
-                                                    }
-                                                },
-                                                label = { Text(transition.label, style = MaterialTheme.typography.labelSmall) },
-                                            )
-                                        }
-                                    }
-                                    if (config.entranceTransition == HookTitleEntranceTransition.DROP_IN) {
-                                        Text(
-                                            text = "Solid 3D letters drop from above under gravity and land with a weighty bounce settle.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    } else if (config.entranceTransition == HookTitleEntranceTransition.WALL_SNAP) {
-                                        Text(
-                                            text = "Solid 3D letters swing magnetically onto the room wall with a subtle weight settle.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    } else if (config.entranceTransition == HookTitleEntranceTransition.WORD_POP) {
-                                        Text(
-                                            text = "Words punch onto the wall one by one in reading order with crisp 3D depth.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                        // Synced 3D Sound FX toggle
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (config.soundFxEnabled) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (config.soundFxEnabled) {
+                                        Icons.AutoMirrored.Filled.VolumeUp
+                                    } else {
+                                        Icons.AutoMirrored.Filled.VolumeOff
+                                    },
+                                    contentDescription = null,
+                                    tint = if (config.soundFxEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Synced 3D sound FX",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = HookTitleSfxPlanner.describeActiveCues(config),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
-
-                                // Exit animation selector
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "Exit animation",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                        if (config.exitTransition == HookTitleExitTransition.UNSTICK_DROP && config.isActive) {
-                                            TextButton(
-                                                onClick = onPreviewExitTransition,
-                                                modifier = Modifier.height(28.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Replay,
-                                                    contentDescription = "Replay Peel & Drop preview",
-                                                    modifier = Modifier.size(14.dp),
-                                                )
-                                                Spacer(Modifier.width(3.dp))
-                                                Text(
-                                                    text = "Replay",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        HookTitleExitTransition.entries.forEach { transition ->
-                                            FilterChip(
-                                                selected = config.exitTransition == transition,
-                                                onClick = {
-                                                    onUpdateExitTransition(transition)
-                                                    if (transition == HookTitleExitTransition.UNSTICK_DROP) {
-                                                        onPreviewExitTransition()
-                                                    }
-                                                },
-                                                label = { Text(transition.label, style = MaterialTheme.typography.labelSmall) },
-                                            )
-                                        }
-                                    }
-                                    if (config.exitTransition == HookTitleExitTransition.UNSTICK_DROP) {
-                                        Text(
-                                            text = "Solid 3D letters unglue one by one, tip forward, and tumble out of shot.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (config.dropMotionBlur) {
-                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                                                } else {
-                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                                                },
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 4.dp),
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.BlurOn,
-                                                    contentDescription = null,
-                                                    tint = if (config.dropMotionBlur) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Cinematic motion blur",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                    )
-                                                    Text(
-                                                        text = "Adds subtle 180° shutter streaks as heavy letters accelerate downward.",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                                Switch(
-                                                    checked = config.dropMotionBlur,
-                                                    onCheckedChange = { onToggleDropMotionBlur() },
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                Switch(
+                                    checked = config.soundFxEnabled,
+                                    onCheckedChange = { onToggleSoundFx() },
+                                )
                             }
                         }
                     }

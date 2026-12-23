@@ -14,6 +14,7 @@ import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -104,11 +105,127 @@ data class NormalizedOverlayRect(
 )
 
 /**
+ * Multi-frame empty-room background reference model capturing both the per-pixel mean color
+ * (`meanRgb`) and the per-pixel natural background motion/flicker range (`maxDev`) across up to
+ * [maxFrames] empty lead-in frames.
+ *
+ * Recording per-pixel variance lets tripod outdoor shots ignore swaying tree branches/leaves
+ * locally without disabling static background rescue for clothing (hats, caps, dark trousers).
+ */
+class EmptyRoomBackgroundModel(
+    private val maxFrames: Int = DEFAULT_MAX_FRAMES,
+) {
+    private var width: Int = 0
+    private var height: Int = 0
+    private var sumR: IntArray? = null
+    private var sumG: IntArray? = null
+    private var sumB: IntArray? = null
+    private var minR: IntArray? = null
+    private var maxR: IntArray? = null
+    private var minG: IntArray? = null
+    private var maxG: IntArray? = null
+    private var minB: IntArray? = null
+    private var maxB: IntArray? = null
+    private var meanRgb: IntArray? = null
+    private var maxDev: FloatArray? = null
+
+    var sampleCount: Int = 0
+        private set
+
+    fun addEmptyFrame(frameRgb: IntArray, width: Int, height: Int) {
+        val total = width * height
+        if (width <= 0 || height <= 0 || frameRgb.size < total) return
+        if (sampleCount >= maxFrames && this.width == width && this.height == height) return
+
+        if (sampleCount == 0 || this.width != width || this.height != height) {
+            this.width = width
+            this.height = height
+            sumR = IntArray(total)
+            sumG = IntArray(total)
+            sumB = IntArray(total)
+            minR = IntArray(total) { 255 }
+            maxR = IntArray(total)
+            minG = IntArray(total) { 255 }
+            maxG = IntArray(total)
+            minB = IntArray(total) { 255 }
+            maxB = IntArray(total)
+            meanRgb = IntArray(total)
+            maxDev = FloatArray(total)
+            sampleCount = 0
+        }
+
+        val sR = sumR!!
+        val sG = sumG!!
+        val sB = sumB!!
+        val loR = minR!!
+        val hiR = maxR!!
+        val loG = minG!!
+        val hiG = maxG!!
+        val loB = minB!!
+        val hiB = maxB!!
+        val mean = meanRgb!!
+        val dev = maxDev!!
+
+        sampleCount++
+        val count = sampleCount
+        for (i in 0 until total) {
+            val px = frameRgb[i]
+            val r = (px ushr 16) and 0xFF
+            val g = (px ushr 8) and 0xFF
+            val b = px and 0xFF
+            sR[i] += r
+            sG[i] += g
+            sB[i] += b
+            if (r < loR[i]) loR[i] = r
+            if (r > hiR[i]) hiR[i] = r
+            if (g < loG[i]) loG[i] = g
+            if (g > hiG[i]) hiG[i] = g
+            if (b < loB[i]) loB[i] = b
+            if (b > hiB[i]) hiB[i] = b
+
+            mean[i] = (0xFF shl 24) or
+                ((sR[i] / count) shl 16) or
+                ((sG[i] / count) shl 8) or
+                (sB[i] / count)
+            val dr = (hiR[i] - loR[i]).toFloat()
+            val dg = (hiG[i] - loG[i]).toFloat()
+            val db = (hiB[i] - loB[i]).toFloat()
+            dev[i] = (0.30f * dr + 0.59f * dg + 0.11f * db) + max(dr, max(dg, db)) * 0.35f
+        }
+    }
+
+    fun readyMeanRgb(width: Int, height: Int): IntArray? =
+        if (sampleCount > 0 && this.width == width && this.height == height) meanRgb else null
+
+    /**
+     * Returns the per-pixel background motion envelope once at least 2 empty lead-in frames have
+     * been observed (or `null` when only a single static plate exists).
+     */
+    fun readyMaxDev(width: Int, height: Int): FloatArray? =
+        if (sampleCount >= 2 && this.width == width && this.height == height) maxDev else null
+
+    companion object {
+        const val DEFAULT_MAX_FRAMES = 24
+    }
+}
+
+/** Inclusive pixel-space bounding box `[leftPx..rightPx] x [topPx..bottomPx]` for Pass-2 zoomed segmentation. */
+data class PersonCropBox(
+    val leftPx: Int,
+    val topPx: Int,
+    val rightPx: Int,
+    val bottomPx: Int,
+) {
+    val widthPx: Int get() = (rightPx - leftPx + 1).coerceAtLeast(1)
+    val heightPx: Int get() = (bottomPx - topPx + 1).coerceAtLeast(1)
+}
+
+/**
  * Pure-JVM image masking math used by the zero-shader Behind-Person 3D Depth Cutout.
  */
 object SubjectMaskMath {
-    const val DEFAULT_EDGE_LOW = 0.20f
-    const val DEFAULT_EDGE_HIGH = 0.48f
+    const val DEFAULT_EDGE_LOW = 0.36f
+    const val DEFAULT_EDGE_HIGH = 0.62f
     const val DEFAULT_TEMPORAL_WEIGHT = 0.68f
     const val DEFAULT_ATTACK_WEIGHT = 0.85f
     const val DEFAULT_DECAY_WEIGHT = 0.62f
@@ -224,6 +341,285 @@ object SubjectMaskMath {
     }
 
     /**
+     * Person-shape gate against segmenter hallucinations.
+     *
+     * The selfie model can fire at full confidence on person-coloured background (e.g. an orange
+     * beech hedge plus leaf litter) while the room is empty, which bites flickering holes out of a
+     * behind-person title before anyone walks in. Real speakers are tall, upright blobs, or (in a
+     * close-up) blobs cut off by the bottom of the frame, or tall blobs cut off by a side edge. This returns a `0/1` keep mask covering
+     * only components that look like a person, grown by [growRadius] px so their soft edges survive;
+     * everything else is cleared. Returns all zeros when nobody plausible is in frame.
+     */
+    fun personShapeKeepMask(
+        confidence: FloatArray,
+        width: Int,
+        height: Int,
+        threshold: Float = 0.5f,
+        minAreaFraction: Float = 0.004f,
+        minUprightAspect: Float = 1.3f,
+        minUprightHeightFraction: Float = 0.28f,
+        growRadius: Int = 6,
+    ): FloatArray {
+        val n = width * height
+        val keep = FloatArray(n)
+        if (n == 0 || confidence.size < n) return keep
+        val labels = IntArray(n)
+        val queue = IntArray(n)
+        var nextLabel = 0
+        var anyKept = false
+        for (start in 0 until n) {
+            if (labels[start] != 0 || confidence[start] <= threshold) continue
+            nextLabel++
+            labels[start] = nextLabel
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            var minX = width
+            var maxX = -1
+            var minY = height
+            var maxY = -1
+            while (head < tail) {
+                val cur = queue[head++]
+                val cx = cur % width
+                val cy = cur / width
+                if (cx < minX) minX = cx
+                if (cx > maxX) maxX = cx
+                if (cy < minY) minY = cy
+                if (cy > maxY) maxY = cy
+                for (dy in -1..1) {
+                    val ny = cy + dy
+                    if (ny < 0 || ny >= height) continue
+                    for (dx in -1..1) {
+                        val nx = cx + dx
+                        if (nx < 0 || nx >= width) continue
+                        val ni = ny * width + nx
+                        if (labels[ni] == 0 && confidence[ni] > threshold) {
+                            labels[ni] = nextLabel
+                            queue[tail++] = ni
+                        }
+                    }
+                }
+            }
+            val area = tail
+            val compW = (maxX - minX + 1).toFloat()
+            val compH = (maxY - minY + 1).toFloat()
+            val touchesBottom = maxY >= height - 2
+            val upright = compH >= compW * minUprightAspect && compH >= height * minUprightHeightFraction
+            // Speaker half in/out of shot at the left or right edge during a walk-in / walk-out
+            val enteringFromSide = (minX <= 1 || maxX >= width - 2) &&
+                compH >= compW && compH >= height * 0.2f
+            if (area >= n * minAreaFraction && (upright || touchesBottom || enteringFromSide)) {
+                anyKept = true
+                for (k in 0 until tail) keep[queue[k]] = 1f
+            }
+        }
+        if (!anyKept) return keep
+        return separableExtreme(keep, width, height, growRadius, takeMax = true)
+    }
+
+    /**
+     * Edge-band temporal stabilisation for the live export mask ("instant attack, eased release
+     * only at the edge").
+     *
+     * Each frame is segmented independently, so the silhouette edge shimmers by a few pixels
+     * frame-to-frame, which reads as flicker where the title meets the speaker. Wherever the mask
+     * grows the new value is taken immediately (the title is never drawn over the person). Where it
+     * shrinks *within [bandRadius] px of the current silhouette* it eases out by [releaseWeight]
+     * per frame, which damps that shimmer. Anywhere further away it clears immediately, so a
+     * speaker walking off never leaves a trailing hole in the title.
+     */
+    fun stabilizeMaskTemporally(
+        previous: FloatArray?,
+        current: FloatArray,
+        width: Int,
+        height: Int,
+        releaseWeight: Float = 0.25f,
+        bandRadius: Int = 2,
+    ): FloatArray {
+        if (previous == null || previous.size != current.size || current.size != width * height) {
+            return current
+        }
+        val solid = FloatArray(current.size) { if (current[it] > 0.5f) 1f else 0f }
+        val nearEdge = separableExtreme(solid, width, height, bandRadius, takeMax = true)
+        val out = FloatArray(current.size)
+        for (i in current.indices) {
+            val c = current[i]
+            val p = previous[i]
+            out[i] = when {
+                c >= p -> c
+                nearEdge[i] > 0.5f -> p + (c - p) * releaseWeight
+                else -> c
+            }
+        }
+        return out
+    }
+
+    /**
+     * Background-subtraction veto for segmenter hallucinations on a tripod shot.
+     *
+     * Next to a dark jacket the selfie model can be fully confident about sky/branches/ivy beside
+     * the speaker's shoulder, punching a visible hole in a behind-person title. That background was
+     * already visible before the speaker walked in ([plateRgb], learned from person-free frames), so:
+     *  - pixels whose neighbourhood clearly differs from the plate ("changed", after removing the
+     *    camera's global exposure drift and allowing for per-pixel flutter [plateMaxDev]) are the
+     *    real speaker; a [changedGrow]-px band around them is always kept;
+     *  - outside that band, mask pixels whose colour still matches the empty plate are removed;
+     *  - unsure mask pixels (< [sureThreshold]) that match the plate are faded even inside the band.
+     */
+    fun suppressEmptyBackgroundMatches(
+        mask: FloatArray,
+        maskW: Int,
+        maskH: Int,
+        frameRgb: IntArray,
+        plateRgb: IntArray,
+        plateMaxDev: FloatArray?,
+        rawCoarse: FloatArray,
+        rgbW: Int,
+        rgbH: Int,
+        sureThreshold: Float = 0.85f,
+        diffLow: Float = 15f,
+        diffHigh: Float = 40f,
+        changedThreshold: Float = 40f,
+        changedBlur: Int = 2,
+        changedGrow: Int = 1,
+    ): FloatArray {
+        val n = rgbW * rgbH
+        if (mask.size != maskW * maskH || frameRgb.size < n || plateRgb.size < n || rawCoarse.size < n) {
+            return mask
+        }
+        // Global exposure / white-balance drift from pixels that are certainly background. The
+        // phone's auto-exposure darkens the shot once the speaker is in frame (≈15% on bright sky),
+        // which is multiplicative, so fit gain + offset per channel (least squares) rather than a
+        // plain offset — otherwise bright sky beside the shoulder looks "changed" and survives.
+        val sumP = DoubleArray(3)
+        val sumF = DoubleArray(3)
+        val sumPP = DoubleArray(3)
+        val sumPF = DoubleArray(3)
+        var bgCount = 0
+        for (i in 0 until n) {
+            if (rawCoarse[i] >= 0.02f) continue
+            val f = frameRgb[i]
+            val p = plateRgb[i]
+            for (c in 0 until 3) {
+                val shift = 16 - 8 * c
+                val pv = ((p ushr shift) and 0xFF).toDouble()
+                val fv = ((f ushr shift) and 0xFF).toDouble()
+                sumP[c] += pv; sumF[c] += fv; sumPP[c] += pv * pv; sumPF[c] += pv * fv
+            }
+            bgCount++
+        }
+        if (bgCount < n / 20) return mask
+        val gain = FloatArray(3)
+        val offset = FloatArray(3)
+        for (c in 0 until 3) {
+            val cnt = bgCount.toDouble()
+            val den = cnt * sumPP[c] - sumP[c] * sumP[c]
+            val g = if (den > 1e-6) ((cnt * sumPF[c] - sumP[c] * sumF[c]) / den) else 1.0
+            val gc = g.coerceIn(0.6, 1.6)
+            gain[c] = gc.toFloat()
+            offset[c] = ((sumF[c] - gc * sumP[c]) / cnt).toFloat()
+        }
+        val diff = FloatArray(n)
+        for (i in 0 until n) {
+            val f = frameRgb[i]
+            val p = plateRgb[i]
+            var d = 0f
+            for (c in 0 until 3) {
+                val shift = 16 - 8 * c
+                val pred = ((p ushr shift) and 0xFF) * gain[c] + offset[c]
+                d += abs(((f ushr shift) and 0xFF) - pred)
+            }
+            val flutter = plateMaxDev?.getOrNull(i) ?: 0f
+            diff[i] = d - 0.5f * flutter
+        }
+        val blurred = boxMean(diff, rgbW, rgbH, changedBlur)
+        val changed = FloatArray(n) { if (blurred[it] > changedThreshold) 1f else 0f }
+        val band = separableExtreme(changed, rgbW, rgbH, changedGrow, takeMax = true)
+
+        val out = mask.copyOf()
+        val sx = rgbW.toFloat() / maskW
+        val sy = rgbH.toFloat() / maskH
+        for (y in 0 until maskH) {
+            val fy = ((y + 0.5f) * sy - 0.5f).coerceIn(0f, (rgbH - 1).toFloat())
+            val y0 = fy.toInt()
+            val y1 = min(y0 + 1, rgbH - 1)
+            val ty = fy - y0
+            for (x in 0 until maskW) {
+                val i = y * maskW + x
+                val m = out[i]
+                if (m <= 0.01f) continue
+                val fx = ((x + 0.5f) * sx - 0.5f).coerceIn(0f, (rgbW - 1).toFloat())
+                val x0 = fx.toInt()
+                val x1 = min(x0 + 1, rgbW - 1)
+                val tx = fx - x0
+                fun bl(a: FloatArray): Float {
+                    val t = a[y0 * rgbW + x0] + (a[y0 * rgbW + x1] - a[y0 * rgbW + x0]) * tx
+                    val bt = a[y1 * rgbW + x0] + (a[y1 * rgbW + x1] - a[y1 * rgbW + x0]) * tx
+                    return t + (bt - t) * ty
+                }
+                val matchFade = smoothstep(diffLow, diffHigh, bl(diff))
+                var v = m * max(bl(band), matchFade)
+                if (v > 0.01f && v < sureThreshold) v *= matchFade
+                out[i] = v
+            }
+        }
+        return out
+    }
+
+    private fun boxMean(src: FloatArray, w: Int, h: Int, r: Int): FloatArray {
+        if (r <= 0) return src.copyOf()
+        val tmp = FloatArray(src.size)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var sum = 0f
+                var cnt = 0
+                for (k in (x - r).coerceAtLeast(0)..(x + r).coerceAtMost(w - 1)) { sum += src[row + k]; cnt++ }
+                tmp[row + x] = sum / cnt
+            }
+        }
+        val out = FloatArray(src.size)
+        for (x in 0 until w) {
+            for (y in 0 until h) {
+                var sum = 0f
+                var cnt = 0
+                for (k in (y - r).coerceAtLeast(0)..(y + r).coerceAtMost(h - 1)) { sum += tmp[k * w + x]; cnt++ }
+                out[y * w + x] = sum / cnt
+            }
+        }
+        return out
+    }
+
+    /** Separable min (`takeMax = false`) or max filter with square radius [r]. */
+    fun separableExtreme(src: FloatArray, w: Int, h: Int, r: Int, takeMax: Boolean): FloatArray {
+        if (r <= 0) return src.copyOf()
+        val tmp = FloatArray(src.size)
+        for (y in 0 until h) {
+            val row = y * w
+            for (x in 0 until w) {
+                var m = if (takeMax) Float.NEGATIVE_INFINITY else Float.POSITIVE_INFINITY
+                for (k in (x - r).coerceAtLeast(0)..(x + r).coerceAtMost(w - 1)) {
+                    val v = src[row + k]
+                    if (takeMax) { if (v > m) m = v } else if (v < m) m = v
+                }
+                tmp[row + x] = m
+            }
+        }
+        val out = FloatArray(src.size)
+        for (x in 0 until w) {
+            for (y in 0 until h) {
+                var m = if (takeMax) Float.NEGATIVE_INFINITY else Float.POSITIVE_INFINITY
+                for (k in (y - r).coerceAtLeast(0)..(y + r).coerceAtMost(h - 1)) {
+                    val v = tmp[k * w + x]
+                    if (takeMax) { if (v > m) m = v } else if (v < m) m = v
+                }
+                out[y * w + x] = m
+            }
+        }
+        return out
+    }
+
+    /**
      * Color-safe joint-bilateral RGB edge refinement for uncertain foreground boundaries.
      *
      * Snaps sleeve/shirt pixels that match adjacent solid foreground colors cleanly into solid
@@ -314,15 +710,153 @@ object SubjectMaskMath {
     }
 
     /**
+     * Computes a padded person bounding box for Pass-2 high-resolution zoomed segmentation when
+     * the speaker is distant / full-body (covering `< 68%` of the frame). Returns `null` on empty
+     * rooms or close-up portraits where full-frame segmentation already has plenty of resolution.
+     */
+    fun computePersonCropBox(
+        confidence: FloatArray,
+        width: Int,
+        height: Int,
+        threshold: Float = 0.45f,
+    ): PersonCropBox? {
+        val total = width * height
+        if (width < 16 || height < 16 || confidence.size < total) return null
+        var minX = width
+        var maxX = -1
+        var minY = height
+        var maxY = -1
+        var count = 0
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 0 until width) {
+                if (confidence[row + x] >= threshold) {
+                    count++
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (count < (total * MIN_PERSON_COVERAGE_FRACTION).roundToInt().coerceAtLeast(12)) {
+            return null
+        }
+        val boxW = (maxX - minX + 1).coerceAtLeast(1)
+        val boxH = (maxY - minY + 1).coerceAtLeast(1)
+        val padX = (boxW * 0.30f).roundToInt().coerceAtLeast(8)
+        // Extra headroom above detected face so baseball caps/hats are comfortably inside Pass-2 crop
+        val padTop = (boxH * 0.42f).roundToInt().coerceAtLeast(12)
+        val padBottom = (boxH * 0.30f).roundToInt().coerceAtLeast(8)
+
+        val left = (minX - padX).coerceAtLeast(0)
+        val right = (maxX + padX).coerceAtMost(width - 1)
+        val top = (minY - padTop).coerceAtLeast(0)
+        val bottom = (maxY + padBottom).coerceAtMost(height - 1)
+
+        val cropArea = (right - left + 1).toFloat() * (bottom - top + 1).toFloat()
+        if (cropArea / total.toFloat() >= 0.68f) {
+            return null
+        }
+        return PersonCropBox(leftPx = left, topPx = top, rightPx = right, bottomPx = bottom)
+    }
+
+    /**
+     * Seamlessly merges a Pass-2 zoomed-in segmentation mask back into [fullConfidence] across
+     * [cropBox] using bilinear sampling and a soft 6% border feather.
+     */
+    fun mergeZoomedCropConfidence(
+        fullConfidence: FloatArray,
+        fullWidth: Int,
+        fullHeight: Int,
+        cropBox: PersonCropBox,
+        cropConfidence: FloatArray,
+        cropWidth: Int,
+        cropHeight: Int,
+    ): FloatArray {
+        val fullTotal = fullWidth * fullHeight
+        val cropTotal = cropWidth * cropHeight
+        if (fullConfidence.size < fullTotal || cropConfidence.size < cropTotal ||
+            cropWidth < 4 || cropHeight < 4
+        ) {
+            return fullConfidence
+        }
+        var strongCropPx = 0
+        for (i in 0 until cropTotal) {
+            if (cropConfidence[i] >= 0.45f) strongCropPx++
+        }
+        // Guard against a failed Pass-2 crop erasing a valid Pass-1 detection
+        if (strongCropPx.toFloat() / cropTotal.toFloat() < 0.03f) {
+            return fullConfidence
+        }
+
+        val out = fullConfidence.copyOf()
+        val boxW = cropBox.widthPx.toFloat()
+        val boxH = cropBox.heightPx.toFloat()
+        val maxCropX = cropWidth - 1
+        val maxCropY = cropHeight - 1
+        val feather = 0.06f
+
+        fun borderWeight(t: Float): Float {
+            val edgeDist = minOf(t, 1f - t)
+            return if (edgeDist >= feather) 1f else (edgeDist / feather).coerceIn(0f, 1f)
+        }
+
+        val y0Clamped = cropBox.topPx.coerceIn(0, fullHeight - 1)
+        val y1Clamped = cropBox.bottomPx.coerceIn(y0Clamped, fullHeight - 1)
+        val x0Clamped = cropBox.leftPx.coerceIn(0, fullWidth - 1)
+        val x1Clamped = cropBox.rightPx.coerceIn(x0Clamped, fullWidth - 1)
+
+        for (y in y0Clamped..y1Clamped) {
+            val cv = ((y - cropBox.topPx + 0.5f) / boxH).coerceIn(0f, 1f)
+            val wy = borderWeight(cv)
+            val fy = (cv * maxCropY).coerceIn(0f, maxCropY.toFloat())
+            val sy0 = floor(fy).toInt()
+            val sy1 = ceil(fy).toInt().coerceAtMost(maxCropY)
+            val ty = fy - sy0
+            val fullRow = y * fullWidth
+            val cropRow0 = sy0 * cropWidth
+            val cropRow1 = sy1 * cropWidth
+
+            for (x in x0Clamped..x1Clamped) {
+                val cu = ((x - cropBox.leftPx + 0.5f) / boxW).coerceIn(0f, 1f)
+                val wx = borderWeight(cu)
+                val w = minOf(wx, wy)
+                val fx = (cu * maxCropX).coerceIn(0f, maxCropX.toFloat())
+                val sx0 = floor(fx).toInt()
+                val sx1 = ceil(fx).toInt().coerceAtMost(maxCropX)
+                val tx = fx - sx0
+
+                val c00 = cropConfidence[cropRow0 + sx0]
+                val c10 = cropConfidence[cropRow0 + sx1]
+                val c01 = cropConfidence[cropRow1 + sx0]
+                val c11 = cropConfidence[cropRow1 + sx1]
+                val topVal = c00 + (c10 - c00) * tx
+                val botVal = c01 + (c11 - c01) * tx
+                val zoomed = (topVal + (botVal - topVal) * ty).coerceIn(0f, 1f)
+
+                val idx = fullRow + x
+                out[idx] = if (w >= 0.99f) {
+                    zoomed
+                } else {
+                    (fullConfidence[idx] * (1f - w) + zoomed * w).coerceIn(0f, 1f)
+                }
+            }
+        }
+        return out
+    }
+
+    /**
      * Fuses ML Kit person segmentation with a clean empty-room background reference plate when the
      * camera is static (e.g., tripod walk-in shots).
      *
-     * - Automatically compensates for phone auto-exposure / white-balance shifts when the speaker
-     *   enters the room, and safely becomes a no-op if the camera panned/moved (`medianBgDiff > 14`).
-     * - Rescues outstretched white sleeves, wrists, and hands where lightweight Selfie Segmentation
-     *   drops confidence, using both weak-ML-Kit boost and color-contiguous connected flood-fill.
-     * - Ignores background motion such as a playing TV because rescues are strictly anchored to
-     *   confident person pixels and color-matched sleeve/skin continuity.
+     * - Automatically compensates for BOTH multiplicative outdoor auto-exposure gain and additive
+     *   white-balance shifts, and safely becomes a no-op if the camera panned/moved (`medianBgDiff > 14`).
+     * - When [backgroundMaxDev] (from [EmptyRoomBackgroundModel]) is provided, adapts per-pixel
+     *   thresholds to natural outdoor wind/foliage movement instead of aborting the whole frame.
+     * - Runs decoupled Head/Cap and Body/Legs geodesic BFS rescues anchored to ML Kit's confident
+     *   person core while rejecting low-chroma cast ground/wall shadows (including deep sunlit dirt
+     *   shadows) and disconnected background motion (e.g., a playing TV).
      */
     fun fuseWithEmptyRoomBackground(
         confidence: FloatArray,
@@ -330,6 +864,7 @@ object SubjectMaskMath {
         backgroundRgb: IntArray?,
         width: Int,
         height: Int,
+        backgroundMaxDev: FloatArray? = null,
     ): FloatArray {
         val total = width * height
         if (frameRgb == null || backgroundRgb == null ||
@@ -339,10 +874,46 @@ object SubjectMaskMath {
             return confidence
         }
 
-        // 1. Estimate robust per-channel auto-exposure shift via MEDIAN over confident background
-        //    pixels so localized background changes (e.g., a playing TV screen!) never skew the
-        //    exposure offset or trick camera-stability detection into bailing out.
+        val maxDev = backgroundMaxDev?.takeIf { it.size >= total }
+
+        // 1a. Estimate robust multiplicative auto-exposure ratio over confident background pixels
         var bgCount = 0
+        val histFgLuma = IntArray(256)
+        val histBgLuma = IntArray(256)
+        for (i in 0 until total) {
+            if (confidence[i] < 0.04f) {
+                val fPx = frameRgb[i]
+                val bPx = backgroundRgb[i]
+                val fL = (0.30f * ((fPx ushr 16) and 0xFF) + 0.59f * ((fPx ushr 8) and 0xFF) + 0.11f * (fPx and 0xFF))
+                    .roundToInt().coerceIn(0, 255)
+                val bL = (0.30f * ((bPx ushr 16) and 0xFF) + 0.59f * ((bPx ushr 8) and 0xFF) + 0.11f * (bPx and 0xFF))
+                    .roundToInt().coerceIn(0, 255)
+                histFgLuma[fL]++
+                histBgLuma[bL]++
+                bgCount++
+            }
+        }
+        if (bgCount < (total * 0.15f).roundToInt().coerceAtLeast(16)) {
+            return confidence
+        }
+        fun medianBin(hist: IntArray, count: Int): Float {
+            val half = count / 2
+            var acc = 0
+            for (bin in hist.indices) {
+                acc += hist[bin]
+                if (acc >= half) return bin.toFloat()
+            }
+            return 0f
+        }
+        val medFgLuma = medianBin(histFgLuma, bgCount)
+        val medBgLuma = medianBin(histBgLuma, bgCount)
+        val lumaScale = if (medBgLuma >= 24f && abs(medFgLuma - medBgLuma) >= 4f) {
+            (medFgLuma / medBgLuma).coerceIn(0.75f, 1.35f)
+        } else {
+            1f
+        }
+
+        // 1b. Estimate residual per-channel white-balance offset after multiplicative exposure scale
         val histDr = IntArray(511)
         val histDg = IntArray(511)
         val histDb = IntArray(511)
@@ -350,17 +921,16 @@ object SubjectMaskMath {
             if (confidence[i] < 0.04f) {
                 val fPx = frameRgb[i]
                 val bPx = backgroundRgb[i]
-                val dr = (((fPx ushr 16) and 0xFF) - ((bPx ushr 16) and 0xFF)).coerceIn(-255, 255)
-                val dg = (((fPx ushr 8) and 0xFF) - ((bPx ushr 8) and 0xFF)).coerceIn(-255, 255)
-                val db = ((fPx and 0xFF) - (bPx and 0xFF)).coerceIn(-255, 255)
+                val bR = (((bPx ushr 16) and 0xFF) * lumaScale).coerceIn(0f, 255f)
+                val bG = (((bPx ushr 8) and 0xFF) * lumaScale).coerceIn(0f, 255f)
+                val bB = ((bPx and 0xFF) * lumaScale).coerceIn(0f, 255f)
+                val dr = (((fPx ushr 16) and 0xFF) - bR).roundToInt().coerceIn(-255, 255)
+                val dg = (((fPx ushr 8) and 0xFF) - bG).roundToInt().coerceIn(-255, 255)
+                val db = ((fPx and 0xFF) - bB).roundToInt().coerceIn(-255, 255)
                 histDr[dr + 255]++
                 histDg[dg + 255]++
                 histDb[db + 255]++
-                bgCount++
             }
-        }
-        if (bgCount < (total * 0.15f).roundToInt().coerceAtLeast(16)) {
-            return confidence
         }
         fun medianShift(hist: IntArray, count: Int): Float {
             val half = count / 2
@@ -375,33 +945,67 @@ object SubjectMaskMath {
         val gainDg = medianShift(histDg, bgCount).coerceIn(-40f, 40f)
         val gainDb = medianShift(histDb, bgCount).coerceIn(-40f, 40f)
 
-        // 2. Compute exposure-compensated per-pixel diff and check camera stability via 50th-percentile histogram
+        // 2. Compute exposure-compensated per-pixel diff and check camera stability
         val diffFromBg = FloatArray(total)
         val hist = IntArray(256)
+        val quietHist = if (maxDev != null) IntArray(256) else null
+        var quietBgCount = 0
         for (i in 0 until total) {
             val fPx = frameRgb[i]
             val bPx = backgroundRgb[i]
-            val dr = abs((((fPx ushr 16) and 0xFF) - ((bPx ushr 16) and 0xFF)) - gainDr)
-            val dg = abs((((fPx ushr 8) and 0xFF) - ((bPx ushr 8) and 0xFF)) - gainDg)
-            val db = abs(((fPx and 0xFF) - (bPx and 0xFF)) - gainDb)
+            val expR = (((bPx ushr 16) and 0xFF) * lumaScale + gainDr).coerceIn(0f, 255f)
+            val expG = (((bPx ushr 8) and 0xFF) * lumaScale + gainDg).coerceIn(0f, 255f)
+            val expB = ((bPx and 0xFF) * lumaScale + gainDb).coerceIn(0f, 255f)
+            val dr = abs(((fPx ushr 16) and 0xFF) - expR)
+            val dg = abs(((fPx ushr 8) and 0xFF) - expG)
+            val db = abs((fPx and 0xFF) - expB)
             val d = (0.30f * dr + 0.59f * dg + 0.11f * db) + max(dr, max(dg, db)) * 0.35f
             diffFromBg[i] = d
             if (confidence[i] < 0.04f) {
-                hist[d.roundToInt().coerceIn(0, 255)]++
+                val bin = d.roundToInt().coerceIn(0, 255)
+                hist[bin]++
+                if (quietHist != null && maxDev != null && maxDev[i] <= 18f) {
+                    quietHist[bin]++
+                    quietBgCount++
+                }
             }
         }
         var acc = 0
         var medianBgDiff = 255
+        var p85BgDiff = 255
         val halfBg = bgCount / 2
+        val p85Bg = (bgCount * 85) / 100
         for (bin in 0..255) {
             acc += hist[bin]
-            if (acc >= halfBg) {
+            if (medianBgDiff == 255 && acc >= halfBg) {
                 medianBgDiff = bin
+            }
+            if (p85BgDiff == 255 && acc >= p85Bg) {
+                p85BgDiff = bin
                 break
             }
         }
-        // Camera panned or shifted significantly -> do not apply static background plate
+        // Camera panned/shifted -> always bail out
         if (medianBgDiff > 14) {
+            return confidence
+        }
+        if (maxDev != null) {
+            // Confirm static parts of the outdoor/indoor scene stayed locked on tripod
+            if (quietHist != null && quietBgCount >= 16) {
+                var qAcc = 0
+                var quietMedian = 255
+                val qHalf = quietBgCount / 2
+                for (bin in 0..255) {
+                    qAcc += quietHist[bin]
+                    if (qAcc >= qHalf) {
+                        quietMedian = bin
+                        break
+                    }
+                }
+                if (quietMedian > 14) return confidence
+            }
+        } else if (p85BgDiff > 22) {
+            // Single-frame plate without wind-variance map -> bail out on windy outdoor scenes
             return confidence
         }
 
@@ -412,21 +1016,26 @@ object SubjectMaskMath {
         for (i in 0 until total) {
             val c = out[i]
             val d = diffFromBg[i]
-            if (c >= 0.05f && c < 0.88f && d >= 20f) {
-                val boost = 0.44f + 0.51f * smoothstep(20f, 48f, d)
-                if (boost > c) out[i] = boost.coerceIn(0f, 0.96f)
-            } else if (c > 0.02f && c < 0.46f && d < 7.5f) {
-                out[i] = (c * 0.25f).coerceIn(0f, 1f)
+            val noiseFloor = if (maxDev != null) {
+                (maxDev[i] * 2.2f + 16f).coerceAtLeast(26f)
+            } else {
+                26f
+            }
+            if (c >= 0.12f && c < 0.88f && d >= noiseFloor) {
+                val boost = 0.46f + 0.48f * smoothstep(noiseFloor, noiseFloor + 26f, d)
+                if (boost > c) out[i] = boost.coerceIn(0f, 0.95f)
+            } else if (c > 0.02f && c < 0.52f && d < 10f) {
+                out[i] = (c * 0.15f).coerceIn(0f, 1f)
             }
         }
 
-        // 4. Rule B: Short-range (5px) color-contiguous sleeve/wrist/hand rescue connected to
+        // 4. Rule B: Short-range (3px) color-contiguous sleeve/wrist/hand rescue connected to
         //    confident person pixels. Bridges bites ML Kit drops on outstretched white sleeves
-        //    without ever jumping onto an unrelated background TV screen.
-        val maxColorDistSq = 36f * 36f
+        //    without bleeding outward into outdoor shadows or textured walls.
+        val maxColorDistSq = 28f * 28f
         val dxs = intArrayOf(-1, 0, 1, -1, 1, -1, 0, 1)
         val dys = intArrayOf(-1, -1, -1, 0, 0, 1, 1, 1)
-        repeat(5) {
+        repeat(3) {
             var changed = false
             val snapshot = out.copyOf()
             for (y in 1 until height - 1) {
@@ -435,13 +1044,17 @@ object SubjectMaskMath {
                     val idx = row + x
                     if (snapshot[idx] >= 0.65f) continue
                     val d = diffFromBg[idx]
-                    if (d < 24f) continue
+                    val minDiff = if (maxDev != null) {
+                        max(28f, maxDev[idx] * 2.2f + 18f)
+                    } else {
+                        28f
+                    }
+                    if (d < minDiff) continue
 
                     val cPx = frameRgb[idx]
                     val cR = (cPx ushr 16) and 0xFF
                     val cG = (cPx ushr 8) and 0xFF
                     val cB = cPx and 0xFF
-
                     var bestNeighbor = 0f
                     for (k in 0 until 8) {
                         val nIdx = (y + dys[k]) * width + (x + dxs[k])
@@ -457,7 +1070,7 @@ object SubjectMaskMath {
                         }
                     }
                     if (bestNeighbor >= 0.62f) {
-                        val rescued = (0.78f + 0.14f * smoothstep(24f, 56f, d)).coerceAtMost(0.92f)
+                        val rescued = (0.78f + 0.14f * smoothstep(minDiff, minDiff + 30f, d)).coerceAtMost(0.92f)
                         if (rescued > out[idx]) {
                             out[idx] = rescued
                             changed = true
@@ -465,8 +1078,206 @@ object SubjectMaskMath {
                     }
                 }
             }
-            if (!changed) return out
+            if (!changed) return@repeat
         }
+
+        // 5. Rule D: Decoupled Geodesic Connected-Component Person Rescue (Zone 1 Head/Cap + Zone 2 Body/Legs).
+        var coreMinX = width
+        var coreMaxX = -1
+        var coreMinY = height
+        var coreMaxY = -1
+        var coreCount = 0
+        for (y in 0 until height) {
+            val row = y * width
+            for (x in 0 until width) {
+                if (confidence[row + x] >= 0.72f) {
+                    coreCount++
+                    if (x < coreMinX) coreMinX = x
+                    if (x > coreMaxX) coreMaxX = x
+                    if (y < coreMinY) coreMinY = y
+                    if (y > coreMaxY) coreMaxY = y
+                }
+            }
+        }
+        if (coreCount < 12) return out
+
+        val coreW = (coreMaxX - coreMinX + 1).coerceAtLeast(1)
+        val coreH = (coreMaxY - coreMinY + 1).coerceAtLeast(1)
+
+        // Rejects low-chroma darkened cast shadows (including deep sunlit dirt/moss shadows up to
+        // diff ~130) while preserving dark trousers (lumaRatio < 0.34 or blue/grey chromatic shift)
+        // and hats/caps against sky (strong chromaticity shift).
+        fun isLikelyCastShadow(idx: Int, d: Float): Boolean {
+            if (confidence[idx] >= 0.20f || d >= 130f) return false
+            val fPx = frameRgb[idx]
+            val bPx = backgroundRgb[idx]
+            val fR = ((fPx ushr 16) and 0xFF).toFloat()
+            val fG = ((fPx ushr 8) and 0xFF).toFloat()
+            val fB = (fPx and 0xFF).toFloat()
+            val expR = (((bPx ushr 16) and 0xFF) * lumaScale + gainDr).coerceIn(0f, 255f)
+            val expG = (((bPx ushr 8) and 0xFF) * lumaScale + gainDg).coerceIn(0f, 255f)
+            val expB = ((bPx and 0xFF) * lumaScale + gainDb).coerceIn(0f, 255f)
+            val bgLuma = 0.30f * expR + 0.59f * expG + 0.11f * expB
+            val fgLuma = 0.30f * fR + 0.59f * fG + 0.11f * fB
+            if (bgLuma <= 14f || fgLuma >= bgLuma - 8f) return false
+            val lumaRatio = fgLuma / bgLuma
+            if (lumaRatio < 0.34f || lumaRatio > 0.92f) return false
+            val chromaDiff = 0.30f * abs(fR - expR * lumaRatio) +
+                0.59f * abs(fG - expG * lumaRatio) +
+                0.11f * abs(fB - expB * lumaRatio)
+            return chromaDiff < 16f
+        }
+
+        val queue = IntArray(total)
+
+        // Zone 1: Dedicated Head / Baseball Cap / Hat Rescue directly above the speaker's face.
+        // Runs in a tight head-sized box so lower-body ground shadows can NEVER revert cap rescue.
+        val headSampleBottomY = (coreMinY + (coreH * 0.18f).roundToInt().coerceAtLeast(3))
+            .coerceAtMost(coreMaxY)
+        var headMinX = width
+        var headMaxX = -1
+        for (y in coreMinY..headSampleBottomY) {
+            val row = y * width
+            for (x in coreMinX..coreMaxX) {
+                if (confidence[row + x] >= 0.68f) {
+                    if (x < headMinX) headMinX = x
+                    if (x > headMaxX) headMaxX = x
+                }
+            }
+        }
+        if (headMaxX >= headMinX) {
+            val headW = (headMaxX - headMinX + 1).coerceAtLeast(4)
+            val capPadX = (headW * 0.55f).roundToInt().coerceAtLeast(4)
+            val capMinX = (headMinX - capPadX).coerceAtLeast(0)
+            val capMaxX = (headMaxX + capPadX).coerceAtMost(width - 1)
+            val capMinY = (coreMinY - (headW * 0.95f).roundToInt().coerceAtLeast(6)).coerceAtLeast(0)
+            val capMaxY = (coreMinY + (headW * 0.45f).roundToInt().coerceAtLeast(4)).coerceAtMost(height - 1)
+
+            val capVisited = BooleanArray(total)
+            var capHead = 0
+            var capTail = 0
+            for (y in capMinY..capMaxY) {
+                val row = y * width
+                for (x in capMinX..capMaxX) {
+                    val idx = row + x
+                    if (out[idx] >= 0.55f) {
+                        capVisited[idx] = true
+                        queue[capTail++] = idx
+                    }
+                }
+            }
+            val capBoxArea = (capMaxX - capMinX + 1) * (capMaxY - capMinY + 1)
+            val capMaxRescued = (capBoxArea * 0.72f).roundToInt().coerceAtLeast(24)
+            val preCapSnapshot = out.copyOf()
+            var capRescued = 0
+            var capOverflow = false
+            while (capHead < capTail) {
+                val cur = queue[capHead++]
+                val cx = cur % width
+                val cy = cur / width
+                for (k in 0 until 8) {
+                    val nx = cx + dxs[k]
+                    val ny = cy + dys[k]
+                    if (nx < capMinX || nx > capMaxX || ny < capMinY || ny > capMaxY) continue
+                    val nIdx = ny * width + nx
+                    if (capVisited[nIdx]) continue
+
+                    val d = diffFromBg[nIdx]
+                    val localFloor = if (maxDev != null) {
+                        val dev = maxDev[nIdx]
+                        if (dev > 45f) {
+                            dev * 2.6f + 24f
+                        } else {
+                            max(28f, dev * 2.0f + 16f)
+                        }
+                    } else {
+                        30f
+                    }
+                    if (d < localFloor || isLikelyCastShadow(nIdx, d)) continue
+
+                    capVisited[nIdx] = true
+                    capRescued++
+                    if (capRescued > capMaxRescued) {
+                        capOverflow = true
+                        break
+                    }
+                    val rescued = (0.86f + 0.10f * smoothstep(localFloor, localFloor + 26f, d)).coerceAtMost(0.96f)
+                    if (rescued > out[nIdx]) {
+                        out[nIdx] = rescued
+                    }
+                    queue[capTail++] = nIdx
+                }
+                if (capOverflow) break
+            }
+            if (capOverflow) {
+                preCapSnapshot.copyInto(out)
+            }
+        }
+
+        // Zone 2: Torso / Arms / Dark Trousers Rescue anchored to confident body pixels.
+        val padX = (coreW * 0.42f).roundToInt().coerceAtLeast(4)
+        val padTop = (coreH * 0.30f).roundToInt().coerceAtLeast(4)
+        val roiMinX = (coreMinX - padX).coerceAtLeast(0)
+        val roiMaxX = (coreMaxX + padX).coerceAtMost(width - 1)
+        val roiMinY = (coreMinY - padTop).coerceAtLeast(0)
+        val roiMaxY = (coreMaxY + (coreH * 0.65f).roundToInt().coerceAtLeast(6)).coerceAtMost(height - 1)
+
+        val visited = BooleanArray(total)
+        var head = 0
+        var tail = 0
+        for (y in roiMinY..roiMaxY) {
+            val row = y * width
+            for (x in roiMinX..roiMaxX) {
+                val idx = row + x
+                if (out[idx] >= 0.72f) {
+                    visited[idx] = true
+                    queue[tail++] = idx
+                }
+            }
+        }
+
+        val preBodyBfsSnapshot = out.copyOf()
+        val maxRescuedPixels = (total * 0.25f).roundToInt().coerceAtLeast(64)
+        var rescuedPixels = 0
+
+        while (head < tail) {
+            val cur = queue[head++]
+            val cx = cur % width
+            val cy = cur / width
+            for (k in 0 until 8) {
+                val nx = cx + dxs[k]
+                val ny = cy + dys[k]
+                if (nx < roiMinX || nx > roiMaxX || ny < roiMinY || ny > roiMaxY) continue
+                val nIdx = ny * width + nx
+                if (visited[nIdx]) continue
+
+                val d = diffFromBg[nIdx]
+                val localFloor = if (maxDev != null) {
+                    val dev = maxDev[nIdx]
+                    if (dev > 42f) {
+                        dev * 2.8f + 28f
+                    } else {
+                        max(36f, dev * 2.4f + 22f)
+                    }
+                } else {
+                    38f
+                }
+                if (d < localFloor || isLikelyCastShadow(nIdx, d)) continue
+
+                visited[nIdx] = true
+                rescuedPixels++
+                if (rescuedPixels > maxRescuedPixels) {
+                    // Safety ceiling: revert Zone 2 only while preserving Zone 1 cap rescue
+                    return preBodyBfsSnapshot
+                }
+                val rescued = (0.82f + 0.12f * smoothstep(localFloor, localFloor + 30f, d)).coerceAtMost(0.94f)
+                if (rescued > out[nIdx]) {
+                    out[nIdx] = rescued
+                }
+                queue[tail++] = nIdx
+            }
+        }
+
         return out
     }
 
@@ -556,7 +1367,7 @@ object SubjectMaskMath {
      * outstretched arms and keeping white-clothing borders crisp.
      */
     fun sharpenCutoutOcclusion(rawOcclusion: Float): Float =
-        smoothstep(0.22f, 0.78f, rawOcclusion)
+        smoothstep(0.30f, 0.70f, rawOcclusion)
 
     /** Quantizes a smoothed `[0..1]` foreground confidence mask into soft-feathered 8-bit bytes. */
     fun quantizeFeatheredMask(
@@ -607,9 +1418,9 @@ object SubjectMaskMath {
     data class SubjectCastShadowConfig(
         val offsetU: Float,
         val offsetV: Float,
-        val blurRadiusU: Float = 0.018f,
-        val blurRadiusV: Float = 0.014f,
-        val maxDarken: Float = 0.56f,
+        val blurRadiusU: Float = 0.013f,
+        val blurRadiusV: Float = 0.010f,
+        val maxDarken: Float = 0.46f,
         val shadowFloorArgb: Int = 0xFF141820.toInt(),
     ) {
         companion object {
@@ -704,15 +1515,18 @@ object SubjectMaskMath {
                         mask.sampleBilinearNormalized(su, sv - shBlurV) * 0.17f +
                         mask.sampleBilinearNormalized(su, sv + shBlurV) * 0.17f
 
-                    // Subtle contact ambient occlusion immediately hugging the silhouette rim
+                    // Subtle contact ambient occlusion immediately hugging the silhouette rim,
+                    // tapered off across semi-transparent transition pixels so cutout edges stay
+                    // crisp instead of picking up a muddy dark-grey rim.
+                    val edgeClear = (1f - occlusion).coerceIn(0f, 1f)
                     val aoShadow = (
                         mask.sampleBilinearNormalized(u - aoRadU, v) +
                             mask.sampleBilinearNormalized(u + aoRadU, v) +
                             mask.sampleBilinearNormalized(u, v - aoRadV) +
                             mask.sampleBilinearNormalized(u, v + aoRadV)
-                        ) * 0.25f
+                        ) * 0.25f * edgeClear
 
-                    val shadowFactor = ((dirShadow * 0.78f + aoShadow * 0.30f).coerceIn(0f, 1f)) * shMaxDarken
+                    val shadowFactor = ((dirShadow * 0.80f + aoShadow * 0.16f).coerceIn(0f, 1f)) * shMaxDarken
                     if (shadowFactor <= 0.01f) {
                         outPixels[idx] = (newAlpha shl 24) or (pixel and 0x00FFFFFF)
                     } else {
@@ -1001,14 +1815,8 @@ class SubjectMaskExtractor(private val context: Context) {
         var currW = 0
         var currH = 0
 
-        // Clean empty-room background plate accumulator (averaged over up to 3 empty lead-in frames)
-        var bgPlateW = 0
-        var bgPlateH = 0
-        var bgPlateSumR: IntArray? = null
-        var bgPlateSumG: IntArray? = null
-        var bgPlateSumB: IntArray? = null
-        var bgPlateSamples = 0
-        var bgPlateRgb: IntArray? = null
+        // Multi-frame empty-room background plate & wind-variance accumulator
+        val emptyRoomModel = EmptyRoomBackgroundModel()
 
         fun emitStabilized(prev: FloatArray?, curr: FloatArray, next: FloatArray?, w: Int, h: Int) {
             val stabilized = SubjectMaskMath.stabilizeThreeFrame(
@@ -1072,50 +1880,23 @@ class SubjectMaskExtractor(private val context: Context) {
                             val rawConfidence = FloatArray(expectedPixels)
                             floatBuffer.get(rawConfidence)
                             val empty = SubjectMaskMath.isEmptyRoom(rawConfidence)
-                            if (empty && bgPlateSamples < 3 &&
+                            if (empty &&
                                 !scaledFrame.isRecycled &&
                                 scaledFrame.width == maskW && scaledFrame.height == maskH
                             ) {
                                 val framePx = IntArray(expectedPixels)
                                 scaledFrame.getPixels(framePx, 0, maskW, 0, 0, maskW, maskH)
-                                if (bgPlateSamples == 0 || bgPlateW != maskW || bgPlateH != maskH) {
-                                    bgPlateW = maskW
-                                    bgPlateH = maskH
-                                    bgPlateSumR = IntArray(expectedPixels)
-                                    bgPlateSumG = IntArray(expectedPixels)
-                                    bgPlateSumB = IntArray(expectedPixels)
-                                    bgPlateSamples = 0
-                                }
-                                val sR = bgPlateSumR!!
-                                val sG = bgPlateSumG!!
-                                val sB = bgPlateSumB!!
-                                for (p in 0 until expectedPixels) {
-                                    val px = framePx[p]
-                                    sR[p] += (px ushr 16) and 0xFF
-                                    sG[p] += (px ushr 8) and 0xFF
-                                    sB[p] += px and 0xFF
-                                }
-                                bgPlateSamples++
-                                val avg = IntArray(expectedPixels)
-                                for (p in 0 until expectedPixels) {
-                                    avg[p] = (0xFF shl 24) or
-                                        ((sR[p] / bgPlateSamples) shl 16) or
-                                        ((sG[p] / bgPlateSamples) shl 8) or
-                                        (sB[p] / bgPlateSamples)
-                                }
-                                bgPlateRgb = avg
+                                emptyRoomModel.addEmptyFrame(framePx, maskW, maskH)
                             }
-                            val activeBgPlate = if (!empty && bgPlateW == maskW && bgPlateH == maskH) {
-                                bgPlateRgb
-                            } else {
-                                null
-                            }
+                            val activeBgPlate = if (!empty) emptyRoomModel.readyMeanRgb(maskW, maskH) else null
+                            val activeBgMaxDev = if (!empty) emptyRoomModel.readyMaxDev(maskW, maskH) else null
                             nextConf = refineSegmentedConfidence(
                                 rawConfidence = rawConfidence,
                                 sourceFrame = scaledFrame,
                                 maskW = maskW,
                                 maskH = maskH,
                                 emptyRoomPlateRgb = activeBgPlate,
+                                emptyRoomMaxDev = activeBgMaxDev,
                             )
                             nextW = maskW
                             nextH = maskH
@@ -1288,7 +2069,7 @@ class SubjectMaskExtractor(private val context: Context) {
                 .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 ?.toLongOrNull()
                 ?: 4_000L).coerceAtLeast(500L)
-            val clampedMaxFrames = maxFrames.coerceIn(6, 60)
+            val clampedMaxFrames = maxFrames.coerceIn(6, 200)
             val intervalMs = max(
                 PREVIEW_MIN_INTERVAL_MS,
                 ceil(totalMs.toDouble() / (clampedMaxFrames - 1).toDouble()).toLong(),
@@ -1297,9 +2078,7 @@ class SubjectMaskExtractor(private val context: Context) {
             val maxSeekMs = (totalMs - 16L).coerceAtLeast(0L)
             val masks = ArrayList<SubjectMaskFrame>(frameCount)
 
-            var previewBgW = 0
-            var previewBgH = 0
-            var previewBgRgb: IntArray? = null
+            val previewBgModel = EmptyRoomBackgroundModel()
 
             for (i in 0 until frameCount) {
                 ensureActive()
@@ -1334,27 +2113,23 @@ class SubjectMaskExtractor(private val context: Context) {
                             val rawConfidence = FloatArray(expectedPixels)
                             floatBuffer.get(rawConfidence)
                             val empty = SubjectMaskMath.isEmptyRoom(rawConfidence)
-                            if (empty && previewBgRgb == null &&
+                            if (empty &&
                                 !scaledFrame.isRecycled &&
                                 scaledFrame.width == maskW && scaledFrame.height == maskH
                             ) {
-                                previewBgW = maskW
-                                previewBgH = maskH
-                                previewBgRgb = IntArray(expectedPixels).also { px ->
-                                    scaledFrame.getPixels(px, 0, maskW, 0, 0, maskW, maskH)
-                                }
+                                val px = IntArray(expectedPixels)
+                                scaledFrame.getPixels(px, 0, maskW, 0, 0, maskW, maskH)
+                                previewBgModel.addEmptyFrame(px, maskW, maskH)
                             }
-                            val activePlate = if (!empty && previewBgW == maskW && previewBgH == maskH) {
-                                previewBgRgb
-                            } else {
-                                null
-                            }
+                            val activePlate = if (!empty) previewBgModel.readyMeanRgb(maskW, maskH) else null
+                            val activeMaxDev = if (!empty) previewBgModel.readyMaxDev(maskW, maskH) else null
                             val healed = refineSegmentedConfidence(
                                 rawConfidence = rawConfidence,
                                 sourceFrame = scaledFrame,
                                 maskW = maskW,
                                 maskH = maskH,
                                 emptyRoomPlateRgb = activePlate,
+                                emptyRoomMaxDev = activeMaxDev,
                             )
                             masks += SubjectMaskFrame(
                                 width = maskW,
@@ -1494,45 +2269,6 @@ class SubjectMaskExtractor(private val context: Context) {
         }
     }
 
-    private fun refineSegmentedConfidence(
-        rawConfidence: FloatArray,
-        sourceFrame: Bitmap,
-        maskW: Int,
-        maskH: Int,
-        emptyRoomPlateRgb: IntArray? = null,
-    ): FloatArray {
-        val gated = SubjectMaskMath.applyEmptyRoomGate(rawConfidence)
-        val rgbPixels = if (!sourceFrame.isRecycled && sourceFrame.width == maskW && sourceFrame.height == maskH) {
-            IntArray(maskW * maskH).also { px ->
-                sourceFrame.getPixels(px, 0, maskW, 0, 0, maskW, maskH)
-            }
-        } else {
-            null
-        }
-        val plateFused = if (emptyRoomPlateRgb != null) {
-            SubjectMaskMath.fuseWithEmptyRoomBackground(
-                confidence = gated,
-                frameRgb = rgbPixels,
-                backgroundRgb = emptyRoomPlateRgb,
-                width = maskW,
-                height = maskH,
-            )
-        } else {
-            gated
-        }
-        val edgeRefined = SubjectMaskMath.refineMaskWithRgbEdges(
-            confidence = plateFused,
-            rgbPixels = rgbPixels,
-            width = maskW,
-            height = maskH,
-        )
-        return SubjectMaskMath.fillBacklitForegroundHoles(
-            confidence = edgeRefined,
-            width = maskW,
-            height = maskH,
-        )
-    }
-
     private fun scaleToMaxDimension(source: Bitmap, maxDimPx: Int = MAX_MASK_DIMENSION_PX): Bitmap {
         val w = source.width
         val h = source.height
@@ -1550,12 +2286,58 @@ class SubjectMaskExtractor(private val context: Context) {
         private const val TARGET_FRAME_INTERVAL_MS = 33L
         private const val MAX_SAMPLED_FRAMES = 250
         private const val MAX_WALK_OUT_SAMPLED_FRAMES = 320
-        private const val MAX_MASK_DIMENSION_PX = 320
-        private const val PREVIEW_MIN_INTERVAL_MS = 140L
-        private const val PREVIEW_MAX_FRAMES = 44
+        /** 480px gives RGB edge refinement ~2.25x sharper silhouette snapping without extra ML Kit cost. */
+        internal const val MAX_MASK_DIMENSION_PX = 480
+        private const val PREVIEW_MIN_INTERVAL_MS = 66L
+        private const val PREVIEW_MAX_FRAMES = 150
         private const val PREVIEW_MASK_DIMENSION_PX = 224
         private const val WALK_OUT_SCAN_INTERVAL_MS = 200L
         private const val WALK_OUT_MAX_SCAN_FRAMES = 95
         private const val WALK_OUT_SCAN_DIM_PX = 192
+
+        internal fun refineSegmentedConfidence(
+            rawConfidence: FloatArray,
+            sourceFrame: Bitmap,
+            maskW: Int,
+            maskH: Int,
+            emptyRoomPlateRgb: IntArray? = null,
+            emptyRoomMaxDev: FloatArray? = null,
+        ): FloatArray {
+            val gated = SubjectMaskMath.applyEmptyRoomGate(rawConfidence)
+            val rgbPixels = if (!sourceFrame.isRecycled && sourceFrame.width == maskW && sourceFrame.height == maskH) {
+                IntArray(maskW * maskH).also { px ->
+                    sourceFrame.getPixels(px, 0, maskW, 0, 0, maskW, maskH)
+                }
+            } else {
+                null
+            }
+            val plateFused = if (emptyRoomPlateRgb != null) {
+                SubjectMaskMath.fuseWithEmptyRoomBackground(
+                    confidence = gated,
+                    frameRgb = rgbPixels,
+                    backgroundRgb = emptyRoomPlateRgb,
+                    width = maskW,
+                    height = maskH,
+                    backgroundMaxDev = emptyRoomMaxDev,
+                )
+            } else {
+                gated
+            }
+            val edgeRefined = SubjectMaskMath.refineMaskWithRgbEdges(
+                confidence = plateFused,
+                rgbPixels = rgbPixels,
+                width = maskW,
+                height = maskH,
+            )
+            val filled = SubjectMaskMath.fillBacklitForegroundHoles(
+                confidence = edgeRefined,
+                width = maskW,
+                height = maskH,
+            )
+            // Clear segmenter hallucinations on person-coloured background (not person-shaped)
+            val keep = SubjectMaskMath.personShapeKeepMask(rawConfidence, maskW, maskH)
+            for (i in filled.indices) filled[i] *= keep[i]
+            return filled
+        }
     }
 }
