@@ -155,7 +155,13 @@ class VideoAssemblyCoordinator(
         val hook = request.hookTitle
         return RenderTimeEstimator.Inputs(
             videoSec = clipsSec + introSec + outroSec,
-            hookTitleSec = if (hook.enabled) hook.durationMs / 1000.0 else 0.0,
+            // Same window the export mats: walk-out titles can stay up for the whole first shot.
+            hookTitleSec = if (hook.enabled) {
+                val firstClipMs = request.clips.firstOrNull()?.let { (durationSec(it.file) * 1000).toLong() }
+                hook.resolveEffectiveDurationMs(firstClipMs) / 1000.0 + 0.2
+            } else {
+                0.0
+            },
             hookBehindPerson = hook.enabled && hook.placeBehindPerson,
             burnCaptions = request.burnCaptions,
             audioPolish = request.voiceIsolationEnabled || request.windFilterEnabled,
@@ -310,7 +316,7 @@ class VideoAssemblyCoordinator(
     companion object {
         private const val TAG = "VideoAssemblyCoord"
         // v2: unit costs changed, so speeds learnt with the old model are dropped.
-        private const val KEY_MS_PER_UNIT = "ms_per_unit_v3"
+        private const val KEY_MS_PER_UNIT = "ms_per_unit_v4"
     }
 }
 

@@ -1,5 +1,7 @@
 # VideoCrew — Production Launch Checklist
 
+> **Status 2026-12-23:** backend live (functions + rules in `video-crew-93da8`, europe-west2), legal pages live at videocrew.app. Debug builds use the App Check debug provider (register each device's debug token in Firebase → App Check). Next: Play Console app creation, Play App Signing SHA-256 → Firebase, products, RTDN, internal test.
+
 Ordered end-to-end checklist to take **VideoCrew** (`com.uppergrades.videocrew`) live on Google Play with Managed Cloud AI, Script Voices, and Google Play Billing.
 
 > Follow phases in order—Google Play requires an initial signed `.aab` upload to Internal Testing before subscription SKUs can be activated or tested.
@@ -9,8 +11,8 @@ Ordered end-to-end checklist to take **VideoCrew** (`com.uppergrades.videocrew`)
 ## Phase 1: Accounts, Licensing & Legal
 - [x] **Google Play Developer Account** — Registered and identity verified.
   - *Personal account note:* New personal accounts require a **14-day Closed Test with at least 12 opted-in testers** before Production rollout is unlocked. *Organization* accounts (with a free D-U-N-S number) skip the 12-tester requirement.
-- [ ] **Firebase Blaze Plan** — Upgrade your Firebase project to Blaze (pay-as-you-go) for Cloud Functions v2, Secret Manager, and Pub/Sub. Set a Google Cloud billing budget alert (e.g. £10 / £25).
-- [ ] **Server-Side Gemini API Key** — Create a paid-tier Gemini API key in Google AI Studio / Google Cloud for the Cloud Functions proxy (never embed in the Android APK).
+- [x] **Firebase Blaze Plan** — Upgrade your Firebase project to Blaze (pay-as-you-go) for Cloud Functions v2, Secret Manager, and Pub/Sub. Set a Google Cloud billing budget alert (e.g. £10 / £25).
+- [x] **Server-Side Gemini API Key** — Create a paid-tier Gemini API key in Google AI Studio / Google Cloud for the Cloud Functions proxy (never embed in the Android APK).
 - [x] **Static Legal Pages Prepared (`backend/firebase/public/`)** — Clean, tracker-free HTML pages for `/`, `/privacy` (with `#data-deletion` anchor), and `/terms` are wired into `backend/firebase/firebase.json` Hosting so they deploy alongside Cloud Functions.
 - [ ] **Deploy & Configure Legal URLs** — Once deployed (via `firebase deploy --only hosting`, or mapped to `videocrew.app`), set `privacyPolicyUrl` and `termsOfServiceUrl` in `local.properties` if not using `https://videocrew.app`:
   ```properties
@@ -24,7 +26,7 @@ Ordered end-to-end checklist to take **VideoCrew** (`com.uppergrades.videocrew`)
 Detailed CLI reference: [`docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`](./FIREBASE_AND_PLAY_BILLING_SETUP.md).
 
 - [x] **Firestore Security Rules Audited (`5/5 Secure`)** — Verified `backend/firebase/firestore.rules` strictly enforces client read-only access on `users/{uid}/entitlement/current` (UID-matched, no `list`, no client writes) and default-deny on all other paths (`trialScripts`, `sceneShotEdits`, `trialDevices`, `playPurchaseTokens`).
-- [ ] **Create/Select Firebase Project & Enable Services**
+- [x] **Create/Select Firebase Project & Enable Services**
   1. `cd backend/firebase`
   2. `npx -y firebase-tools@latest login`
   3. Create/select your Firebase project.
@@ -32,7 +34,7 @@ Detailed CLI reference: [`docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`](./FIREBASE_A
      - **Authentication → Anonymous** sign-in.
      - **Firestore Database** named **`videocrewdb`** in `europe-west2` (matches `firebase.json` & `functions/src/index.ts`).
      - **App Check** → register Android app `com.uppergrades.videocrew` with **Play Integrity** (plus debug token for local testing).
-- [ ] **Set Secret & Deploy Cloud Functions, Firestore Rules & Legal Hosting**
+- [x] **Set Secret & Deploy Cloud Functions, Firestore Rules & Legal Hosting**
   ```bash
   cd backend/firebase
   npm --prefix functions install
@@ -41,7 +43,7 @@ Detailed CLI reference: [`docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`](./FIREBASE_A
   npx -y firebase-tools@latest deploy --only firestore:rules,functions,hosting
   ```
   This deploys `generateScript`, `verifyPlaySubscription`, `playRtdnWebhook`, Firestore rules, and your live `/privacy` + `/terms` pages.
-- [ ] **Connect Android App**
+- [x] **Connect Android App**
   - Download `google-services.json` from Firebase Console into `app/google-services.json` (already git-ignored; `app/build.gradle.kts` auto-applies the Google Services plugin when present).
   - Add the deployed `generateScript` URL to `local.properties` (or pass `-PMANAGED_AI_ENDPOINT_URL=...` in CI):
     ```properties
@@ -55,7 +57,7 @@ Detailed CLI reference: [`docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`](./FIREBASE_A
 - [x] **Release `signingConfigs` Scaffolding** — Wired into `app/build.gradle.kts` and `wear/build.gradle.kts` (plus `*.jks` / `*.keystore` added to `.gitignore`).
 - [x] **Paywall Auto-Renewal Disclosure & Legal Links** — Added Google Play subscription renewal terms and Privacy Policy / Terms of Service links in `StudioPaywallSheet.kt` and an **About & Legal** card in `SettingsScreen.kt`.
 - [x] **Backup & Privacy Hygiene Verified** — Updated `app/src/main/res/xml/data_extraction_rules.xml` and `backup_rules.xml` to exclude all local media (`takes/`, `assembled/`, `intros/`, `outros/`, `music/`) from Android Auto Backup & device transfers so footage stays 100% on-device. Verified `AndroidManifest.xml` uses zero restricted permissions (`CAMERA`, `RECORD_AUDIO`, `BLUETOOTH_CONNECT`, `MODIFY_AUDIO_SETTINGS`, `INTERNET` only; Wear uses `VIBRATE` only).
-- [ ] **Generate Upload Keystore** — Create `videocrew-upload.jks` (store securely offline + password manager, never commit) and configure `local.properties` (or CI env vars `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`):
+- [x] **Generate Upload Keystore** — Create `videocrew-upload.jks` (store securely offline + password manager, never commit) and configure `local.properties` (or CI env vars `RELEASE_STORE_FILE`, `RELEASE_STORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`):
   ```bash
   keytool -genkeypair -v -keystore ~/videocrew-upload.jks \
     -keyalg RSA -keysize 2048 -validity 10000 -alias videocrew-upload
@@ -66,7 +68,7 @@ Detailed CLI reference: [`docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`](./FIREBASE_A
   releaseKeyAlias=videocrew-upload
   releaseKeyPassword=your-key-password
   ```
-- [ ] **Build & Smoke-Test Signed Release Bundles**
+- [ ] **Build & Smoke-Test Signed Release Bundles** — *Release bundle builds; on-device smoke test of the release build (render with behind-person title, AI script, purchase) still to do.*
   ```bash
   ./gradlew :app:bundleRelease :wear:bundleRelease
   ```
@@ -88,7 +90,7 @@ Detailed CLI reference: [`docs/FIREBASE_AND_PLAY_BILLING_SETUP.md`](./FIREBASE_A
   2. `videocrew_pro_annual` — Yearly base plan (e.g. £39.99 / $49.99) + optional 7-day free trial offer.
   - Activate both base plans and offers.
   - *(Optional)* Create one-time product `videocrew_pro_unlock` if also offering a one-time unlock.
-- [ ] **Enable Server-Side Receipt Verification & RTDN**
+- [ ] **Enable Server-Side Receipt Verification & RTDN** — *Code done & deployed 2026-12-23 (per-purchase records, upgrades, refunds, account-id tagging). Remaining: Play Console service-account permissions + RTDN topic link.*
   1. Enable **Google Play Android Developer API** in Google Cloud Console.
   2. In Play Console → **Users and permissions**, invite your Firebase Functions service account (`<project-id>@appspot.gserviceaccount.com` or default Compute service account) with **View financial data** + **Manage orders and subscriptions** on VideoCrew (propagation can take up to 24 hours).
   3. In Google Cloud Console → **Pub/Sub**, create topic `play-billing-rtdn` and grant `google-play-developer-notifications@system.gserviceaccount.com` the **Pub/Sub Publisher** role.

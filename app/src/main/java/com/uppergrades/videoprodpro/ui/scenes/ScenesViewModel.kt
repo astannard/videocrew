@@ -380,6 +380,22 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = emptyList(),
     )
 
+    /** After a video is saved to Photos: offer to archive its scene(s) to tidy the list. */
+    data class ArchiveSuggestion(val title: String, val sceneIds: List<String>)
+
+    private val _archiveSuggestion = MutableStateFlow<ArchiveSuggestion?>(null)
+    val archiveSuggestion: StateFlow<ArchiveSuggestion?> = _archiveSuggestion.asStateFlow()
+
+    fun dismissArchiveSuggestion() {
+        _archiveSuggestion.value = null
+    }
+
+    fun acceptArchiveSuggestion() {
+        val suggestion = _archiveSuggestion.value ?: return
+        _archiveSuggestion.value = null
+        archiveScenes(suggestion.title, suggestion.sceneIds)
+    }
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -2174,6 +2190,10 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 _messages.tryEmit("Saved \"${result.displayName}\" to Photos (Movies/VideoCrew)")
+                val notArchived = scenes.value.filter { it.id in sceneIds && it.archivedAtEpochMs == null }
+                if (notArchived.isNotEmpty()) {
+                    _archiveSuggestion.value = ArchiveSuggestion(result.sceneTitle, notArchived.map { it.id })
+                }
             }.onFailure { err ->
                 _messages.tryEmit("Export failed: ${err.localizedMessage ?: "Unknown error"}")
             }

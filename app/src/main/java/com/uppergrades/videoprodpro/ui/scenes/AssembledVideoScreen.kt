@@ -121,6 +121,26 @@ fun AssembledVideoScreen(
 
     val state = activeState ?: return
 
+    val archiveSuggestion by viewModel.archiveSuggestion.collectAsStateWithLifecycle()
+    archiveSuggestion?.let { suggestion ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissArchiveSuggestion() },
+            title = { Text("Saved to Photos") },
+            text = {
+                Text(
+                    "Archive \"${suggestion.title}\" to tidy your scene list? " +
+                        "You can restore it any time from Archived.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.acceptArchiveSuggestion() }) { Text("Archive") }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissArchiveSuggestion() }) { Text("Keep in list") }
+            },
+        )
+    }
+
     AssembledVideoPlayerContent(
         result = state.result,
         fileSizeBytes = state.fileSizeBytes,

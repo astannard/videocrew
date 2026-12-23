@@ -1,6 +1,6 @@
 # VideoCrew Privacy Policy
 
-**Last updated:** December 15, 2026  
+**Last updated:** December 23, 2026  
 **Publisher:** UpperGrades ("we", "us", "our")  
 **App:** VideoCrew (`com.uppergrades.videocrew`) for Android & Wear OS  
 **Website:** https://videocrew.app  
@@ -29,7 +29,7 @@ VideoCrew is built for **100% on-device video and audio production**:
 ### B. Data Processed When You Use Cloud Features
 - **Anonymous Account & Device Anti-Abuse Identifier:** To manage your 5 free Pro trial AI script runs and VideoCrew Pro subscription quota without forcing account registration, VideoCrew uses **Firebase Anonymous Authentication**, **Firebase App Check (Google Play Integrity)**, and a one-way **SHA-256 hash** of your app-scoped Android ID. We do not collect your name, email address, or phone number for core app usage.
 - **AI Script Prompts & Script Text (Optional):** When you use Managed Cloud AI Scripting (such as *AI Script Studio*, *Auto-Direct*, *Rewrites*, or *Opening Hooks*), the topic notes, script text, and voice/tone parameters you submit are sent over HTTPS to our Cloud Function proxy (hosted in `europe-west2`, London) and forwarded ephemerally to Google's Gemini API to generate your script. We do **not** permanently store your script prompts or generated scripts on our servers, and we do not use your scripts to train AI models.
-- **Subscriptions & Purchase Receipts:** VideoCrew Pro subscriptions are processed exclusively by **Google Play Billing**. We receive non-financial purchase tokens and subscription status notifications from Google Play to verify your entitlement and sync your monthly AI script quota in Cloud Firestore. We never receive or store your credit card or payment details.
+- **Subscriptions & Purchase Receipts:** VideoCrew Pro subscriptions are processed exclusively by **Google Play Billing**. We receive non-financial purchase tokens and subscription status notifications from Google Play to verify your entitlement and sync your monthly AI script quota in Cloud Firestore. We never receive or store your credit card or payment details. To link a purchase to your anonymous account, the app passes your anonymous Firebase user ID to Google Play as the purchase's account identifier; it contains no personal details.
 - **Optional Google Drive Sync (VideoCrew Pro):** If you explicitly connect Google Drive, VideoCrew requests read-only access (`drive.readonly`) solely to list and import script files (`.txt`, `.md`, `.vpml`, `.xml`, `.zip`) from your chosen `VideoCrew` folder and its first-level project subfolders. Files are imported locally onto your device and are never uploaded to VideoCrew servers. VideoCrew's use and transfer of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/workspace/terms/api-services-user-data-policy), including the Limited Use requirements.
 - **Product Analytics:** We use **Firebase Analytics** to record high-level, non-personal product events (such as trial runs used and upgrade funnel events) so we can understand feature usage and improve the app.
 

@@ -15,9 +15,9 @@ object RenderTimeEstimator {
 
     /**
      * Behind-person matting runs a neural net on every frame of the hook, plus the title
-     * cut-out. Measured on a Galaxy S23 export: ~8 s of work per 1 s of hook.
+     * cut-out. Measured on a Galaxy S23 export: ~8-8.5 s of work per 1 s of hook.
      */
-    const val BEHIND_PERSON_UNITS_PER_SEC = 18.0
+    const val BEHIND_PERSON_UNITS_PER_SEC = 16.0
 
     /** Estimates are padded a little so they come in high rather than low. */
     const val SAFETY_FACTOR = 1.15

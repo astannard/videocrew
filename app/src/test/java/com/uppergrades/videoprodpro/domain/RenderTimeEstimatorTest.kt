@@ -24,12 +24,18 @@ class RenderTimeEstimatorTest {
 
     @Test
     fun yourSixSecondBehindPersonClipIsEstimatedSlightlyHigh() {
-        // Measured: 6.3 s clip, ~4 s hook behind the person -> 47 s on an S23.
+        // Measured: 6.3 s clip, hook held the whole clip behind the person -> 47 s on an S23.
         val est = RenderTimeEstimator.estimateTotalMs(
-            RenderTimeEstimator.Inputs(videoSec = 6.3, hookTitleSec = 4.0, hookBehindPerson = true),
+            RenderTimeEstimator.Inputs(videoSec = 6.3, hookTitleSec = 6.2, hookBehindPerson = true),
             RenderTimeEstimator.DEFAULT_MS_PER_UNIT,
         )
         assertTrue("estimate $est", est in 47_000L..70_000L)
+        // Measured: walk-out title held ~14.2 s of a ~15 s clip -> 121 s.
+        val walkOut = RenderTimeEstimator.estimateTotalMs(
+            RenderTimeEstimator.Inputs(videoSec = 15.0, hookTitleSec = 14.4, hookBehindPerson = true),
+            RenderTimeEstimator.DEFAULT_MS_PER_UNIT,
+        )
+        assertTrue("walk-out estimate $walkOut", walkOut in 121_000L..160_000L)
     }
 
     @Test
