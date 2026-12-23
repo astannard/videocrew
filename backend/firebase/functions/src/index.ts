@@ -34,7 +34,17 @@ import {
   checkVpmlTransitionVariety,
   TransitionCheckResult,
 } from "./transitionVariety";
-import { verifyGooglePlayPurchase } from "./playBilling";
+import {
+  ANDROID_PACKAGE_NAME,
+  PlayVerificationResult,
+  verifyGooglePlayPurchase,
+} from "./playBilling";
+import {
+  classifyRtdn,
+  PlayPurchaseRecord,
+  resolveEntitlementFromRecords,
+  RtdnPayload,
+} from "./billingState";
 
 const app = admin.initializeApp();
 const db = getFirestore(app, process.env.FIRESTORE_DATABASE_ID || "videocrewdb");
@@ -124,50 +134,154 @@ class HttpError extends Error {
   }
 }
 
-async function syncPlayTokenIfPresent(
+function purchaseRecordsCol(uid: string) {
+  return db.collection("users").doc(uid).collection("playPurchases");
+}
+
+function tokenMappingRef(tokenHash: string) {
+  return db.collection("playPurchaseTokens").doc(tokenHash);
+}
+
+/** Builds the entitlement doc from the user's purchase records (best active one wins). */
+function entitlementFromRecords(
+  currentRaw: Partial<EntitlementDoc> | undefined,
+  records: PlayPurchaseRecord[],
+  nowMs: number,
+): EntitlementDoc {
+  const current = normalizeEntitlementDoc(currentRaw, nowMs);
+  const resolved = resolveEntitlementFromRecords(records, nowMs);
+  return {
+    ...current,
+    tier: resolved.tier,
+    activeProductId: resolved.activeProductId,
+    subscriptionExpiryEpochMs: resolved.subscriptionExpiryEpochMs,
+    studioResetAtEpochMs:
+      resolved.tier === "STUDIO" && current.studioResetAtEpochMs <= nowMs
+        ? nowMs + MONTHLY_WINDOW_MS
+        : current.studioResetAtEpochMs,
+    updatedAtEpochMs: nowMs,
+  };
+}
+
+/**
+ * Verifies a Play purchase token with Google and stores it against [uid]:
+ * - one record per token under users/{uid}/playPurchases, so a lapsed subscription
+ *   never cancels a separate one-time unlock (the best active purchase wins);
+ * - a token that was bound to another uid (e.g. after a reinstall gave a new anonymous
+ *   account) moves to [uid], and the old account loses it;
+ * - the token an upgrade/downgrade replaced (linkedPurchaseToken) is marked SUPERSEDED.
+ * Throws if Google Play can't verify it.
+ */
+async function syncPlayToken(
   uid: string,
-  purchaseToken?: string,
-  productId?: string,
-): Promise<void> {
-  if (!purchaseToken || purchaseToken.trim().length < 10) return;
+  purchaseToken: string,
+  productId?: string | null,
+  preVerified?: PlayVerificationResult,
+): Promise<PlayVerificationResult> {
+  const token = purchaseToken.trim();
+  const verification = preVerified ?? (await verifyGooglePlayPurchase(token, productId));
+  const nowMs = Date.now();
+  const tokenHash = hashPurchaseToken(token);
+  const linkedHash = verification.linkedPurchaseToken
+    ? hashPurchaseToken(verification.linkedPurchaseToken)
+    : null;
 
-  try {
-    const verification = await verifyGooglePlayPurchase(purchaseToken.trim(), productId);
-    const nowMs = Date.now();
-    const tokenHash = hashPurchaseToken(purchaseToken.trim());
-
-    await db.runTransaction(async (tx) => {
-      const ref = entitlementDocRef(uid);
-      const snap = await tx.get(ref);
-      const current = normalizeEntitlementDoc(snap.data() as Partial<EntitlementDoc>, nowMs);
-
-      const nextDoc: EntitlementDoc = {
-        ...current,
-        tier: verification.tier,
-        activeProductId: verification.productId,
-        subscriptionExpiryEpochMs: verification.expiryEpochMs,
-        studioResetAtEpochMs:
-          verification.tier === "STUDIO" && current.studioResetAtEpochMs <= nowMs
-            ? nowMs + MONTHLY_WINDOW_MS
-            : current.studioResetAtEpochMs,
-        updatedAtEpochMs: nowMs,
-      };
-      tx.set(ref, nextDoc, { merge: true });
-      tx.set(
-        db.collection("playPurchaseTokens").doc(tokenHash),
-        {
-          uid,
-          productId: verification.productId,
-          tier: verification.tier,
-          updatedAtEpochMs: nowMs,
-        },
-        { merge: true },
-      );
+  if (verification.obfuscatedAccountId && verification.obfuscatedAccountId !== uid) {
+    logger.info("Play purchase was made from another app account; rebinding to caller", {
+      tokenHash: tokenHash.slice(0, 12),
     });
-  } catch (err) {
-    // Log but do not fail free-trial requests if Play Developer API permissions aren't granted yet.
-    logger.warn("Play purchase verification skipped/failed", { uid, err: String(err) });
   }
+
+  await db.runTransaction(async (tx) => {
+    // ---- reads ----
+    const mappingSnap = await tx.get(tokenMappingRef(tokenHash));
+    const previousUid = mappingSnap.data()?.uid as string | undefined;
+    const linkedSnap = linkedHash ? await tx.get(tokenMappingRef(linkedHash)) : null;
+    const linkedUid = linkedSnap?.data()?.uid as string | undefined;
+
+    const uids = new Set<string>([uid]);
+    if (previousUid) uids.add(previousUid);
+    if (linkedUid) uids.add(linkedUid);
+
+    const records = new Map<string, Map<string, PlayPurchaseRecord>>();
+    const entitlements = new Map<string, Partial<EntitlementDoc> | undefined>();
+    for (const u of uids) {
+      const snap = await tx.get(purchaseRecordsCol(u));
+      records.set(u, new Map(snap.docs.map((d) => [d.id, d.data() as PlayPurchaseRecord])));
+      entitlements.set(u, (await tx.get(entitlementDocRef(u))).data() as Partial<EntitlementDoc>);
+    }
+
+    // ---- in-memory changes ----
+    const changed = new Set<string>([uid]);
+    if (previousUid && previousUid !== uid) {
+      records.get(previousUid)!.delete(tokenHash);
+      tx.delete(purchaseRecordsCol(previousUid).doc(tokenHash));
+      changed.add(previousUid);
+    }
+    const record: PlayPurchaseRecord = {
+      productId: verification.productId,
+      tier: verification.tier,
+      state: verification.isValid ? "ACTIVE" : "INACTIVE",
+      expiryEpochMs: verification.expiryEpochMs,
+      updatedAtEpochMs: nowMs,
+    };
+    records.get(uid)!.set(tokenHash, record);
+    tx.set(purchaseRecordsCol(uid).doc(tokenHash), record);
+
+    if (linkedHash && linkedUid) {
+      const old = records.get(linkedUid)!.get(linkedHash);
+      if (old) {
+        const superseded: PlayPurchaseRecord = { ...old, state: "SUPERSEDED", updatedAtEpochMs: nowMs };
+        records.get(linkedUid)!.set(linkedHash, superseded);
+        tx.set(purchaseRecordsCol(linkedUid).doc(linkedHash), superseded);
+        changed.add(linkedUid);
+      }
+    }
+
+    // ---- entitlement writes ----
+    for (const u of changed) {
+      const doc = entitlementFromRecords(entitlements.get(u), [...records.get(u)!.values()], nowMs);
+      tx.set(entitlementDocRef(u), doc, { merge: true });
+    }
+    tx.set(
+      tokenMappingRef(tokenHash),
+      { uid, productId: verification.productId, tier: verification.tier, updatedAtEpochMs: nowMs },
+      { merge: true },
+    );
+  });
+
+  return verification;
+}
+
+/** Ends access for a refunded / charged-back purchase (RTDN voidedPurchaseNotification). */
+async function revokePlayToken(purchaseToken: string): Promise<boolean> {
+  const tokenHash = hashPurchaseToken(purchaseToken.trim());
+  const nowMs = Date.now();
+  return db.runTransaction(async (tx) => {
+    const mappingSnap = await tx.get(tokenMappingRef(tokenHash));
+    const uid = mappingSnap.data()?.uid as string | undefined;
+    if (!uid) return false;
+    const snap = await tx.get(purchaseRecordsCol(uid));
+    const entSnap = await tx.get(entitlementDocRef(uid));
+    const recs = new Map(snap.docs.map((d) => [d.id, d.data() as PlayPurchaseRecord]));
+    const old = recs.get(tokenHash);
+    const revoked: PlayPurchaseRecord = {
+      productId: old?.productId ?? null,
+      tier: old?.tier ?? "FREE",
+      state: "REVOKED",
+      expiryEpochMs: old?.expiryEpochMs ?? null,
+      updatedAtEpochMs: nowMs,
+    };
+    recs.set(tokenHash, revoked);
+    tx.set(purchaseRecordsCol(uid).doc(tokenHash), revoked);
+    tx.set(
+      entitlementDocRef(uid),
+      entitlementFromRecords(entSnap.data() as Partial<EntitlementDoc>, [...recs.values()], nowMs),
+      { merge: true },
+    );
+    tx.set(tokenMappingRef(tokenHash), { tier: "FREE", revoked: true, updatedAtEpochMs: nowMs }, { merge: true });
+    return true;
+  });
 }
 
 /**
@@ -263,11 +377,20 @@ export const generateScript = onRequest(
 
       // Optionally refresh subscription status from attached Play purchase token
       if (typeof body.purchaseToken === "string" && body.purchaseToken.trim().length > 0) {
-        await syncPlayTokenIfPresent(
-          uid,
-          body.purchaseToken,
-          typeof body.productId === "string" ? body.productId : undefined,
-        );
+        // A failed check must not block the free trial, but it is logged as an error
+        // so a missing Play Console permission is visible.
+        try {
+          await syncPlayToken(
+            uid,
+            body.purchaseToken,
+            typeof body.productId === "string" ? body.productId : undefined,
+          );
+        } catch (err) {
+          logger.error("Play purchase verification failed during generateScript", {
+            uid,
+            err: String(err),
+          });
+        }
       }
 
       // 1. Pre-flight eligibility check BEFORE calling Gemini (zero counter mutation).
@@ -578,7 +701,16 @@ export const verifyPlaySubscription = onRequest(
         throw new HttpError(400, "INVALID_TOKEN", "Missing or invalid purchaseToken.");
       }
 
-      await syncPlayTokenIfPresent(uid, purchaseToken, productId);
+      try {
+        await syncPlayToken(uid, purchaseToken, productId);
+      } catch (err) {
+        logger.error("Play purchase verification failed", { uid, err: String(err) });
+        throw new HttpError(
+          502,
+          "PLAY_VERIFY_FAILED",
+          "Google Play could not verify this purchase right now. Try again later.",
+        );
+      }
       const snap = await entitlementDocRef(uid).get();
       const doc = normalizeEntitlementDoc(snap.data() as Partial<EntitlementDoc>, Date.now());
       res.status(200).json({ entitlement: doc });
@@ -595,7 +727,8 @@ export const verifyPlaySubscription = onRequest(
 
 /**
  * Pub/Sub listener for Google Play Real-Time Developer Notifications (RTDN).
- * Keeps renewals, grace periods, cancellations, and expirations synced in Firestore.
+ * Keeps renewals, grace periods, cancellations, expirations, upgrades, one-time
+ * purchases and refunds synced in Firestore.
  */
 export const playRtdnWebhook = onMessagePublished(
   {
@@ -607,27 +740,53 @@ export const playRtdnWebhook = onMessagePublished(
     const rawData = event.data.message.data;
     if (!rawData) return;
 
-    const decoded = JSON.parse(Buffer.from(rawData, "base64").toString("utf8")) as {
-      subscriptionNotification?: {
-        purchaseToken?: string;
-        subscriptionId?: string;
-        notificationType?: number;
-      };
-    };
-
-    const subNotif = decoded.subscriptionNotification;
-    if (!subNotif?.purchaseToken) return;
-
-    const tokenHash = hashPurchaseToken(subNotif.purchaseToken);
-    const mappingSnap = await db.collection("playPurchaseTokens").doc(tokenHash).get();
-    const uid = mappingSnap.data()?.uid as string | undefined;
-    if (!uid) {
-      logger.info("RTDN received for unmapped purchase token", {
-        notificationType: subNotif.notificationType,
-      });
+    let payload: RtdnPayload;
+    try {
+      payload = JSON.parse(Buffer.from(rawData, "base64").toString("utf8")) as RtdnPayload;
+    } catch {
+      logger.warn("RTDN message was not valid JSON");
       return;
     }
 
-    await syncPlayTokenIfPresent(uid, subNotif.purchaseToken, subNotif.subscriptionId);
+    const action = classifyRtdn(payload, ANDROID_PACKAGE_NAME);
+    try {
+      switch (action.kind) {
+        case "TEST":
+          logger.info("RTDN test notification received");
+          return;
+        case "IGNORE":
+          logger.info("RTDN ignored", { reason: action.reason });
+          return;
+        case "REVOKE": {
+          const found = await revokePlayToken(action.purchaseToken);
+          logger.info("RTDN voided purchase", { mapped: found });
+          return;
+        }
+        case "SYNC": {
+          const tokenHash = hashPurchaseToken(action.purchaseToken);
+          const mapped = (await tokenMappingRef(tokenHash).get()).data()?.uid as string | undefined;
+          if (mapped) {
+            await syncPlayToken(mapped, action.purchaseToken, action.productId);
+            return;
+          }
+          // Not seen yet (e.g. the app was offline after buying): the app attaches the
+          // user's uid as the obfuscated account id, so Google tells us who bought it.
+          const verification = await verifyGooglePlayPurchase(action.purchaseToken, action.productId);
+          if (verification.obfuscatedAccountId) {
+            await syncPlayToken(
+              verification.obfuscatedAccountId,
+              action.purchaseToken,
+              action.productId,
+              verification,
+            );
+          } else {
+            logger.info("RTDN for unmapped purchase token without account id");
+          }
+          return;
+        }
+      }
+    } catch (err) {
+      logger.error("RTDN processing failed", { kind: action.kind, err: String(err) });
+    }
   },
 );

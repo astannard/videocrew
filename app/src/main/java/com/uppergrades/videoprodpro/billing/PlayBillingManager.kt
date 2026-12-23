@@ -38,7 +38,11 @@ class PlayBillingManager(
     private val entitlementRepository: EntitlementRepository,
     private val analytics: com.uppergrades.videoprodpro.analytics.ProTrialAnalytics =
         com.uppergrades.videoprodpro.analytics.NoOpProTrialAnalytics,
+    private val serverVerifier: PurchaseServerVerifier? = null,
 ) : PurchasesUpdatedListener {
+
+    /** Tokens the server has verified this session, so restores don't re-send them. */
+    private val serverVerifiedTokens = java.util.Collections.synchronizedSet(mutableSetOf<String>())
 
     @Volatile
     private var lastPaywallSource: com.uppergrades.videoprodpro.analytics.PaywallSource? = null
@@ -187,18 +191,23 @@ class PlayBillingManager(
             productParamsBuilder.setOfferToken(token)
         }
 
-        val flowParams = BillingFlowParams.newBuilder()
-            .setProductDetailsParamsList(listOf(productParamsBuilder.build()))
-            .build()
-
         _uiState.update { it.copy(isPurchasing = true, errorMessage = null, statusMessage = null) }
-        val result = client.launchBillingFlow(activity, flowParams)
-        if (result.responseCode != BillingClient.BillingResponseCode.OK) {
-            _uiState.update {
-                it.copy(
-                    isPurchasing = false,
-                    errorMessage = formatBillingError(result),
-                )
+        scope.launch {
+            // Tag the purchase with this app account so Google's notifications can be
+            // matched to the user even if the app never reports the purchase itself.
+            val accountId = serverVerifier?.accountId()?.takeIf { it.isNotBlank() && it.length <= 64 }
+            val flowParams = BillingFlowParams.newBuilder()
+                .setProductDetailsParamsList(listOf(productParamsBuilder.build()))
+                .apply { accountId?.let { setObfuscatedAccountId(it) } }
+                .build()
+            val result = client.launchBillingFlow(activity, flowParams)
+            if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+                _uiState.update {
+                    it.copy(
+                        isPurchasing = false,
+                        errorMessage = formatBillingError(result),
+                    )
+                }
             }
         }
     }
@@ -395,6 +404,19 @@ class PlayBillingManager(
                     Log.w(TAG, "Failed to acknowledge purchase: ${ackResult?.debugMessage}")
                 }
             }
+        }
+
+        // Report each purchase to the backend so it can verify it with Google and keep the
+        // AI-script entitlement in sync (renewals, refunds, upgrades arrive via RTDN).
+        serverVerifier?.let { verifier ->
+            activePurchased
+                .filter { it.purchaseToken !in serverVerifiedTokens }
+                .forEach { purchase ->
+                    scope.launch {
+                        val ok = verifier.verify(purchase.purchaseToken, purchase.products.firstOrNull())
+                        if (ok) serverVerifiedTokens += purchase.purchaseToken
+                    }
+                }
         }
 
         val allProductIds = activePurchased.flatMap { it.products }

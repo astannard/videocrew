@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -33,6 +34,7 @@ import com.uppergrades.videoprodpro.domain.CaptionPosition
 import com.uppergrades.videoprodpro.domain.CaptionStyle
 import com.uppergrades.videoprodpro.domain.CutTightness
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
+import com.uppergrades.videoprodpro.domain.RenderTimeEstimator
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
 import java.io.File
 import kotlin.math.abs
@@ -47,6 +49,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Complete immutable request handed to [VideoAssemblyCoordinator] for background-safe assembly. */
 data class VideoAssemblyRequest(
@@ -82,6 +85,10 @@ sealed interface BackgroundAssemblyState {
         val sceneTitle: String,
         val stage: String,
         val progressFraction: Float,
+        /** Estimated time left, or null before an estimate exists. */
+        val estimatedRemainingMs: Long? = null,
+        /** Estimated length of the whole export when it started. */
+        val estimatedTotalMs: Long? = null,
     ) : BackgroundAssemblyState
 
     data class Completed(
@@ -118,11 +125,48 @@ class VideoAssemblyCoordinator(
 
     private var activeJob: Job? = null
 
+    private val speedPrefs by lazy {
+        application.getSharedPreferences("render_time_estimator", Context.MODE_PRIVATE)
+    }
+
+    private fun msPerUnit(): Double =
+        speedPrefs.getFloat(KEY_MS_PER_UNIT, RenderTimeEstimator.DEFAULT_MS_PER_UNIT.toFloat()).toDouble()
+
+    private fun learnMsPerUnit(units: Double, actualMs: Long) {
+        val next = RenderTimeEstimator.updatedMsPerUnit(msPerUnit(), units, actualMs)
+        speedPrefs.edit().putFloat(KEY_MS_PER_UNIT, next.toFloat()).apply()
+    }
+
+    /** Source length and the options that cost the most time. */
+    private fun estimateInputsFor(request: VideoAssemblyRequest): RenderTimeEstimator.Inputs {
+        fun durationSec(file: File): Double = runCatching {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(file.absolutePath)
+                (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+            } finally {
+                r.release()
+            }
+        }.getOrDefault(0.0)
+        val clipsSec = request.clips.sumOf { durationSec(it.file) }
+        val introSec = request.introClip?.let { if (it.durationMs > 0) it.durationMs / 1000.0 else durationSec(File(it.filePath)) } ?: 0.0
+        val outroSec = request.outroClip?.let { if (it.durationMs > 0) it.durationMs / 1000.0 else durationSec(File(it.filePath)) } ?: 0.0
+        val hook = request.hookTitle
+        return RenderTimeEstimator.Inputs(
+            videoSec = clipsSec + introSec + outroSec,
+            hookTitleSec = if (hook.enabled) hook.durationMs / 1000.0 else 0.0,
+            hookBehindPerson = hook.enabled && hook.placeBehindPerson,
+            burnCaptions = request.burnCaptions,
+            audioPolish = request.voiceIsolationEnabled || request.windFilterEnabled,
+        )
+    }
+
     fun startAssembly(request: VideoAssemblyRequest) {
         activeJob?.cancel()
         val totalClips = request.clips.size +
             (if (request.introClip != null) 1 else 0) +
             (if (request.outroClip != null) 1 else 0)
+        val startedAt = SystemClock.elapsedRealtime()
         _state.value = BackgroundAssemblyState.Running(
             sceneTitle = request.sceneGroupTitle,
             stage = "Preparing $totalClips ${if (totalClips == 1) "clip" else "clips"}…",
@@ -133,6 +177,13 @@ class VideoAssemblyCoordinator(
         VideoAssemblyService.start(application)
 
         activeJob = scope.launch {
+            // Reading clip lengths touches the files, so do it off the main thread.
+            val estimateInputs = withContext(Dispatchers.IO) { estimateInputsFor(request) }
+            val units = RenderTimeEstimator.workUnits(estimateInputs)
+            val plannedTotalMs = RenderTimeEstimator.estimateTotalMs(estimateInputs, msPerUnit())
+            (_state.value as? BackgroundAssemblyState.Running)?.let {
+                _state.value = it.copy(estimatedRemainingMs = plannedTotalMs, estimatedTotalMs = plannedTotalMs)
+            }
             try {
                 val result = sceneVideoAssembler.assembleScene(
                     sceneTitle = request.sceneGroupTitle,
@@ -156,13 +207,21 @@ class VideoAssemblyCoordinator(
                     hookTitle = request.hookTitle,
                     exportSrt = request.exportSrt,
                     onProgress = { p ->
+                        val fraction = p.progressFraction.coerceIn(0f, 1f)
                         _state.value = BackgroundAssemblyState.Running(
                             sceneTitle = request.sceneGroupTitle,
                             stage = p.stage,
-                            progressFraction = p.progressFraction.coerceIn(0f, 1f),
+                            progressFraction = fraction,
+                            estimatedRemainingMs = RenderTimeEstimator.remainingMs(
+                                plannedTotalMs = plannedTotalMs,
+                                elapsedMs = SystemClock.elapsedRealtime() - startedAt,
+                                progress = fraction,
+                            ),
+                            estimatedTotalMs = plannedTotalMs,
                         )
                     },
                 )
+                learnMsPerUnit(units, SystemClock.elapsedRealtime() - startedAt)
                 val fileSizeBytes = File(result.filePath).length().coerceAtLeast(0L)
                 if (request.sceneIds.isNotEmpty()) {
                     sceneRepository.saveAssembledVideo(
@@ -243,6 +302,8 @@ class VideoAssemblyCoordinator(
 
     companion object {
         private const val TAG = "VideoAssemblyCoord"
+        // v2: unit costs changed, so speeds learnt with the old model are dropped.
+        private const val KEY_MS_PER_UNIT = "ms_per_unit_v2"
     }
 }
 

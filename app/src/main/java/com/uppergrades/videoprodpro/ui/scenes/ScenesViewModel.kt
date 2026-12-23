@@ -194,6 +194,8 @@ sealed interface SceneAssemblyUiState {
         val sceneTitle: String,
         val stage: String,
         val progressFraction: Float,
+        val estimatedRemainingMs: Long? = null,
+        val estimatedTotalMs: Long? = null,
     ) : SceneAssemblyUiState
     data class Completed(
         val result: AssembledVideoResult,
@@ -421,6 +423,8 @@ class ScenesViewModel(application: Application) : AndroidViewModel(application) 
                             sceneTitle = bgState.sceneTitle,
                             stage = bgState.stage,
                             progressFraction = bgState.progressFraction,
+                            estimatedRemainingMs = bgState.estimatedRemainingMs,
+                            estimatedTotalMs = bgState.estimatedTotalMs,
                         )
                     }
                     is BackgroundAssemblyState.Completed -> {

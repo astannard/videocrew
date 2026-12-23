@@ -1,5 +1,16 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
+import com.uppergrades.videoprodpro.domain.RenderTimeEstimator
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
+import android.os.SystemClock
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
@@ -174,6 +185,27 @@ fun SceneAssemblyOverlayHost(
     }
 
     val percent = (state.progressFraction.coerceIn(0f, 1f) * 100f).toInt()
+    // Count the estimate down between progress updates (the slow matting step reports rarely).
+    // The shown finish time only ever moves earlier, so the countdown never jumps up.
+    var finishAt by remember(state.sceneTitle, state.estimatedTotalMs) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.estimatedRemainingMs) {
+        state.estimatedRemainingMs?.let { remaining ->
+            val candidate = SystemClock.elapsedRealtime() + remaining
+            finishAt = finishAt?.let { minOf(it, candidate) } ?: candidate
+        }
+    }
+    var nowMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = SystemClock.elapsedRealtime()
+            delay(1_000L)
+        }
+    }
+    val remainingText = finishAt?.let { at ->
+        val left = at - nowMs
+        if (left <= 1_000L) "Almost done…" else "${RenderTimeEstimator.format(left)} left"
+    }
+    val isLongRender = (state.estimatedTotalMs ?: 0L) >= RenderTimeEstimator.LONG_RENDER_MS
     AlertDialog(
         onDismissRequest = { viewModel.minimizeAssembly() },
         title = { Text("Assembling Video") },
@@ -206,16 +238,61 @@ fun SceneAssemblyOverlayHost(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    text = "Minimize to keep browsing, or lock your phone — VideoCrew finishes in the background and notifies you.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                )
+                remainingText?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                if (isLongRender) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    ) {
+                        Text(
+                            text = "This one takes a while. Tap Background to keep using your phone; we'll notify you when it's ready.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Minimize to keep browsing, or lock your phone — VideoCrew finishes in the background and notifies you.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    )
+                }
             }
         },
         confirmButton = {
-            FilledTonalButton(onClick = { viewModel.minimizeAssembly() }) {
-                Text("Background")
+            // Pulse the Background button on long renders so it's the obvious choice.
+            val pulse = rememberInfiniteTransition(label = "backgroundPulse")
+            val pulseScale by pulse.animateFloat(
+                initialValue = 1f,
+                targetValue = if (isLongRender) 1.08f else 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "backgroundPulseScale",
+            )
+            if (isLongRender) {
+                Button(
+                    onClick = { viewModel.minimizeAssembly() },
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    },
+                ) {
+                    Text("Background")
+                }
+            } else {
+                FilledTonalButton(onClick = { viewModel.minimizeAssembly() }) {
+                    Text("Background")
+                }
             }
         },
         dismissButton = {

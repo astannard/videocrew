@@ -25,6 +25,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Per-user verified Google Play purchases (one doc per hashed token). Strictly server-side.
+    match /users/{uid}/playPurchases/{tokenHash} {
+      allow read, write: if false;
+    }
+
     // Per-device hashed trial counters (`trialRunsUsed`) so reinstalling or creating a
     // new anonymous account on the same device cannot reset the 5-run Pro trial.
     // Strictly server-side (Cloud Functions Admin SDK only).

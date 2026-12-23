@@ -4,6 +4,7 @@ import android.app.Application
 import com.uppergrades.videoprodpro.analytics.FirebaseProTrialAnalytics
 import com.uppergrades.videoprodpro.analytics.ProTrialAnalytics
 import com.uppergrades.videoprodpro.billing.EntitlementRepository
+import com.uppergrades.videoprodpro.billing.HttpPurchaseServerVerifier
 import com.uppergrades.videoprodpro.billing.PlayBillingManager
 import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.camera.SceneVideoAssembler
@@ -31,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class AppContainer(application: Application) {
@@ -43,8 +45,17 @@ class AppContainer(application: Application) {
     val preferencesRepository = PreferencesRepository(application)
     val proTrialAnalytics: ProTrialAnalytics = FirebaseProTrialAnalytics(application)
     val entitlementRepository = EntitlementRepository(application)
-    val playBillingManager = PlayBillingManager(application, entitlementRepository, proTrialAnalytics)
     val managedAiAuthProvider = FirebaseManagedAiAuthProvider(application)
+    val playBillingManager = PlayBillingManager(
+        application,
+        entitlementRepository,
+        proTrialAnalytics,
+        serverVerifier = HttpPurchaseServerVerifier(managedAiAuthProvider) {
+            HttpManagedAiTransport.resolveEndpointUrl(
+                preferencesRepository.settings.first().managedAiEndpointUrl,
+            )
+        },
+    )
     val managedAiTransport: ManagedAiTransport = HttpManagedAiTransport(managedAiAuthProvider)
     val takeStorageManager = TakeStorageManager(application)
     val sceneVideoAssembler = SceneVideoAssembler(application)
