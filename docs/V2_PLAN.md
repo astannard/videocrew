@@ -145,10 +145,10 @@ Stage B also needs the Bluetooth scan permission.
 
 ## Decided
 
+- The camera positioning guide is free for everyone (27 December 2026).
 - Gimbal: DJI Osmo Mobile 6 first (27 December 2026).
 - Gimbal control is an experimental switch that only Pro users can turn on (27 December 2026).
 
 ## Decisions needed
 
-- Are the positioning guide and style gallery free or Pro? Suggested: the guide free, and the full
-  gallery Pro with a few free styles.
+- Is the style gallery free or Pro? Suggested: Pro, with a few free styles.
