@@ -62,7 +62,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -97,6 +96,7 @@ import com.uppergrades.videoprodpro.domain.HookTitlePosition
 import com.uppergrades.videoprodpro.domain.HookTitleSfxPlanner
 import com.uppergrades.videoprodpro.domain.HookTitleStyle
 import com.uppergrades.videoprodpro.domain.WalkOutDirection
+import com.uppergrades.videoprodpro.ui.components.StudioSlider
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -444,7 +444,6 @@ internal fun HookTitleControlsCard(
                             )
                             IconButton(
                                 onClick = { dismissedDiscoveryTip = true },
-                                modifier = Modifier.size(36.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
@@ -1496,15 +1495,15 @@ private fun HookTitleCustomColorDialog(
                 }
                 Column {
                     Text("Red (${red.roundToInt()})", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = red, onValueChange = { red = it }, valueRange = 0f..255f)
+                    StudioSlider(value = red, onValueChange = { red = it }, valueRange = 0f..255f)
                 }
                 Column {
                     Text("Green (${green.roundToInt()})", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = green, onValueChange = { green = it }, valueRange = 0f..255f)
+                    StudioSlider(value = green, onValueChange = { green = it }, valueRange = 0f..255f)
                 }
                 Column {
                     Text("Blue (${blue.roundToInt()})", style = MaterialTheme.typography.labelSmall)
-                    Slider(value = blue, onValueChange = { blue = it }, valueRange = 0f..255f)
+                    StudioSlider(value = blue, onValueChange = { blue = it }, valueRange = 0f..255f)
                 }
             }
         },
@@ -1807,7 +1806,7 @@ private fun ShadowSlider(label: String, value: Float, onChange: (Float) -> Unit)
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.width(128.dp),
         )
-        Slider(
+        StudioSlider(
             value = value,
             onValueChange = { onChange(it.coerceIn(0f, 1f)) },
             valueRange = 0f..1f,

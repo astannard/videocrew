@@ -10,6 +10,8 @@ val ProdBg            = Color(0xFF0E1117) // screen background
 val ProdSurface       = Color(0xFF171C24) // cards, sheets
 val ProdSurfaceRaised = Color(0xFF1F2733) // bottom bars, inputs
 val ProdLine          = Color(0xFF2C3644) // card borders, outline buttons
+val ProdLineSoft      = Color(0xFF3A4658) // dividers, chip outlines
+val ProdOutline       = Color(0xFF6B7D94) // text boxes and outline buttons: at least 3:1 on every surface
 val ProdInk           = Color(0xFFF2F5F9) // primary text
 val ProdInkMuted      = Color(0xFF9AA6B6) // secondary text / meta
 
@@ -39,6 +41,7 @@ object Daylight {
     val Surface = Color(0xFFFFFFFF)
     val SurfaceRaised = Color(0xFFEEF2F7)
     val Line = Color(0xFFD5DCE6)
+    val Outline = Color(0xFF75839A)
     val Ink = Color(0xFF0E1117)
     val InkMuted = Color(0xFF4F5B6B)
     val SkyInk = Color(0xFF0A6FA8)

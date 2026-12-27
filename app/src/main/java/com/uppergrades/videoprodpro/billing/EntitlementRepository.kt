@@ -104,13 +104,23 @@ class EntitlementRepository(
         val IS_SERVER_SYNCED = booleanPreferencesKey("is_server_synced")
         val INSTALL_ID = stringPreferencesKey("install_id")
         val LAST_SYNCED_MS = longPreferencesKey("last_synced_ms")
+        val REVIEW_ACCESS_UNTIL_MS = longPreferencesKey("review_access_until_ms")
+    }
+
+    /**
+     * The tier in force now. Review access sits on top of the stored tier, so a Google Play
+     * check that finds no purchases can't switch it off.
+     */
+    private fun effectiveTier(prefs: Preferences, now: Long): SubscriptionTier {
+        if ((prefs[Keys.REVIEW_ACCESS_UNTIL_MS] ?: 0L) > now) return SubscriptionTier.STUDIO
+        return prefs[Keys.TIER]
+            ?.let { raw -> runCatching { SubscriptionTier.valueOf(raw) }.getOrNull() }
+            ?: SubscriptionTier.FREE
     }
 
     val entitlement: Flow<UserEntitlement> = context.entitlementDataStore.data.map { prefs ->
-        val tier = prefs[Keys.TIER]
-            ?.let { raw -> runCatching { SubscriptionTier.valueOf(raw) }.getOrNull() }
-            ?: SubscriptionTier.FREE
         val now = clock()
+        val tier = effectiveTier(prefs, now)
         val serverLimit = prefs[Keys.STUDIO_MONTHLY_LIMIT]?.takeIf { it > 0 }
         val quota = QuotaPolicy.computeEffectiveQuota(
             tier = tier,
@@ -184,6 +194,13 @@ class EntitlementRepository(
         }
     }
 
+    /** Opens Pro until [untilEpochMs] after the server accepted a review code. */
+    suspend fun grantReviewAccess(untilEpochMs: Long) {
+        context.entitlementDataStore.edit { prefs ->
+            prefs[Keys.REVIEW_ACCESS_UNTIL_MS] = untilEpochMs
+        }
+    }
+
     suspend fun syncServerQuota(serverQuota: AiQuotaSnapshot) {
         val now = clock()
         context.entitlementDataStore.edit { prefs ->
@@ -210,9 +227,7 @@ class EntitlementRepository(
     suspend fun recordLocalManagedGeneration() {
         val now = clock()
         context.entitlementDataStore.edit { prefs ->
-            val tier = prefs[Keys.TIER]
-                ?.let { runCatching { SubscriptionTier.valueOf(it) }.getOrNull() }
-                ?: SubscriptionTier.FREE
+            val tier = effectiveTier(prefs, now)
             if (tier == SubscriptionTier.STUDIO) {
                 val resetAt = prefs[Keys.STUDIO_RESET_AT_MS] ?: 0L
                 val isResetDue = resetAt in 1..now

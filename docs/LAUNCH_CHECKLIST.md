@@ -110,6 +110,7 @@ Install the release build from the Play Store Internal Testing opt-in URL on a r
 ---
 
 ## Phase 7: Store Listing, Compliance & Rollout
+- [x] **Google Drive import removed for launch (2026-12-24)** — The app asked for `drive.readonly`, a restricted scope that needs Google verification before the public can use it. Scripts still import as single `.md` / `.txt` files or a `.zip`. The Drive classes are still in the code, but no screen opens them. To bring it back: register an Android OAuth client with the Play App Signing SHA-1, complete Branding, add the scope, pass verification, then restore the buttons, privacy policy, terms and listing.
 - [ ] **Store Listing Assets:** 512×512 PNG icon, 1024×500 feature graphic, 4–8 phone screenshots (+ Wear OS screenshots), short & full descriptions.
 - [ ] **App Content Declarations:** Privacy Policy URL, Content Rating, Target Audience, Ads declaration (*No ads*), Data Safety form (Firebase Auth ID, purchase history, ephemeral AI script text; on-device recordings).
 - [ ] **Closed Test → Staged Production Rollout:** Complete 14-day / 12-tester Closed Test if on a Personal account, then roll out **10% → 50% → 100%** while monitoring Firebase Functions logs and Play Console Android Vitals.

@@ -15,15 +15,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.TheaterComedy
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +43,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.uppergrades.videoprodpro.domain.ScriptMarkupParser
 import com.uppergrades.videoprodpro.domain.ShotScriptBlocks
+import com.uppergrades.videoprodpro.ui.components.studioFieldColors
 
 /** One editable piece of a shot in the friendly editor: spoken text, or a filming cue card. */
 internal sealed interface EditorBlock {
@@ -116,9 +114,9 @@ internal fun List<EditorBlock>.insertCue(cueMarkup: String, atTextId: Long?, atS
     return (take(idx) + pieces + drop(idx + 1)).normalized()
 }
 
-private data class CueTemplate(val label: String, val markup: String, val atStart: Boolean = false)
+internal data class CueTemplate(val label: String, val markup: String, val atStart: Boolean = false)
 
-private val quickCues = listOf(
+internal val quickCues = listOf(
     CueTemplate("Stage direction", "<dir when=\"start\">Look into the lens</dir>", atStart = true),
     CueTemplate("Zoom in", "<punch-in to=\"1.5x\" />"),
     CueTemplate("Zoom out", "<pull-back />"),
@@ -135,19 +133,17 @@ private fun iconFor(kind: ShotScriptBlocks.CueKind): ImageVector = when (kind) {
 
 /**
  * The shot editor's body: spoken text in plain text boxes, with filming cues shown as cards
- * between them. Cues are added with buttons (at the cursor) and edited by tapping their card.
+ * between them. Cues are added from the editor's toolbar and edited by tapping their card.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ShotBlockEditor(
     blocks: List<EditorBlock>,
     onBlocksChange: (List<EditorBlock>) -> Unit,
-    focusedTextId: Long?,
     onFocusText: (Long) -> Unit,
     enabled: Boolean = true,
 ) {
     var editingCueId by remember { mutableStateOf<Long?>(null) }
-    var showMoreCues by remember { mutableStateOf(false) }
     val firstTextId = blocks.firstOrNull { it is EditorBlock.Text }?.id
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -166,37 +162,15 @@ internal fun ShotBlockEditor(
                     placeholder = {
                         Text(if (block.id == firstTextId) "Type what you'll say on camera…" else "Keep talking…")
                     },
-                    minLines = if (blocks.size == 1) 6 else 2,
+                    minLines = if (blocks.size == 1) 6 else 3,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = studioFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { if (it.isFocused) onFocusText(block.id) },
                 )
             }
-        }
-
-        Text(
-            text = "Add a filming cue at your cursor",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            quickCues.forEach { t ->
-                AssistChip(
-                    enabled = enabled,
-                    onClick = { onBlocksChange(blocks.insertCue(t.markup, focusedTextId, t.atStart)) },
-                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text(t.label) },
-                )
-            }
-            AssistChip(
-                enabled = enabled,
-                onClick = { showMoreCues = true },
-                label = { Text("More moves…") },
-                colors = AssistChipDefaults.assistChipColors(labelColor = MaterialTheme.colorScheme.primary),
-            )
         }
     }
 
@@ -220,38 +194,41 @@ internal fun ShotBlockEditor(
             onDismiss = { editingCueId = null },
         )
     }
+}
 
-    if (showMoreCues) {
-        AlertDialog(
-            onDismissRequest = { showMoreCues = false },
-            title = { Text("Add a camera move") },
-            text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    ScriptMarkupParser.builtInTransitionList().forEach { t ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    onBlocksChange(blocks.insertCue("<${t.tag} />", focusedTextId))
-                                    showMoreCues = false
-                                },
-                        ) {
-                            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                                Text(t.title.removePrefix("The "), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                                Text(t.bestUsedFor, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+/** Full list of camera moves. [onPick] gets the markup for the chosen one. */
+@Composable
+internal fun MoreCuesDialog(
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add a camera move") },
+        text = {
+            Column(
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ScriptMarkupParser.builtInTransitionList().forEach { t ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick("<${t.tag} />") },
+                    ) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text(t.title.removePrefix("The "), style = MaterialTheme.typography.titleSmall)
+                            Text(t.bestUsedFor, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showMoreCues = false }) { Text("Close") } },
-        )
-    }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 @Composable
@@ -261,7 +238,7 @@ private fun CueCard(markup: String, onClick: () -> Unit) {
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),

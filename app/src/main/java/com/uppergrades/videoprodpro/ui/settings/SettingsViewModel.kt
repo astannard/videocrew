@@ -8,6 +8,7 @@ import com.uppergrades.videoprodpro.VideoProdProApp
 import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
+import com.uppergrades.videoprodpro.billing.ReviewCodeResult
 import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
 import com.uppergrades.videoprodpro.data.ScriptVoice
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
@@ -65,6 +66,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun restorePurchases() {
         playBillingManager.restorePurchases()
+    }
+
+    fun redeemReviewCode(code: String, onResult: (ReviewCodeResult) -> Unit) {
+        viewModelScope.launch {
+            onResult(playBillingManager.redeemReviewCode(code))
+        }
     }
 
     fun clearBillingMessages() {

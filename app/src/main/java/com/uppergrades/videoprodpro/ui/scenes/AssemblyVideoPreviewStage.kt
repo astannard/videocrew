@@ -1345,7 +1345,7 @@ internal fun AssemblyVideoPreviewStage(
                 ) {
                     IconButton(
                         onClick = onTogglePlaying,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -1361,7 +1361,7 @@ internal fun AssemblyVideoPreviewStage(
                 ) {
                     IconButton(
                         onClick = onToggleMuted,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = if (isMuted) {
@@ -1566,7 +1566,7 @@ internal fun AssemblyVideoPreviewStage(
                     ) {
                         IconButton(
                             onClick = onTogglePlaying,
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -1582,7 +1582,7 @@ internal fun AssemblyVideoPreviewStage(
                     ) {
                         IconButton(
                             onClick = onToggleMuted,
-                            modifier = Modifier.size(34.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = if (isMuted) {

@@ -82,6 +82,7 @@ import com.uppergrades.videoprodpro.ui.scenes.ScenesViewModel
 import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
+import com.uppergrades.videoprodpro.ui.theme.DirectionTagStyle
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -383,6 +384,7 @@ fun SceneScriptScreen(
             ScriptReaderFormatter.previousShotInGroup(allScenes, shot.id)
         }
         SceneEditorDialog(
+            snackbarHostState = snackbarHostState,
             editorSessionKey = shot.id,
             initialTitle = shot.title,
             initialScript = shot.rawScript,
@@ -754,7 +756,7 @@ private fun ShotScriptCard(
                     overflow = TextOverflow.Ellipsis,
                 )
 
-                IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onEdit) {
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "Edit shot script",
@@ -923,7 +925,7 @@ private fun DirectionCalloutBlock(
             ) {
                 Text(
                     text = tag,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = DirectionTagStyle,
                     fontWeight = FontWeight.Bold,
                     color = accentColor,
                 )
@@ -965,7 +967,7 @@ private fun InlineCueBanner(
             }
             Text(
                 text = if (isZoom) "AUTO-ZOOM: $label" else "CUE: $label",
-                style = MaterialTheme.typography.labelSmall,
+                style = DirectionTagStyle,
                 fontWeight = FontWeight.SemiBold,
                 color = accent,
             )

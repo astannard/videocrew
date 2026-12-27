@@ -1,6 +1,6 @@
 # VideoCrew Terms of Service
 
-**Last updated:** December 15, 2026  
+**Last updated:** December 24, 2026  
 **Publisher:** UpperGrades ("we", "us", "our")  
 **App:** VideoCrew (`com.uppergrades.videocrew`) for Android & Wear OS  
 **Website:** https://videocrew.app  
@@ -39,7 +39,7 @@ You agree not to:
 VideoCrew provides core filming, shot-by-shot teleprompting, manual script editing, shot splitting/merging, unlimited takes, basic video assembly/trimming with clean unwatermarked exports, and a lifetime allowance of 5 managed AI trial scripts at no cost.
 
 ### B. VideoCrew Pro Subscriptions & Free Trials
-Optional **VideoCrew Pro** plans (monthly or annual auto-renewing subscriptions) unlock Studio Polish exports (burned-in captions + `.srt`, color match, skin tone/warmth color grading, loudness & wind audio polish, ducked background music, branded intro/outro clips), Multi-Project workspaces, Google Drive script sync, and a monthly allowance of managed Cloud AI script runs (currently 200 scripts/month, subject to fair-use limits).
+Optional **VideoCrew Pro** plans (monthly or annual auto-renewing subscriptions) unlock Studio Polish exports (3D opening titles, burned-in captions + `.srt`/`.vtt` files, color match, skin tone/warmth color grading, loudness & wind audio polish, ducked background music, branded intro/outro clips), Multi-Project workspaces, and a monthly allowance of managed Cloud AI script runs (currently 200 scripts/month, subject to fair-use limits).
 
 - **Billing & Auto-Renewal:** Payment is charged to your Google Play account upon confirmation (or at the end of any applicable free trial). Subscriptions renew automatically for the same period and price unless you cancel at least **24 hours before the end of the current billing period**.
 - **Managing & Canceling:** You can manage or cancel your subscription at any time in **Google Play Store → Payments & subscriptions → Subscriptions**. Deleting the App does not cancel your subscription.
@@ -51,7 +51,7 @@ Optional **VideoCrew Pro** plans (monthly or annual auto-renewing subscriptions)
 ## 5. AI-Generated Scripts & Third-Party Services
 
 - **AI Output:** Scripts and camera directions generated via Managed Cloud AI (powered by Google Gemini) or on-device/BYOK models are automated suggestions. Review all scripts for factual accuracy, tone, and legal compliance before filming or publishing.
-- **Service Availability:** Cloud AI generation and Google Drive sync depend on third-party services (Google Cloud, Gemini, Google Drive) and internet connectivity. We do not guarantee uninterrupted cloud availability, though core filming and local editing remain available offline.
+- **Service Availability:** Cloud AI generation depends on third-party services (Google Cloud and Gemini) and internet connectivity. We do not guarantee uninterrupted cloud availability, though core filming and local editing remain available offline.
 
 ---
 

@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.uppergrades.videoprodpro.ui.theme.DirectionTagStyle
 import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
 
 enum class Direction { START, CUE, END, ZOOM }
@@ -60,7 +61,7 @@ fun DirectionPill(
             }
             Text(
                 text = direction.name,
-                style = MaterialTheme.typography.labelSmall,
+                style = DirectionTagStyle,
                 color = hue,
             )
             Spacer(Modifier.width(8.dp))

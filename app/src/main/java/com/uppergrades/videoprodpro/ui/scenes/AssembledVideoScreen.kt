@@ -141,80 +141,90 @@ fun AssembledVideoScreen(
         )
     }
 
-    AssembledVideoPlayerContent(
-        result = state.result,
-        fileSizeBytes = state.fileSizeBytes,
-        isExportedToPhotos = state.isExportedToPhotos,
-        showMilestoneProNudge = state.showMilestoneProNudge && !hasStudioPolishPro,
-        onDismiss = { viewModel.dismissAssembledVideo() },
-        onExportToPhotos = { viewModel.exportAssembledVideoToPhotos(state.result) },
-        onShare = {
-            viewModel.takeStorageManager.createShareIntentForFile(
-                file = File(state.result.filePath),
-                displayName = state.result.displayName,
-                preferredMediaStoreUri = state.exportedMediaStoreUri,
-            )?.let { intent ->
-                context.startActivity(intent)
-            }
-        },
-        hasCaptionsFile = state.result.srtFilePath?.let { File(it).exists() } == true,
-        onSaveSrtToDownloads = { viewModel.saveCaptionsToDownloads(state.result, asVtt = false) },
-        onSaveVttToDownloads = { viewModel.saveCaptionsToDownloads(state.result, asVtt = true) },
-        onShareSrt = {
-            viewModel.createShareCaptionsIntent(state.result, asVtt = false)?.let { intent ->
-                context.startActivity(intent)
-            }
-        },
-        onShareVtt = {
-            viewModel.createShareCaptionsIntent(state.result, asVtt = true)?.let { intent ->
-                context.startActivity(intent)
-            }
-        },
-        onShareVideoAndSrtBundle = {
-            viewModel.createShareVideoAndCaptionsBundleIntent(
-                result = state.result,
-                preferredVideoMediaStoreUri = state.exportedMediaStoreUri,
-            )?.let { intent ->
-                context.startActivity(intent)
-            }
-        },
-        onCopyPlainTranscript = {
-            val transcript = viewModel.readPlainTranscript(state.result)
-            if (transcript != null) {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(ClipData.newPlainText("Transcript", transcript))
-                viewModel.notifyMessage("Copied transcript to clipboard")
+    Box(modifier = Modifier.fillMaxSize()) {
+        AssembledVideoPlayerContent(
+            result = state.result,
+            fileSizeBytes = state.fileSizeBytes,
+            isExportedToPhotos = state.isExportedToPhotos,
+            showMilestoneProNudge = state.showMilestoneProNudge && !hasStudioPolishPro,
+            onDismiss = { viewModel.dismissAssembledVideo() },
+            onExportToPhotos = { viewModel.exportAssembledVideoToPhotos(state.result) },
+            onShare = {
+                viewModel.takeStorageManager.createShareIntentForFile(
+                    file = File(state.result.filePath),
+                    displayName = state.result.displayName,
+                    preferredMediaStoreUri = state.exportedMediaStoreUri,
+                )?.let { intent ->
+                    context.startActivity(intent)
+                }
+            },
+            hasCaptionsFile = state.result.srtFilePath?.let { File(it).exists() } == true,
+            onSaveSrtToDownloads = { viewModel.saveCaptionsToDownloads(state.result, asVtt = false) },
+            onSaveVttToDownloads = { viewModel.saveCaptionsToDownloads(state.result, asVtt = true) },
+            onShareSrt = {
+                viewModel.createShareCaptionsIntent(state.result, asVtt = false)?.let { intent ->
+                    context.startActivity(intent)
+                }
+            },
+            onShareVtt = {
+                viewModel.createShareCaptionsIntent(state.result, asVtt = true)?.let { intent ->
+                    context.startActivity(intent)
+                }
+            },
+            onShareVideoAndSrtBundle = {
+                viewModel.createShareVideoAndCaptionsBundleIntent(
+                    result = state.result,
+                    preferredVideoMediaStoreUri = state.exportedMediaStoreUri,
+                )?.let { intent ->
+                    context.startActivity(intent)
+                }
+            },
+            onCopyPlainTranscript = {
+                val transcript = viewModel.readPlainTranscript(state.result)
+                if (transcript != null) {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    clipboard?.setPrimaryClip(ClipData.newPlainText("Transcript", transcript))
+                    viewModel.notifyMessage("Copied transcript to clipboard")
+                } else {
+                    viewModel.notifyMessage("Transcript unavailable")
+                }
+            },
+            onTweakAndReassemble = if (state.sceneIds.isNotEmpty()) {
+                {
+                    viewModel.reopenAssemblyFromCompleted(
+                        sceneTitle = state.result.sceneTitle,
+                        sceneIds = state.sceneIds,
+                    )
+                }
             } else {
-                viewModel.notifyMessage("Transcript unavailable")
-            }
-        },
-        onTweakAndReassemble = if (state.sceneIds.isNotEmpty()) {
-            {
-                viewModel.reopenAssemblyFromCompleted(
-                    sceneTitle = state.result.sceneTitle,
-                    sceneIds = state.sceneIds,
-                )
-            }
-        } else {
-            null
-        },
-        onDeleteVideo = if (state.sceneIds.isNotEmpty()) {
-            { viewModel.deleteAssembledVideo(state.sceneIds) }
-        } else {
-            null
-        },
-        onOpenProPaywall = {
-            viewModel.logAssemblyPaywallShown(PaywallSource.EXPORT_MILESTONE)
-            showMilestonePaywall = true
-        },
-        onDismissMilestoneNudge = { viewModel.dismissExportMilestoneNudge() },
-    )
+                null
+            },
+            onDeleteVideo = if (state.sceneIds.isNotEmpty()) {
+                { viewModel.deleteAssembledVideo(state.sceneIds) }
+            } else {
+                null
+            },
+            onOpenProPaywall = {
+                viewModel.logAssemblyPaywallShown(PaywallSource.EXPORT_MILESTONE)
+                showMilestonePaywall = true
+            },
+            onDismissMilestoneNudge = { viewModel.dismissExportMilestoneNudge() },
+        )
+
+        ScenesMessageHost(
+            viewModel = viewModel,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 96.dp),
+        )
+    }
 
     if (showMilestonePaywall) {
         StudioPaywallSheet(
             billingState = billingState,
             headline = "Upgrade Your Studio Workflow",
-            subtitle = "Save even more time on every video with burned-in captions, Studio color & audio polish, Projects, and Google Drive sync.",
+            subtitle = "Save even more time on every video with burned-in captions, Studio color & audio polish, and Projects.",
             onPurchaseOffer = { activity, offer ->
                 viewModel.launchStudioPurchase(activity, offer, source = PaywallSource.EXPORT_MILESTONE)
             },
@@ -490,14 +500,13 @@ private fun AssembledVideoPlayerContent(
                                             .size(18.dp),
                                     )
                                     Text(
-                                        text = "Nice wrap — save even more time on your next video with Burned-in Captions, Studio Color & Audio Polish, Projects, and Google Drive sync.",
+                                        text = "Nice wrap — save even more time on your next video with Burned-in Captions, Studio Color & Audio Polish, and Projects.",
                                         color = Color(0xFFE5EAF2),
                                         style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.weight(1f),
                                     )
                                     IconButton(
                                         onClick = onDismissMilestoneNudge,
-                                        modifier = Modifier.size(36.dp),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Close,
@@ -604,11 +613,11 @@ private fun AssembledVideoPlayerContent(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Subtitles,
-                                    contentDescription = "Open Assembly Studio to enable captions",
+                                    contentDescription = "Add captions to this video",
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(4.dp))
-                                Text("Add .SRT", maxLines = 1)
+                                Text("Captions", maxLines = 1)
                             }
                         }
                     }
@@ -644,14 +653,14 @@ private fun AssembledVideoPlayerContent(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Export Captions File",
+                            text = "Captions",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
                         val cueLabel = if (result.captionCount > 0) {
-                            "${result.captionCount} timed cues · script-accurate for 3rd-party editors"
+                            "${result.captionCount} captions, matched to your script"
                         } else {
-                            "Script-accurate timed captions for 3rd-party editors"
+                            "Matched to your script"
                         }
                         Text(
                             text = cueLabel,
@@ -664,8 +673,8 @@ private fun AssembledVideoPlayerContent(
                 // Save to public Downloads/VideoCrew so CapCut, YouTube Studio, Chrome & Files see it immediately
                 CaptionExportActionCard(
                     icon = Icons.Default.Download,
-                    title = "Save .SRT to Downloads",
-                    subtitle = "Best for CapCut, Premiere Pro, DaVinci Resolve, YouTube & LinkedIn",
+                    title = "Save captions (.srt)",
+                    subtitle = "For YouTube, LinkedIn, CapCut and most editors. Goes to your Downloads.",
                     onClick = {
                         showCaptionsExportSheet = false
                         onSaveSrtToDownloads()
@@ -673,8 +682,8 @@ private fun AssembledVideoPlayerContent(
                 )
                 CaptionExportActionCard(
                     icon = Icons.Default.Download,
-                    title = "Save .VTT to Downloads",
-                    subtitle = "WebVTT format for YouTube, Vimeo & browser-based editors",
+                    title = "Save web captions (.vtt)",
+                    subtitle = "For websites and Vimeo. Goes to your Downloads.",
                     onClick = {
                         showCaptionsExportSheet = false
                         onSaveVttToDownloads()
@@ -682,8 +691,8 @@ private fun AssembledVideoPlayerContent(
                 )
                 CaptionExportActionCard(
                     icon = Icons.Default.FolderZip,
-                    title = "Share Video + .SRT together",
-                    subtitle = "Sends both files side-by-side (LocalSend, Quick Share, Drive)",
+                    title = "Share video with captions",
+                    subtitle = "Sends the video and the .srt file together",
                     highlighted = true,
                     onClick = {
                         showCaptionsExportSheet = false
@@ -736,7 +745,7 @@ private fun AssembledVideoPlayerContent(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Copy plain transcript (for descriptions & posts)")
+                    Text("Copy the words as text")
                 }
             }
         }

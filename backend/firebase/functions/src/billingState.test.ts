@@ -2,8 +2,11 @@ import { describe, it } from "node:test";
 import * as assert from "node:assert/strict";
 import {
   classifyRtdn,
+  normalizeReviewCode,
   PlayPurchaseRecord,
   resolveEntitlementFromRecords,
+  REVIEW_ACCESS_WINDOW_MS,
+  reviewAccessRecord,
   subscriptionStateGrantsAccess,
 } from "./billingState";
 
@@ -13,6 +16,19 @@ const day = 24 * 60 * 60 * 1000;
 function rec(p: Partial<PlayPurchaseRecord>): PlayPurchaseRecord {
   return { productId: "x", tier: "FREE", state: "ACTIVE", expiryEpochMs: null, updatedAtEpochMs: now, ...p };
 }
+
+describe("review access", () => {
+  it("normalises typed codes and rejects non-strings", () => {
+    assert.equal(normalizeReviewCode(" abcd-efgh 1234 "), "ABCDEFGH1234");
+    assert.equal(normalizeReviewCode(undefined), "");
+  });
+
+  it("grants Pro until the window ends", () => {
+    const r = reviewAccessRecord(now);
+    assert.equal(resolveEntitlementFromRecords([r], now).tier, "STUDIO");
+    assert.equal(resolveEntitlementFromRecords([r], now + REVIEW_ACCESS_WINDOW_MS).tier, "FREE");
+  });
+});
 
 describe("entitlement from purchase records", () => {
   it("is FREE with no purchases", () => {

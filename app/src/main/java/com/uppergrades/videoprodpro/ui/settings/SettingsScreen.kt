@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,15 +30,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -58,12 +56,10 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -73,6 +69,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,6 +87,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.uppergrades.videoprodpro.BuildConfig
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
+import com.uppergrades.videoprodpro.billing.ReviewCodeResult
 import com.uppergrades.videoprodpro.billing.SubscriptionTier
 import com.uppergrades.videoprodpro.data.BuiltInScriptVoices
 import com.uppergrades.videoprodpro.data.ScriptVoice
@@ -100,12 +98,18 @@ import com.uppergrades.videoprodpro.domain.NanoModelAvailability
 import com.uppergrades.videoprodpro.analytics.PaywallSource
 import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
+import com.uppergrades.videoprodpro.ui.components.StudioIndeterminateProgressBar
+import com.uppergrades.videoprodpro.ui.components.StudioProgressBar
+import com.uppergrades.videoprodpro.ui.components.StudioSlider
 import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
-import java.text.DateFormat
-import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import androidx.compose.ui.focus.onFocusChanged
+import com.uppergrades.videoprodpro.ui.components.DiscardChangesDialog
+
+/** Taps on the version number that open the app-store review code box. */
+private const val REVIEW_CODE_TAPS = 7
 
 private enum class SettingsCategory(val label: String) {
     ALL("All"),
@@ -153,14 +157,75 @@ fun SettingsScreen(
         onDeleteCustomVoice = viewModel::deleteCustomScriptVoice,
         onPurchaseOffer = viewModel::launchPurchase,
         onRestorePurchases = viewModel::restorePurchases,
+        onRedeemReviewCode = viewModel::redeemReviewCode,
         onClearBillingMessages = viewModel::clearBillingMessages,
         onLogPaywallShown = viewModel::logPaywallShown,
         onRefreshNanoStatus = viewModel::refreshNanoStatus,
         onDownloadNanoModel = viewModel::downloadNanoModel,
-        onDriveFolderNameChange = viewModel::updateDriveFolderName,
-        onDisconnectDrive = viewModel::disconnectGoogleDrive,
         onDebugProPreviewChange = viewModel::updateDebugProPreviewEnabled,
         onResetDefaults = viewModel::resetToDefaults,
+    )
+}
+
+/** Lets an app-store reviewer open Pro with the code from the Play Console sign-in details. */
+@Composable
+private fun ReviewCodeDialog(
+    onRedeem: (String, (ReviewCodeResult) -> Unit) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var code by remember { mutableStateOf("") }
+    var checking by remember { mutableStateOf(false) }
+    var granted by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (granted) "Pro is on" else "App review access") },
+        text = {
+            if (granted) {
+                Text("Every Pro feature is unlocked on this device for 30 days.")
+            } else {
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = {
+                        code = it
+                        problem = null
+                    },
+                    label = { Text("Review code") },
+                    singleLine = true,
+                    enabled = !checking,
+                    isError = problem != null,
+                    supportingText = problem?.let { message -> { Text(message) } },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            if (granted) {
+                TextButton(onClick = onDismiss) { Text("Done") }
+            } else {
+                TextButton(
+                    enabled = !checking && code.isNotBlank(),
+                    onClick = {
+                        checking = true
+                        onRedeem(code) { result ->
+                            checking = false
+                            when (result) {
+                                is ReviewCodeResult.Granted -> granted = true
+                                ReviewCodeResult.WrongCode -> problem = "That code isn't right."
+                                ReviewCodeResult.Unavailable ->
+                                    problem = "Couldn't check the code. Check you're online and try again."
+                            }
+                        }
+                    },
+                ) {
+                    Text(if (checking) "Checking…" else "Unlock")
+                }
+            }
+        },
+        dismissButton = {
+            if (!granted) TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
     )
 }
 
@@ -193,12 +258,11 @@ fun SettingsScreenContent(
     onDeleteCustomVoice: (String) -> Unit = {},
     onPurchaseOffer: (Activity, PlanOffer) -> Unit = { _, _ -> },
     onRestorePurchases: () -> Unit = {},
+    onRedeemReviewCode: (String, (ReviewCodeResult) -> Unit) -> Unit = { _, _ -> },
     onClearBillingMessages: () -> Unit = {},
     onLogPaywallShown: (PaywallSource) -> Unit = {},
     onRefreshNanoStatus: () -> Unit = {},
     onDownloadNanoModel: () -> Unit = {},
-    onDriveFolderNameChange: (String) -> Unit = {},
-    onDisconnectDrive: () -> Unit = {},
     onDebugProPreviewChange: (Boolean) -> Unit = {},
     onResetDefaults: () -> Unit,
 ) {
@@ -207,17 +271,9 @@ fun SettingsScreenContent(
     var editingVoice by remember { mutableStateOf<ScriptVoice?>(null) }
     var creatingNewVoice by remember { mutableStateOf(false) }
     val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
-    val hasDriveProAccess = ProTrialPolicy.canAccessGoogleDriveSync(
-        entitlement = billingState.entitlement,
-        settings = settings,
-        isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
-    )
-    var driveFolderDraft by remember { mutableStateOf(settings.driveFolderName) }
-    LaunchedEffect(settings.driveFolderName) {
-        if (driveFolderDraft != settings.driveFolderName) {
-            driveFolderDraft = settings.driveFolderName
-        }
-    }
+    var showConfirmReset by remember { mutableStateOf(false) }
+    var versionTaps by remember { mutableIntStateOf(0) }
+    var showReviewCode by remember { mutableStateOf(false) }
     var wpmText by remember { mutableStateOf(settings.targetWordsPerMinute.toString()) }
     var cutSecText by remember {
         mutableStateOf(String.format(Locale.US, "%.1f", settings.targetSecondsPerCut))
@@ -257,7 +313,7 @@ fun SettingsScreenContent(
                     }
                 },
                 actions = {
-                    TextButton(onClick = onResetDefaults) {
+                    TextButton(onClick = { showConfirmReset = true }) {
                         Icon(
                             imageVector = Icons.Default.RestartAlt,
                             contentDescription = null,
@@ -391,9 +447,9 @@ fun SettingsScreenContent(
 
                     Text(
                         text = if (billingState.entitlement.hasStudioSubscription) {
-                            "Managed Cloud AI scripting (200 scripts/month), Auto-Direct and Script Voices are active — no API key needed."
+                            "AI scripts (200 a month), shot directions and script voices are all active."
                         } else {
-                            "Turn rough notes into directed multi-shot scripts, Auto-Direct shots, and rewrite with Script Voices (200 scripts/month, 7-day free trial). Filming, assembly and captions stay free and unlimited."
+                            "Turn rough notes into ready-to-film scripts, with shot directions and your own script voices (200 scripts a month, 7-day free trial). Filming, the teleprompter and exports without a watermark stay free."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -544,7 +600,7 @@ fun SettingsScreenContent(
                             }
                         }
 
-                        Slider(
+                        StudioSlider(
                             value = settings.targetWordsPerMinute.toFloat(),
                             onValueChange = { value ->
                                 val stepped = ((value / 5f).roundToInt() * 5)
@@ -640,7 +696,7 @@ fun SettingsScreenContent(
                             }
                         }
 
-                        Slider(
+                        StudioSlider(
                             value = settings.targetSecondsPerCut,
                             onValueChange = { value ->
                                 val stepped = ((value * 2f).roundToInt() / 2f)
@@ -699,12 +755,12 @@ fun SettingsScreenContent(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Sync Teleprompter Speed to WPM",
+                                text = "Scroll at my speaking pace",
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Auto-paces script scrolling to match your Target WPM (override anytime with the speed slider)",
+                                text = "Matches the teleprompter to your words per minute. You can still change it with the speed slider.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -761,7 +817,7 @@ fun SettingsScreenContent(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 }
-                                Slider(
+                                StudioSlider(
                                     value = settings.silenceStopSeconds,
                                     onValueChange = { value ->
                                         val stepped = ((value * 5f).roundToInt() / 5f).coerceIn(
@@ -846,7 +902,7 @@ fun SettingsScreenContent(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        Slider(
+                        StudioSlider(
                             value = settings.directionDisplaySeconds,
                             onValueChange = onDirectionDurationChange,
                             valueRange = 1.5f..6.0f,
@@ -865,7 +921,7 @@ fun SettingsScreenContent(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        Slider(
+                        StudioSlider(
                             value = settings.fontSizeSp,
                             onValueChange = onFontSizeChange,
                             valueRange = 18f..52f,
@@ -884,7 +940,7 @@ fun SettingsScreenContent(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
-                        Slider(
+                        StudioSlider(
                             value = settings.overlayOpacity,
                             onValueChange = onOverlayOpacityChange,
                             valueRange = 0.15f..0.80f,
@@ -1135,14 +1191,18 @@ fun SettingsScreenContent(
                 )
             }
 
-            LaunchedEffect(settings.geminiApiKey) {
-                if (apiKeyDraft != settings.geminiApiKey) {
+            // Saved values only replace what's in a text box while nobody is typing in it. Otherwise a
+            // slow save could undo the latest letters, or refill a box that was cleared on purpose.
+            var isApiKeyFocused by remember { mutableStateOf(false) }
+            var isEndpointFocused by remember { mutableStateOf(false) }
+            LaunchedEffect(settings.geminiApiKey, isApiKeyFocused) {
+                if (!isApiKeyFocused) {
                     apiKeyDraft = settings.geminiApiKey
                 }
             }
 
-            LaunchedEffect(settings.managedAiEndpointUrl) {
-                if (endpointDraft != settings.managedAiEndpointUrl) {
+            LaunchedEffect(settings.managedAiEndpointUrl, isEndpointFocused) {
+                if (!isEndpointFocused) {
                     endpointDraft = settings.managedAiEndpointUrl
                 }
             }
@@ -1171,12 +1231,12 @@ fun SettingsScreenContent(
                         )
                         Column {
                             Text(
-                                text = "AI Scripting Engine",
+                                text = "AI for scripts",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "Managed Cloud AI, On-Device Gemini Nano, or Optional BYOK",
+                                text = "Choose where your scripts are written",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1186,7 +1246,7 @@ fun SettingsScreenContent(
                     // Engine preference chips
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Preferred Engine",
+                            text = "Write scripts with",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -1197,9 +1257,9 @@ fun SettingsScreenContent(
                             listOf(
                                 TeleprompterSettings.AI_ENGINE_AUTO to "Auto (Best)",
                                 TeleprompterSettings.AI_ENGINE_MANAGED_CLOUD to "VideoCrew Cloud AI",
-                                TeleprompterSettings.AI_ENGINE_ON_DEVICE to "On-Device Nano",
-                                TeleprompterSettings.AI_ENGINE_CLOUD to "BYOK Gemini",
-                                TeleprompterSettings.AI_ENGINE_OFFLINE to "Offline Director",
+                                TeleprompterSettings.AI_ENGINE_ON_DEVICE to "AI on this phone",
+                                TeleprompterSettings.AI_ENGINE_CLOUD to "My own Gemini key",
+                                TeleprompterSettings.AI_ENGINE_OFFLINE to "Templates (no AI)",
                             ).forEach { (mode, label) ->
                                 FilterChip(
                                     selected = settings.aiEngineMode == mode,
@@ -1223,9 +1283,9 @@ fun SettingsScreenContent(
                                 ) {
                                     Text(
                                         text = if (settings.geminiApiKey.isNotBlank()) {
-                                            "Gemini Nano isn’t supported on this device, so On-Device mode falls back to offline templates instead of using your Cloud API key."
+                                            "This phone can’t run AI by itself, so you’ll get basic templates instead of AI scripts."
                                         } else {
-                                            "Gemini Nano isn’t supported on this device. Switch to Auto (Best) for Managed Cloud AI or add a personal Gemini API key below."
+                                            "This phone can’t run AI by itself, so you’ll get basic templates. Switch to Auto (Best) to use VideoCrew Cloud AI."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onErrorContainer,
@@ -1259,7 +1319,7 @@ fun SettingsScreenContent(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Gemini Nano (On-Device)",
+                                        text = "AI on this phone (Gemini Nano)",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                     )
@@ -1276,7 +1336,7 @@ fun SettingsScreenContent(
                                 IconButton(onClick = onRefreshNanoStatus) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
-                                        contentDescription = "Refresh Gemini Nano status",
+                                        contentDescription = "Check again",
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
@@ -1293,14 +1353,14 @@ fun SettingsScreenContent(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Download Gemini Nano Model")
+                                    Text("Download AI to this phone")
                                 }
                             }
 
                             when (val dl = nanoDownloadState) {
                                 is NanoDownloadState.Downloading -> {
                                     if (dl.totalBytes > 0L) {
-                                        LinearProgressIndicator(
+                                        StudioProgressBar(
                                             progress = { dl.progressFraction },
                                             modifier = Modifier.fillMaxWidth(),
                                         )
@@ -1310,9 +1370,9 @@ fun SettingsScreenContent(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     } else {
-                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        StudioIndeterminateProgressBar(modifier = Modifier.fillMaxWidth())
                                         Text(
-                                            text = "Downloading Gemini Nano…",
+                                            text = "Downloading AI to this phone…",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -1355,15 +1415,15 @@ fun SettingsScreenContent(
                                 )
                                 Column {
                                     Text(
-                                        text = "Advanced: Bring Your Own API Key",
+                                        text = "Advanced: use your own Gemini key",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     Text(
                                         text = if (settings.geminiApiKey.isNotBlank()) {
-                                            "Personal Gemini key configured"
+                                            "Your key is saved"
                                         } else {
-                                            "Optional for power users & custom endpoints"
+                                            "Optional. Most people don't need this."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1382,7 +1442,7 @@ fun SettingsScreenContent(
 
                         if (showAdvancedByok) {
                             Text(
-                                text = "Most creators use VideoCrew Pro with zero setup. Power users can optionally supply their own Google AI Studio Gemini key below.",
+                                text = "VideoCrew Pro works without this. If you have your own Gemini key from Google AI Studio, add it here.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -1392,7 +1452,7 @@ fun SettingsScreenContent(
                                     apiKeyDraft = value
                                     onGeminiApiKeyChange(value)
                                 },
-                                label = { Text("Gemini API Key (Optional BYOK)") },
+                                label = { Text("Gemini key") },
                                 placeholder = { Text("AQ.… or AIza…") },
                                 singleLine = true,
                                 visualTransformation = if (showApiKey) {
@@ -1412,7 +1472,9 @@ fun SettingsScreenContent(
                                         )
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { isApiKeyFocused = it.isFocused },
                             )
 
                             FlowRow(
@@ -1438,10 +1500,12 @@ fun SettingsScreenContent(
                                     endpointDraft = value
                                     onManagedAiEndpointUrlChange(value)
                                 },
-                                label = { Text("Managed Cloud Proxy URL (Optional Override)") },
+                                label = { Text("Custom AI server address (optional)") },
                                 placeholder = { Text("https://…-generateScript.a.run.app") },
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { isEndpointFocused = it.isFocused },
                             )
                         }
                     }
@@ -1449,8 +1513,10 @@ fun SettingsScreenContent(
             }
             }
 
-            // Section 3.5: Google Drive Script Sync (Pro)
-            if (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.CLOUD) {
+            // Section 3.5: Test builds only
+            if (BuildConfig.ALLOW_PRO_PREVIEW &&
+                (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.CLOUD)
+            ) {
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface,
@@ -1468,142 +1534,22 @@ fun SettingsScreenContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (settings.driveConnected) {
-                                    Icons.Default.CloudDone
-                                } else {
-                                    Icons.Default.CloudDownload
-                                },
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Debug: Simulate Pro Unlock",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Google Drive Scripts",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                text = "Test builds only — toggle to test Pro features without Play Billing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (hasDriveProAccess) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (!hasDriveProAccess) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(12.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Text(
-                                    text = "Pro",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (hasDriveProAccess) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Scan a folder and its subfolders in Google Drive for .md, .txt, Google Docs, and .zip scripts, then import them from the Scenes screen.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    if (!hasDriveProAccess) {
-                        FilledTonalButton(
-                            onClick = {
-                                onLogPaywallShown(PaywallSource.LOCKED_BUTTON)
-                                showPaywallSheet = true
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Unlock Google Drive Sync with Pro")
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = driveFolderDraft,
-                            onValueChange = { value ->
-                                driveFolderDraft = value
-                                onDriveFolderNameChange(value)
-                            },
-                            label = { Text("Google Drive folder name") },
-                            placeholder = { Text(TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME) },
-                            leadingIcon = {
-                                Icon(Icons.Default.Folder, contentDescription = null)
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                        Switch(
+                            checked = settings.debugProPreviewEnabled,
+                            onCheckedChange = onDebugProPreviewChange,
                         )
-
-                        val syncStatusLine = when {
-                            settings.driveConnected && settings.driveLastSyncEpochMs > 0L -> {
-                                val formatted = DateFormat.getDateTimeInstance(
-                                    DateFormat.MEDIUM,
-                                    DateFormat.SHORT,
-                                ).format(Date(settings.driveLastSyncEpochMs))
-                                "Connected · Last synced $formatted"
-                            }
-                            settings.driveConnected -> "Connected · Open Import from Google Drive on Scenes to scan"
-                            else -> "Not connected yet · Use Import from Google Drive on the Scenes screen"
-                        }
-                        Text(
-                            text = syncStatusLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-
-                        if (settings.driveConnected) {
-                            OutlinedButton(onClick = onDisconnectDrive) {
-                                Text("Disconnect Google Drive")
-                            }
-                        }
-                    }
-
-                    if (BuildConfig.ALLOW_PRO_PREVIEW) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Debug: Simulate Pro Unlock",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "Test builds only — toggle to test Pro features like Google Drive sync without Play Billing.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = settings.debugProPreviewEnabled,
-                                onCheckedChange = onDebugProPreviewChange,
-                            )
-                        }
                     }
                 }
             }
@@ -1632,6 +1578,18 @@ fun SettingsScreenContent(
                         text = "VideoCrew v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                versionTaps++
+                                if (versionTaps >= REVIEW_CODE_TAPS) {
+                                    versionTaps = 0
+                                    showReviewCode = true
+                                }
+                            }
+                            .padding(vertical = 12.dp),
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1712,6 +1670,28 @@ fun SettingsScreenContent(
         )
     }
 
+    if (showReviewCode) {
+        ReviewCodeDialog(
+            onRedeem = onRedeemReviewCode,
+            onDismiss = { showReviewCode = false },
+        )
+    }
+
+    if (showConfirmReset) {
+        DiscardChangesDialog(
+            title = "Reset all settings?",
+            message = "Every setting goes back to how it started. This also " +
+                "removes your own Gemini key if you added one. Your scenes and videos stay as they are.",
+            discardLabel = "Reset",
+            keepLabel = "Keep my settings",
+            onDiscard = {
+                showConfirmReset = false
+                onResetDefaults()
+            },
+            onKeep = { showConfirmReset = false },
+        )
+    }
+
     if (showPaywallSheet) {
         StudioPaywallSheet(
             billingState = billingState,
@@ -1744,9 +1724,24 @@ private fun ScriptVoiceEditorDialog(
         mutableStateOf(initialVoice?.pacing ?: VoicePacing.CONVERSATIONAL)
     }
     var setAsDefault by remember(initialVoice, isDefault) { mutableStateOf(isDefault) }
+    var showConfirmDiscard by remember { mutableStateOf(false) }
+    var showConfirmReset by remember { mutableStateOf(false) }
+    var showConfirmDelete by remember { mutableStateOf(false) }
+
+    val hasUnsavedChanges = name != initialVoice?.name.orEmpty() ||
+        shortSummary != initialVoice?.shortSummary.orEmpty() ||
+        stylePrompt != initialVoice?.stylePrompt.orEmpty() ||
+        wordsToAvoid != initialVoice?.wordsToAvoid.orEmpty() ||
+        samplePhrase != initialVoice?.samplePhrase.orEmpty() ||
+        pacing != (initialVoice?.pacing ?: VoicePacing.CONVERSATIONAL) ||
+        setAsDefault != isDefault
+
+    fun requestClose() {
+        if (hasUnsavedChanges) showConfirmDiscard = true else onDismiss()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { requestClose() },
         title = {
             Text(
                 text = if (initialVoice == null) "New Script Voice" else "Edit Script Voice",
@@ -1841,8 +1836,8 @@ private fun ScriptVoiceEditorDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Start,
                     ) {
-                        onResetBuiltIn?.let { reset ->
-                            TextButton(onClick = reset) {
+                        if (onResetBuiltIn != null) {
+                            TextButton(onClick = { showConfirmReset = true }) {
                                 Icon(
                                     imageVector = Icons.Default.RestartAlt,
                                     contentDescription = null,
@@ -1852,8 +1847,8 @@ private fun ScriptVoiceEditorDialog(
                                 Text("Reset to default")
                             }
                         }
-                        onDeleteCustom?.let { delete ->
-                            TextButton(onClick = delete) {
+                        if (onDeleteCustom != null) {
+                            TextButton(onClick = { showConfirmDelete = true }) {
                                 Icon(
                                     imageVector = Icons.Default.Delete,
                                     contentDescription = null,
@@ -1891,11 +1886,53 @@ private fun ScriptVoiceEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = { requestClose() }) {
                 Text("Cancel")
             }
         },
     )
+
+    if (showConfirmDiscard) {
+        DiscardChangesDialog(
+            title = "Discard your changes?",
+            message = "What you've written for this voice hasn't been saved.",
+            discardLabel = "Discard",
+            keepLabel = "Keep editing",
+            onDiscard = {
+                showConfirmDiscard = false
+                onDismiss()
+            },
+            onKeep = { showConfirmDiscard = false },
+        )
+    }
+
+    if (showConfirmReset && onResetBuiltIn != null) {
+        DiscardChangesDialog(
+            title = "Reset this voice?",
+            message = "Your changes to it will be replaced by the original.",
+            discardLabel = "Reset",
+            keepLabel = "Keep my version",
+            onDiscard = {
+                showConfirmReset = false
+                onResetBuiltIn()
+            },
+            onKeep = { showConfirmReset = false },
+        )
+    }
+
+    if (showConfirmDelete && onDeleteCustom != null) {
+        DiscardChangesDialog(
+            title = "Delete this voice?",
+            message = "You can't undo this. Scripts you've already written stay as they are.",
+            discardLabel = "Delete",
+            keepLabel = "Keep it",
+            onDiscard = {
+                showConfirmDelete = false
+                onDeleteCustom()
+            },
+            onKeep = { showConfirmDelete = false },
+        )
+    }
 }
 
 @Preview(showBackground = true, widthDp = 412, heightDp = 915)

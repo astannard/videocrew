@@ -87,11 +87,8 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RangeSlider
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -147,6 +144,9 @@ import com.uppergrades.videoprodpro.domain.ShotColorCorrection
 import com.uppergrades.videoprodpro.domain.SkinToneColorLut
 import com.uppergrades.videoprodpro.domain.VideoColorGrade
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
+import com.uppergrades.videoprodpro.ui.components.StudioProgressBar
+import com.uppergrades.videoprodpro.ui.components.StudioRangeSlider
+import com.uppergrades.videoprodpro.ui.components.StudioSlider
 import com.uppergrades.videoprodpro.ui.takes.formatDuration
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
@@ -158,6 +158,9 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import com.uppergrades.videoprodpro.ui.components.DiscardChangesDialog
 
 /**
  * Global lightweight overlay host mounted once inside `VideoProdProNavHost` to show the
@@ -184,6 +187,7 @@ fun SceneAssemblyOverlayHost(
         }
     }
 
+    var showConfirmStop by remember { mutableStateOf(false) }
     val percent = (state.progressFraction.coerceIn(0f, 1f) * 100f).toInt()
     // Count the estimate down between progress updates (the slow matting step reports rarely).
     // The shown finish time only ever moves earlier, so the countdown never jumps up.
@@ -229,7 +233,7 @@ fun SceneAssemblyOverlayHost(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                LinearProgressIndicator(
+                StudioProgressBar(
                     progress = { state.progressFraction.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -296,11 +300,25 @@ fun SceneAssemblyOverlayHost(
             }
         },
         dismissButton = {
-            TextButton(onClick = { viewModel.cancelAssembly() }) {
-                Text("Cancel")
+            TextButton(onClick = { showConfirmStop = true }) {
+                Text("Stop")
             }
         },
     )
+
+    if (showConfirmStop) {
+        DiscardChangesDialog(
+            title = "Stop making this video?",
+            message = "You'll have to start it again from the beginning. Your takes are safe.",
+            discardLabel = "Stop",
+            keepLabel = "Keep going",
+            onDiscard = {
+                showConfirmStop = false
+                viewModel.cancelAssembly()
+            },
+            onKeep = { showConfirmStop = false },
+        )
+    }
 }
 
 @Composable
@@ -313,6 +331,20 @@ internal fun MinimizedAssemblyStatusBar(
 
     when (val state = assemblyUiState) {
         is SceneAssemblyUiState.InProgress -> {
+            var showConfirmStop by remember { mutableStateOf(false) }
+            if (showConfirmStop) {
+                DiscardChangesDialog(
+                    title = "Stop making this video?",
+                    message = "You'll have to start it again from the beginning. Your takes are safe.",
+                    discardLabel = "Stop",
+                    keepLabel = "Keep going",
+                    onDiscard = {
+                        showConfirmStop = false
+                        viewModel.cancelAssembly()
+                    },
+                    onKeep = { showConfirmStop = false },
+                )
+            }
             val percent = (state.progressFraction.coerceIn(0f, 1f) * 100f).toInt()
             Box(
                 modifier = Modifier
@@ -370,18 +402,17 @@ internal fun MinimizedAssemblyStatusBar(
                                 )
                             }
                             IconButton(
-                                onClick = { viewModel.cancelAssembly() },
-                                modifier = Modifier.size(34.dp),
+                                onClick = { showConfirmStop = true },
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
-                                    contentDescription = "Cancel assembly",
+                                    contentDescription = "Stop making this video",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
-                        LinearProgressIndicator(
+                        StudioProgressBar(
                             progress = { state.progressFraction.coerceIn(0f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -453,7 +484,6 @@ internal fun MinimizedAssemblyStatusBar(
                         }
                         IconButton(
                             onClick = { viewModel.dismissAssembledVideo() },
-                            modifier = Modifier.size(34.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
@@ -530,79 +560,89 @@ fun AssemblyStudioScreen(
 
     val state = activeState ?: return
 
-    AssemblyStudioContent(
-        state = state,
-        hasStudioPolishPro = hasStudioPolishPro,
-        intros = intros,
-        outros = outros,
-        musicTracks = musicTracks,
-        onToggleGlobalAutoCrop = { viewModel.toggleGlobalAutoCrop() },
-        onUpdateCutTightness = { viewModel.updateAssemblyCutTightness(it) },
-        onToggleMatchColorAcrossShots = { viewModel.toggleMatchColorAcrossShots() },
-        onUpdateSkinRedness = { viewModel.updateAssemblySkinRedness(it) },
-        onUpdateWarmth = { viewModel.updateAssemblyWarmth(it) },
-        onResetColorGrade = { viewModel.resetAssemblyColorGrade() },
-        onUpdateShotTrim = { id, startMs, endMs ->
-            viewModel.updateShotCustomTrim(id, startMs, endMs)
-        },
-        onResetShotTrim = { viewModel.resetShotTrimToAuto(it) },
-        onSelectPreviewShot = { viewModel.selectAssemblyPreviewShot(it) },
-        onSelectIntro = { viewModel.selectAssemblyIntro(it) },
-        onImportIntro = { viewModel.importIntroUri(it) },
-        onDeleteIntro = { viewModel.deleteIntro(it) },
-        onSelectOutro = { viewModel.selectAssemblyOutro(it) },
-        onImportOutro = { viewModel.importOutroUri(it) },
-        onDeleteOutro = { viewModel.deleteOutro(it) },
-        onSelectMusic = { viewModel.selectAssemblyMusic(it) },
-        onImportMusic = { viewModel.importMusicUri(it) },
-        onDeleteMusic = { viewModel.deleteMusic(it) },
-        onUpdateMusicVolume = { viewModel.updateAssemblyMusicVolume(it) },
-        onToggleMatchAudioLoudness = { viewModel.toggleMatchAudioLoudness() },
-        onToggleWindFilter = { viewModel.toggleWindFilter() },
-        onToggleVoiceIsolation = { viewModel.toggleVoiceIsolation() },
-        onToggleQuietLeadIn = { viewModel.toggleQuietLeadIn() },
-        onUpdateCaptionExportMode = { viewModel.updateCaptionExportMode(it) },
-        onUpdateCaptionStyle = { viewModel.updateCaptionStyle(it) },
-        onUpdateCaptionPosition = { viewModel.updateCaptionPosition(it) },
-        onToggleHookTitle = { viewModel.toggleHookTitle() },
-        onUpdateHookTitleText = { viewModel.updateHookTitleText(it) },
-        onUpdateHookTitleColor = { viewModel.updateHookTitleColor(it) },
-        onEditHookTitle = { viewModel.editHookTitle(it) },
-        onUpdateHookTitleStyle = { viewModel.updateHookTitleStyle(it) },
-        onUpdateHookTitleLayoutMode = { viewModel.updateHookTitleLayoutMode(it) },
-        onUpdateHookTitlePosition = { viewModel.updateHookTitlePosition(it) },
-        onSelectDetectedHorizonLine = { viewModel.selectDetectedHorizonLine(it) },
-        onUpdateHookTitleHorizonY = { viewModel.updateHookTitleHorizonY(it) },
-        onUpdateHookTitleHorizonTilt = { viewModel.updateHookTitleHorizonTilt(it) },
-        onUpdateHookTitleHorizonPerspectiveYaw = { viewModel.updateHookTitleHorizonPerspectiveYaw(it) },
-        onUpdateHookTitleHorizonLine = { y, tilt -> viewModel.updateHookTitleHorizonLine(y, tilt) },
-        onToggleHookTitleClipBehindHorizon = { viewModel.toggleHookTitleClipBehindHorizon() },
-        onUpdateHookTitleDuration = { viewModel.updateHookTitleDuration(it) },
-        onSelectHookTitleWalkOutExit = { viewModel.selectHookTitleWalkOutExit() },
-        onUpdateHookTitleWalkOutTriggerMs = { viewModel.updateHookTitleWalkOutTriggerMs(it) },
-        onUpdateHookTitleFontSizeScale = { viewModel.updateHookTitleFontSizeScale(it) },
-        onApplyHookTitlePreset = { viewModel.applyHookTitlePreset(it) },
-        onToggleHookTitleBehindPerson = { viewModel.toggleHookTitleBehindPerson() },
-        onToggleHookTitleCastSubjectShadow = { viewModel.toggleHookTitleCastSubjectShadow() },
-        onToggleHookTitleMatchRoomLighting = { viewModel.toggleHookTitleMatchRoomLighting() },
-        onUpdateHookTitleEntranceTransition = { viewModel.updateHookTitleEntranceTransition(it) },
-        onUpdateHookTitleExitTransition = { viewModel.updateHookTitleExitTransition(it) },
-        onToggleHookTitleDropMotionBlur = { viewModel.toggleHookTitleDropMotionBlur() },
-        onToggleHookTitleSoundFx = { viewModel.toggleHookTitleSoundFx() },
-        onToggleShotIncluded = { viewModel.toggleShotIncluded(it) },
-        onToggleShotPreserveSilence = { viewModel.toggleShotPreserveSilence(it) },
-        onDismiss = { viewModel.dismissAssemblyOptions() },
-        onConfirm = { triggerAssemblyWithBackgroundNotificationCheck(stripProPolishForFreeExport = false) },
-        onConfirmFreeStandardCut = {
-            triggerAssemblyWithBackgroundNotificationCheck(stripProPolishForFreeExport = true)
-        },
-        onDismissProExportPrompt = { viewModel.dismissProPolishExportPrompt() },
-        onStartProTrialFromExport = {
-            viewModel.dismissProPolishExportPrompt()
-            viewModel.logAssemblyPaywallShown(PaywallSource.ASSEMBLY_EXPORT)
-            showExportPaywall = true
-        },
-    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        AssemblyStudioContent(
+            state = state,
+            hasStudioPolishPro = hasStudioPolishPro,
+            intros = intros,
+            outros = outros,
+            musicTracks = musicTracks,
+            onToggleGlobalAutoCrop = { viewModel.toggleGlobalAutoCrop() },
+            onUpdateCutTightness = { viewModel.updateAssemblyCutTightness(it) },
+            onToggleMatchColorAcrossShots = { viewModel.toggleMatchColorAcrossShots() },
+            onUpdateSkinRedness = { viewModel.updateAssemblySkinRedness(it) },
+            onUpdateWarmth = { viewModel.updateAssemblyWarmth(it) },
+            onResetColorGrade = { viewModel.resetAssemblyColorGrade() },
+            onUpdateShotTrim = { id, startMs, endMs ->
+                viewModel.updateShotCustomTrim(id, startMs, endMs)
+            },
+            onResetShotTrim = { viewModel.resetShotTrimToAuto(it) },
+            onSelectPreviewShot = { viewModel.selectAssemblyPreviewShot(it) },
+            onSelectIntro = { viewModel.selectAssemblyIntro(it) },
+            onImportIntro = { viewModel.importIntroUri(it) },
+            onDeleteIntro = { viewModel.deleteIntro(it) },
+            onSelectOutro = { viewModel.selectAssemblyOutro(it) },
+            onImportOutro = { viewModel.importOutroUri(it) },
+            onDeleteOutro = { viewModel.deleteOutro(it) },
+            onSelectMusic = { viewModel.selectAssemblyMusic(it) },
+            onImportMusic = { viewModel.importMusicUri(it) },
+            onDeleteMusic = { viewModel.deleteMusic(it) },
+            onUpdateMusicVolume = { viewModel.updateAssemblyMusicVolume(it) },
+            onToggleMatchAudioLoudness = { viewModel.toggleMatchAudioLoudness() },
+            onToggleWindFilter = { viewModel.toggleWindFilter() },
+            onToggleVoiceIsolation = { viewModel.toggleVoiceIsolation() },
+            onToggleQuietLeadIn = { viewModel.toggleQuietLeadIn() },
+            onUpdateCaptionExportMode = { viewModel.updateCaptionExportMode(it) },
+            onUpdateCaptionStyle = { viewModel.updateCaptionStyle(it) },
+            onUpdateCaptionPosition = { viewModel.updateCaptionPosition(it) },
+            onToggleHookTitle = { viewModel.toggleHookTitle() },
+            onUpdateHookTitleText = { viewModel.updateHookTitleText(it) },
+            onUpdateHookTitleColor = { viewModel.updateHookTitleColor(it) },
+            onEditHookTitle = { viewModel.editHookTitle(it) },
+            onUpdateHookTitleStyle = { viewModel.updateHookTitleStyle(it) },
+            onUpdateHookTitleLayoutMode = { viewModel.updateHookTitleLayoutMode(it) },
+            onUpdateHookTitlePosition = { viewModel.updateHookTitlePosition(it) },
+            onSelectDetectedHorizonLine = { viewModel.selectDetectedHorizonLine(it) },
+            onUpdateHookTitleHorizonY = { viewModel.updateHookTitleHorizonY(it) },
+            onUpdateHookTitleHorizonTilt = { viewModel.updateHookTitleHorizonTilt(it) },
+            onUpdateHookTitleHorizonPerspectiveYaw = { viewModel.updateHookTitleHorizonPerspectiveYaw(it) },
+            onUpdateHookTitleHorizonLine = { y, tilt -> viewModel.updateHookTitleHorizonLine(y, tilt) },
+            onToggleHookTitleClipBehindHorizon = { viewModel.toggleHookTitleClipBehindHorizon() },
+            onUpdateHookTitleDuration = { viewModel.updateHookTitleDuration(it) },
+            onSelectHookTitleWalkOutExit = { viewModel.selectHookTitleWalkOutExit() },
+            onUpdateHookTitleWalkOutTriggerMs = { viewModel.updateHookTitleWalkOutTriggerMs(it) },
+            onUpdateHookTitleFontSizeScale = { viewModel.updateHookTitleFontSizeScale(it) },
+            onApplyHookTitlePreset = { viewModel.applyHookTitlePreset(it) },
+            onToggleHookTitleBehindPerson = { viewModel.toggleHookTitleBehindPerson() },
+            onToggleHookTitleCastSubjectShadow = { viewModel.toggleHookTitleCastSubjectShadow() },
+            onToggleHookTitleMatchRoomLighting = { viewModel.toggleHookTitleMatchRoomLighting() },
+            onUpdateHookTitleEntranceTransition = { viewModel.updateHookTitleEntranceTransition(it) },
+            onUpdateHookTitleExitTransition = { viewModel.updateHookTitleExitTransition(it) },
+            onToggleHookTitleDropMotionBlur = { viewModel.toggleHookTitleDropMotionBlur() },
+            onToggleHookTitleSoundFx = { viewModel.toggleHookTitleSoundFx() },
+            onToggleShotIncluded = { viewModel.toggleShotIncluded(it) },
+            onToggleShotPreserveSilence = { viewModel.toggleShotPreserveSilence(it) },
+            onDismiss = { viewModel.dismissAssemblyOptions() },
+            onConfirm = { triggerAssemblyWithBackgroundNotificationCheck(stripProPolishForFreeExport = false) },
+            onConfirmFreeStandardCut = {
+                triggerAssemblyWithBackgroundNotificationCheck(stripProPolishForFreeExport = true)
+            },
+            onDismissProExportPrompt = { viewModel.dismissProPolishExportPrompt() },
+            onStartProTrialFromExport = {
+                viewModel.dismissProPolishExportPrompt()
+                viewModel.logAssemblyPaywallShown(PaywallSource.ASSEMBLY_EXPORT)
+                showExportPaywall = true
+            },
+        )
+
+        ScenesMessageHost(
+            viewModel = viewModel,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 88.dp),
+        )
+    }
 
     if (showExportPaywall) {
         StudioPaywallSheet(
@@ -617,6 +657,22 @@ fun AssemblyStudioScreen(
             onDismiss = { showExportPaywall = false },
         )
     }
+}
+
+/**
+ * Shows [ScenesViewModel.messages] on full-screen routes that have no Scaffold of their own.
+ * Without this, "saved" and "failed" messages sent while one of them is open are never seen.
+ */
+@Composable
+internal fun ScenesMessageHost(
+    viewModel: ScenesViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { snackbarHostState.showSnackbar(it) }
+    }
+    SnackbarHost(hostState = snackbarHostState, modifier = modifier)
 }
 
 @Composable
@@ -1072,7 +1128,7 @@ private fun AssemblyStudioContent(
                     } else {
                         IconButton(
                             onClick = onDismiss,
-                            modifier = Modifier.size(if (isHeaderCompact) 36.dp else 40.dp),
+                            modifier = Modifier.size(if (isHeaderCompact) 40.dp else 48.dp),
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Close")
                         }
@@ -1572,7 +1628,7 @@ private fun AssemblyStudioContent(
                                         )
                                     }
                                 }
-                                RangeSlider(
+                                StudioRangeSlider(
                                     value = startMs.toFloat().coerceIn(0f, totalDurF)..endMs.toFloat().coerceIn(0f, totalDurF),
                                     onValueChange = { range ->
                                         val newStart = range.start.toLong()
@@ -1918,7 +1974,7 @@ private fun AssemblyStudioContent(
                                         fontWeight = FontWeight.Bold,
                                     )
                                 }
-                                Slider(
+                                StudioSlider(
                                     value = state.musicVolume,
                                     onValueChange = onUpdateMusicVolume,
                                     valueRange = 0.05f..0.60f,
@@ -2886,7 +2942,7 @@ private fun AssemblyStudioPreview() {
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    RangeSlider(
+                    StudioRangeSlider(
                         value = 0.04f..0.94f,
                         onValueChange = {},
                         modifier = Modifier
@@ -2935,7 +2991,7 @@ private fun AssemblyStudioPreview() {
                                 Text("Skin Redness Reduction", style = MaterialTheme.typography.labelSmall)
                                 Text("24%", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
                             }
-                            Slider(value = 0.24f, onValueChange = {}, modifier = Modifier.height(24.dp))
+                            StudioSlider(value = 0.24f, onValueChange = {}, modifier = Modifier.height(24.dp))
                         }
                     }
 
@@ -3298,7 +3354,7 @@ private fun PreviewLiveAdjustDock(
                                 ) {
                                     Text("Up", style = MaterialTheme.typography.labelSmall)
                                 }
-                                Slider(
+                                StudioSlider(
                                     value = hookTitle.resolvedHorizonLineYFraction,
                                     onValueChange = onUpdateHorizonY,
                                     valueRange = HookTitleConfig.MIN_HORIZON_Y_FRACTION..HookTitleConfig.MAX_HORIZON_Y_FRACTION,
@@ -3326,7 +3382,7 @@ private fun PreviewLiveAdjustDock(
                                 ) {
                                     Text("-0.5°", style = MaterialTheme.typography.labelSmall)
                                 }
-                                Slider(
+                                StudioSlider(
                                     value = tilt,
                                     onValueChange = onUpdateHorizonTilt,
                                     valueRange = HookTitleConfig.MIN_HORIZON_TILT_DEG..HookTitleConfig.MAX_HORIZON_TILT_DEG,
@@ -3354,7 +3410,7 @@ private fun PreviewLiveAdjustDock(
                                 ) {
                                     Text("-5°", style = MaterialTheme.typography.labelSmall)
                                 }
-                                Slider(
+                                StudioSlider(
                                     value = perspYaw,
                                     onValueChange = onUpdateHorizonPerspectiveYaw,
                                     valueRange = HookTitleConfig.MIN_HORIZON_PERSPECTIVE_YAW_DEG..HookTitleConfig.MAX_HORIZON_PERSPECTIVE_YAW_DEG,
@@ -3410,7 +3466,7 @@ private fun PreviewLiveAdjustDock(
                         ) {
                             Text("−10%", style = MaterialTheme.typography.labelSmall)
                         }
-                        Slider(
+                        StudioSlider(
                             value = hookTitle.fontSizeScale.coerceIn(
                                 HookTitleConfig.MIN_FONT_SIZE_SCALE,
                                 HookTitleConfig.MAX_FONT_SIZE_SCALE,
@@ -3455,7 +3511,7 @@ private fun PreviewLiveAdjustDock(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    Slider(
+                    StudioSlider(
                         value = activeTriggerMs.toFloat(),
                         onValueChange = { onUpdateWalkOutTriggerMs(it.roundToInt().toLong()) },
                         valueRange = 1_000f..maxTriggerMs.toFloat().coerceAtLeast(1_500f),
@@ -3482,7 +3538,7 @@ private fun PreviewLiveAdjustDock(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    Slider(
+                    StudioSlider(
                         value = skinRednessReduction,
                         onValueChange = onUpdateSkinRedness,
                         valueRange = 0f..1f,
@@ -3515,7 +3571,7 @@ private fun PreviewLiveAdjustDock(
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
-                    Slider(
+                    StudioSlider(
                         value = warmth,
                         onValueChange = onUpdateWarmth,
                         valueRange = -1f..1f,

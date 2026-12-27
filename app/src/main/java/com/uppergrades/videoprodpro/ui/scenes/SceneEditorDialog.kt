@@ -1,50 +1,50 @@
 package com.uppergrades.videoprodpro.ui.scenes
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,16 +56,21 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.uppergrades.videoprodpro.data.TeleprompterSettings
 import com.uppergrades.videoprodpro.domain.AiScriptAction
 import com.uppergrades.videoprodpro.domain.HookVariation
 import com.uppergrades.videoprodpro.domain.ShotScriptBlocks
 import com.uppergrades.videoprodpro.domain.ShotSplitMergeHelper
 import com.uppergrades.videoprodpro.domain.TransitionVarietyChecker
+import com.uppergrades.videoprodpro.ui.components.DiscardChangesDialog
+import com.uppergrades.videoprodpro.ui.components.StudioActionButton
+import com.uppergrades.videoprodpro.ui.components.studioFieldColors
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 
@@ -105,6 +110,7 @@ fun SceneEditorDialog(
     onMergeWithPrevious: ((currentRawScript: String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSave: (title: String, rawScript: String) -> Unit,
+    snackbarHostState: SnackbarHostState? = null,
 ) {
     var title by remember(editorSessionKey, initialTitle) { mutableStateOf(initialTitle) }
     var scriptField by remember(editorSessionKey, initialScript) {
@@ -122,6 +128,10 @@ fun SceneEditorDialog(
     var suggestedHooks by remember(editorSessionKey) { mutableStateOf<List<HookVariation>>(emptyList()) }
     var showVisualPreview by remember(editorSessionKey) { mutableStateOf(false) }
     var showConfirmMergeTakes by remember(editorSessionKey) { mutableStateOf(false) }
+    var showAiSheet by remember(editorSessionKey) { mutableStateOf(false) }
+    var showCueMenu by remember(editorSessionKey) { mutableStateOf(false) }
+    var showMoreCues by remember(editorSessionKey) { mutableStateOf(false) }
+    var showConfirmDiscard by remember(editorSessionKey) { mutableStateOf(false) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
@@ -185,6 +195,7 @@ fun SceneEditorDialog(
         keyboardController?.hide()
         focusManager.clearFocus()
         suggestedHooks = emptyList()
+        showAiSheet = false
         val snapshotBefore = script
         onAiCustomEdit(trimmed, title, script) { updated ->
             previousScriptBeforeAiEdit = snapshotBefore
@@ -193,519 +204,385 @@ fun SceneEditorDialog(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        // Let the dialog shrink above the keyboard (and stay clear of the system bars) so the
-        // bottom of the script editor isn't hidden while typing.
-        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
-        properties = DialogProperties(decorFitsSystemWindows = false),
-        title = { Text(dialogTitle) },
-        text = {
+    fun runAiAction(action: AiScriptAction) {
+        if (isAiBusy || onAiEnhance == null) return
+        keyboardController?.hide()
+        focusManager.clearFocus()
+        suggestedHooks = emptyList()
+        showAiSheet = false
+        val snapshotBefore = script
+        onAiEnhance(
+            action,
+            title,
+            script,
+            { updated ->
+                previousScriptBeforeAiEdit = snapshotBefore
+                setScriptText(updated)
+                if (action == AiScriptAction.AUTO_DIRECT_SHOTS) {
+                    showVisualPreview = true
+                }
+            },
+            { hooks ->
+                suggestedHooks = hooks
+                showAiSheet = hooks.isNotEmpty()
+            },
+        )
+    }
+
+    fun useHook(hook: HookVariation) {
+        val blocksNow = editorBlocks
+        if (blocksNow != null) {
+            val firstText = blocksNow.first { it is EditorBlock.Text } as EditorBlock.Text
+            val joined = listOf(hook.text, firstText.value.text.trim())
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+            editorBlocks = blocksNow.map {
+                if (it.id == firstText.id) firstText.copy(value = TextFieldValue(joined)) else it
+            }
+        } else {
+            setScriptText(if (script.isBlank()) hook.text else "${hook.text}\n\n$script")
+        }
+        suggestedHooks = emptyList()
+        showAiSheet = false
+    }
+
+    fun addCue(markup: String, atStart: Boolean = false) {
+        val blocksNow = editorBlocks
+        when {
+            blocksNow != null -> editorBlocks = blocksNow.insertCue(markup, focusedTextId, atStart)
+            atStart -> setScriptText("$markup\n$script")
+            else -> insertAtCaret("\n$markup\n")
+        }
+    }
+
+    val hasUnsavedChanges = title != initialTitle || script != initialScript
+    fun requestClose() {
+        if (hasUnsavedChanges) showConfirmDiscard = true else onDismiss()
+    }
+
+    val isShowingPreview = editorBlocks == null && showVisualPreview && script.isNotBlank()
+    val canUseAi = onAiEnhance != null || onAiCustomEdit != null
+
+    Dialog(
+        onDismissRequest = { requestClose() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.fillMaxSize(),
+        ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
             ) {
-                if (!shotStatusBanner.isNullOrBlank()) {
-                    Surface(
-                        color = StudioTertiary.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.45f)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(onClick = { requestClose() }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close editor")
+                    }
+                    Text(
+                        text = dialogTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { onSave(title, script) },
+                        enabled = title.isNotBlank() || script.isNotBlank(),
                     ) {
-                        Text(
-                            text = shotStatusBanner,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = StudioTertiary,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        )
+                        Text("Save")
                     }
                 }
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Scene Title (used for saved video name)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (onAiEnhance != null || onAiCustomEdit != null) {
-                    if (!hasProAccess) {
+
+                // Script first: nothing but the name and any short status sits above it.
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (!shotStatusBanner.isNullOrBlank()) {
                         Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f),
-                            border = BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onRequestProUpgrade() },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "AI Auto-Direct & Edit · Pro",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = "Split shots manually below for free, or upgrade to VideoCrew Pro to auto-split into directed shots, polish, and edit with AI.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                            color = StudioTertiary.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Text(
-                                            text = if (isAiBusy) "AI editing…" else "AI Edit & Enhance",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                        if (isAiBusy) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(14.dp),
-                                                strokeWidth = 2.dp,
-                                            )
-                                        }
-                                    }
-                                    if (previousScriptBeforeAiEdit != null) {
-                                        TextButton(
-                                            onClick = {
-                                                setScriptText(previousScriptBeforeAiEdit ?: script)
-                                                previousScriptBeforeAiEdit = null
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Undo,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Spacer(Modifier.width(3.dp))
-                                            Text("Undo AI", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
-                                if (!activeVoiceName.isNullOrBlank()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.RecordVoiceOver,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            text = "Scene voice: $activeVoiceName",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                if (onAiEnhance != null) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        listOf(
-                                            AiScriptAction.AUTO_DIRECT_SHOTS to "Auto-Direct Shots",
-                                            AiScriptAction.GENERATE_HOOKS to "3 Hooks",
-                                            AiScriptAction.TIGHTEN_TO_DURATION to "Tighten",
-                                            AiScriptAction.POLISH_DELIVERY to "Polish Flow",
-                                        ).forEach { (action, chipLabel) ->
-                                            AssistChip(
-                                                enabled = !isAiBusy,
-                                                onClick = {
-                                                    keyboardController?.hide()
-                                                    focusManager.clearFocus()
-                                                    suggestedHooks = emptyList()
-                                                    val snapshotBefore = script
-                                                    onAiEnhance(
-                                                        action,
-                                                        title,
-                                                        script,
-                                                        { updated ->
-                                                            previousScriptBeforeAiEdit = snapshotBefore
-                                                            setScriptText(updated)
-                                                            if (action == AiScriptAction.AUTO_DIRECT_SHOTS) {
-                                                                showVisualPreview = true
-                                                            }
-                                                        },
-                                                        { hooks -> suggestedHooks = hooks },
-                                                    )
-                                                },
-                                                label = { Text(chipLabel) },
-                                            )
-                                        }
-                                    }
-                                }
-                                if (onAiCustomEdit != null) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        OutlinedTextField(
-                                            value = customAiInstruction,
-                                            onValueChange = { customAiInstruction = it },
-                                            placeholder = { Text("Ask AI to edit (e.g. punchier hook…)") },
-                                            singleLine = true,
-                                            enabled = !isAiBusy,
-                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                            keyboardActions = KeyboardActions(onSend = { submitCustomAiEdit() }),
-                                            textStyle = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        FilledTonalIconButton(
-                                            onClick = { submitCustomAiEdit() },
-                                            enabled = !isAiBusy && customAiInstruction.isNotBlank() && script.isNotBlank(),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = "Apply AI edit",
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                                if (suggestedHooks.isNotEmpty()) {
-                                    Text(
-                                        text = "Tap a hook to insert at the start:",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    suggestedHooks.forEach { hook ->
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                            ),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    val blocksNow = editorBlocks
-                                                    if (blocksNow != null) {
-                                                        val firstText = blocksNow.first { it is EditorBlock.Text } as EditorBlock.Text
-                                                        val joined = listOf(hook.text, firstText.value.text.trim()).filter { it.isNotBlank() }.joinToString("\n\n")
-                                                        editorBlocks = blocksNow.map {
-                                                            if (it.id == firstText.id) firstText.copy(value = TextFieldValue(joined)) else it
-                                                        }
-                                                    } else {
-                                                        setScriptText(
-                                                            if (script.isBlank()) hook.text else "${hook.text}\n\n$script",
-                                                        )
-                                                    }
-                                                    suggestedHooks = emptyList()
-                                                },
-                                        ) {
-                                            Column(modifier = Modifier.padding(8.dp)) {
-                                                Text(
-                                                    text = hook.style,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                                Text(
-                                                    text = hook.text,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                            Text(
+                                text = shotStatusBanner,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = StudioTertiary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            )
                         }
                     }
-                }
-
-                // Non-destructive Transition Variety check for multi-shot manual edits
-                val editorVarietyReport = remember(script, settings.targetWordsPerMinute) {
-                    if (script.contains("<shot", ignoreCase = true)) {
-                        TransitionVarietyChecker.check(
-                            vpml = script,
-                            targetWpm = settings.targetWordsPerMinute,
-                        )
-                    } else {
-                        null
-                    }
-                }
-                if (editorVarietyReport != null && editorVarietyReport.counts.totalBoundaries > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (editorVarietyReport.isPassing) {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                        } else {
-                            DirectionStartAmber.copy(alpha = 0.14f)
-                        },
-                        border = if (editorVarietyReport.isPassing) {
-                            null
-                        } else {
-                            BorderStroke(1.dp, DirectionStartAmber.copy(alpha = 0.55f))
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                    if (isAiBusy) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("AI is working on your script…", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    } else if (previousScriptBeforeAiEdit != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = editorVarietyReport.counts.formatBadge(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.Medium,
+                                text = "AI changed your script",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
                             )
-                            if (!editorVarietyReport.isPassing) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        text = "${editorVarietyReport.violations.size} variety ${if (editorVarietyReport.violations.size == 1) "issue" else "issues"}: ${editorVarietyReport.violations.first().message}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            setScriptText(
-                                                TransitionVarietyChecker.rewrite(
-                                                    vpml = script,
-                                                    targetWpm = settings.targetWordsPerMinute,
-                                                ).rewrittenVpml,
-                                            )
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    ) {
-                                        Text("Fix Variety", fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
+                            TextButton(
+                                onClick = {
+                                    setScriptText(previousScriptBeforeAiEdit ?: script)
+                                    previousScriptBeforeAiEdit = null
+                                },
+                            ) {
+                                Text("Undo")
                             }
                         }
                     }
-                }
 
-                // Edit vs Visual Preview toggle (raw multi-shot markup only)
-                if (editorBlocks == null && script.isNotBlank()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !showVisualPreview,
-                            onClick = { showVisualPreview = false },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = { Text("Edit Markup") },
-                        )
-                        FilterChip(
-                            selected = showVisualPreview,
-                            onClick = {
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                                showVisualPreview = true
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Visibility,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = { Text("Visual Pills") },
+                    LabelledField("Name (also used for the saved video)") {
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = studioFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                }
 
-                if (editorBlocks == null && showVisualPreview && script.isNotBlank()) {
-                    VisualVpmlPreview(
-                        rawVpml = script,
-                        settings = settings,
-                    )
-                } else {
-                    if (onSplitShot != null || (canMergeWithPrevious && onMergeWithPrevious != null)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (onSplitShot != null) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            keyboardController?.hide()
-                                            onSplitShot(title, script, caretIndex)
-                                        },
-                                        enabled = !isAiBusy && canSplitHere,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ContentCut,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Split Shot", maxLines = 1)
-                                    }
-                                }
-                                if (canMergeWithPrevious && onMergeWithPrevious != null) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            keyboardController?.hide()
-                                            if (currentShotTakeCount > 0) {
-                                                showConfirmMergeTakes = true
-                                            } else {
-                                                onMergeWithPrevious(script)
-                                            }
-                                        },
-                                        enabled = !isAiBusy,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.MergeType,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Merge Shot", maxLines = 1)
-                                    }
-                                }
-                            }
-                            if (onSplitShot != null && !canSplitHere && script.isNotBlank()) {
-                                Text(
-                                    text = "Tap into the text where you want to split into a new shot",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                    // Edit or preview (multi-shot script code only)
+                    if (editorBlocks == null && script.isNotBlank()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StudioActionButton(
+                                label = "Edit text",
+                                onClick = { showVisualPreview = false },
+                                isSelected = !showVisualPreview,
+                            )
+                            StudioActionButton(
+                                label = "Preview",
+                                onClick = {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    showVisualPreview = true
+                                },
+                                isSelected = showVisualPreview,
+                            )
                         }
                     }
 
                     val blocksForEditor = editorBlocks
-                    if (blocksForEditor != null) {
-                        ShotBlockEditor(
-                            blocks = blocksForEditor,
-                            onBlocksChange = { editorBlocks = it },
-                            focusedTextId = focusedTextId,
-                            onFocusText = { focusedTextId = it },
-                            enabled = !isAiBusy,
+                    if (isShowingPreview) {
+                        VisualVpmlPreview(
+                            rawVpml = script,
+                            settings = settings,
                         )
                     } else {
-                        Text(
-                            text = "Quick filming cues (tap to insert)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            AssistChip(
-                                onClick = {
-                                    setScriptText("<dir when=\"start\" tone=\"confident\">Look into lens</dir>\n$script")
-                                },
-                                label = { Text("+ Stage Note") },
-                            )
-                            AssistChip(
-                                onClick = {
-                                    insertAtCaret("\n<punch-in to=\"1.5x\" />\n")
-                                },
-                                label = { Text("+ Auto Zoom 1.5x") },
-                            )
-                            AssistChip(
-                                onClick = {
-                                    insertAtCaret("\n<look-off dir=\"left\" />\n")
-                                },
-                                label = { Text("+ Look Left") },
-                            )
-                            AssistChip(
-                                onClick = {
-                                    insertAtCaret("\n<hold sec=\"0.5\" end=\"true\" />")
-                                },
-                                label = { Text("+ End Pause 0.5s") },
+                        LabelledField("What you'll say") {
+                            if (blocksForEditor != null) {
+                                ShotBlockEditor(
+                                    blocks = blocksForEditor,
+                                    onBlocksChange = { editorBlocks = it },
+                                    onFocusText = { focusedTextId = it },
+                                    enabled = !isAiBusy,
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = scriptField,
+                                    onValueChange = { scriptField = it },
+                                    supportingText = {
+                                        Text("Words inside <tags> are filming cues and aren't read aloud.")
+                                    },
+                                    enabled = !isAiBusy,
+                                    minLines = 8,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = studioFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        if (onSplitShot != null && !canSplitHere && script.isNotBlank()) {
+                            Text(
+                                text = "To split this shot, tap where the new one should start, then Split here.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        OutlinedTextField(
-                            value = scriptField,
-                            onValueChange = { scriptField = it },
-                            label = { Text("Spoken Script & Filming Cues") },
-                            supportingText = {
-                                Text("Words inside <tags> show as filming cues and aren't read aloud.")
-                            },
-                            placeholder = {
-                                Text(
-                                    "Type what you'll say on camera...\nTap a cue above to add a stage note, auto-zoom, or pause.",
+                    }
+
+                    val editorVarietyReport = remember(script, settings.targetWordsPerMinute) {
+                        if (script.contains("<shot", ignoreCase = true)) {
+                            TransitionVarietyChecker.check(
+                                vpml = script,
+                                targetWpm = settings.targetWordsPerMinute,
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                    if (editorVarietyReport != null &&
+                        editorVarietyReport.counts.totalBoundaries > 0 &&
+                        !editorVarietyReport.isPassing
+                    ) {
+                        ScriptNotice(
+                            message = editorVarietyReport.violations.firstOrNull()?.message
+                                ?: "Some camera moves repeat.",
+                            actionLabel = "Fix",
+                            onAction = {
+                                setScriptText(
+                                    TransitionVarietyChecker.rewrite(
+                                        vpml = script,
+                                        targetWpm = settings.targetWordsPerMinute,
+                                    ).rewrittenVpml,
                                 )
                             },
-                            minLines = 7,
-                            maxLines = 14,
-                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    if (canMergeWithPrevious && onMergeWithPrevious != null) {
+                        StudioActionButton(
+                            label = "Merge into ${previousShotLabel ?: "previous shot"}",
+                            icon = Icons.AutoMirrored.Filled.MergeType,
+                            enabled = !isAiBusy,
+                            onClick = {
+                                keyboardController?.hide()
+                                if (currentShotTakeCount > 0) {
+                                    showConfirmMergeTakes = true
+                                } else {
+                                    onMergeWithPrevious(script)
+                                }
+                            },
                         )
                     }
                 }
+
+                snackbarHostState?.let { SnackbarHost(it) }
+
+                // Tools stay just above the keyboard
+                HorizontalDivider()
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            StudioActionButton(
+                                label = "Add cue",
+                                onClick = { showCueMenu = true },
+                                enabled = !isAiBusy && !isShowingPreview,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            DropdownMenu(
+                                expanded = showCueMenu,
+                                onDismissRequest = { showCueMenu = false },
+                            ) {
+                                quickCues.forEach { cue ->
+                                    DropdownMenuItem(
+                                        text = { Text(cue.label) },
+                                        onClick = {
+                                            showCueMenu = false
+                                            addCue(cue.markup, cue.atStart)
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("More camera moves…") },
+                                    onClick = {
+                                        showCueMenu = false
+                                        showMoreCues = true
+                                    },
+                                )
+                            }
+                        }
+                        if (onSplitShot != null) {
+                            StudioActionButton(
+                                label = "Split here",
+                                onClick = {
+                                    keyboardController?.hide()
+                                    onSplitShot(title, script, caretIndex)
+                                },
+                                enabled = !isAiBusy && canSplitHere && !isShowingPreview,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (canUseAi) {
+                            StudioActionButton(
+                                label = "Ask AI",
+                                icon = if (hasProAccess) null else Icons.Default.Lock,
+                                onClick = {
+                                    keyboardController?.hide()
+                                    if (hasProAccess) showAiSheet = true else onRequestProUpgrade()
+                                },
+                                enabled = !isAiBusy,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSave(title, script) },
-                enabled = title.isNotBlank() || script.isNotBlank(),
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
+        }
+
+        if (showAiSheet) {
+            EditorAiSheet(
+                activeVoiceName = activeVoiceName,
+                showActions = onAiEnhance != null,
+                showCustomEdit = onAiCustomEdit != null,
+                canSubmitCustomEdit = customAiInstruction.isNotBlank() && script.isNotBlank(),
+                instruction = customAiInstruction,
+                onInstructionChange = { customAiInstruction = it },
+                onSubmitCustomEdit = { submitCustomAiEdit() },
+                onAction = { runAiAction(it) },
+                hooks = suggestedHooks,
+                onUseHook = { useHook(it) },
+                onDismiss = { showAiSheet = false },
+            )
+        }
+
+        if (showMoreCues) {
+            MoreCuesDialog(
+                onPick = { markup ->
+                    addCue(markup)
+                    showMoreCues = false
+                },
+                onDismiss = { showMoreCues = false },
+            )
+        }
+
+        if (showConfirmDiscard) {
+            DiscardChangesDialog(
+                title = "Discard your changes?",
+                message = "Your edits to this script haven't been saved.",
+                discardLabel = "Discard",
+                keepLabel = "Keep editing",
+                onDiscard = {
+                    showConfirmDiscard = false
+                    onDismiss()
+                },
+                onKeep = { showConfirmDiscard = false },
+            )
+        }
+    }
 
     if (showConfirmMergeTakes && onMergeWithPrevious != null) {
         val targetLabel = previousShotLabel ?: "the previous shot"
@@ -735,6 +612,201 @@ fun SceneEditorDialog(
                 }
             },
         )
+    }
+}
+
+/** Label that stays above its box, so an empty box still says what it is for. */
+@Composable
+internal fun LabelledField(
+    label: String,
+    content: @Composable () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        content()
+    }
+}
+
+/** Amber message with an optional action beside it. */
+@Composable
+internal fun ScriptNotice(
+    message: String,
+    detail: String? = null,
+    actionLabel: String? = null,
+    onAction: () -> Unit = {},
+) {
+    Surface(
+        color = DirectionStartAmber.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 48.dp)
+                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = DirectionStartAmber,
+                )
+                if (!detail.isNullOrBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (actionLabel != null) {
+                TextButton(onClick = onAction) {
+                    Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+/** Text box and send button for telling the AI what to change. */
+@Composable
+internal fun AiInstructionRow(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    canSend: Boolean,
+    onSend: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = { Text(placeholder) },
+            maxLines = 4,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+            keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+            shape = RoundedCornerShape(12.dp),
+            colors = studioFieldColors(MaterialTheme.colorScheme.background),
+            modifier = Modifier.weight(1f),
+        )
+        FilledIconButton(
+            onClick = onSend,
+            enabled = canSend,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Send,
+                contentDescription = "Send to AI",
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/** One suggested opening line. */
+@Composable
+internal fun HookOption(
+    hook: HookVariation,
+    actionLabel: String,
+    onUse: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)) {
+            Text(
+                text = hook.style,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(text = hook.text, style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = onUse) {
+                Text(actionLabel, style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun EditorAiSheet(
+    activeVoiceName: String?,
+    showActions: Boolean,
+    showCustomEdit: Boolean,
+    canSubmitCustomEdit: Boolean,
+    instruction: String,
+    onInstructionChange: (String) -> Unit,
+    onSubmitCustomEdit: () -> Unit,
+    onAction: (AiScriptAction) -> Unit,
+    hooks: List<HookVariation>,
+    onUseHook: (HookVariation) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("Ask AI", style = MaterialTheme.typography.titleLarge)
+            if (!activeVoiceName.isNullOrBlank()) {
+                Text(
+                    text = "Writes in your scene's voice: $activeVoiceName",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (hooks.isNotEmpty()) {
+                hooks.forEach { hook ->
+                    HookOption(hook = hook, actionLabel = "Use this opening", onUse = { onUseHook(hook) })
+                }
+            } else {
+                if (showActions) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            AiScriptAction.AUTO_DIRECT_SHOTS to "Split into directed shots",
+                            AiScriptAction.GENERATE_HOOKS to "Suggest 3 openings",
+                            AiScriptAction.TIGHTEN_TO_DURATION to "Make it shorter",
+                            AiScriptAction.POLISH_DELIVERY to "Make it flow",
+                        ).forEach { (action, label) ->
+                            StudioActionButton(label = label, onClick = { onAction(action) })
+                        }
+                    }
+                }
+                if (showCustomEdit) {
+                    AiInstructionRow(
+                        value = instruction,
+                        onValueChange = onInstructionChange,
+                        placeholder = "Tell AI what to change",
+                        canSend = canSubmitCustomEdit,
+                        onSend = onSubmitCustomEdit,
+                    )
+                }
+            }
+        }
     }
 }
 

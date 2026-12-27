@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
@@ -68,6 +67,10 @@ import com.uppergrades.videoprodpro.data.OutroClip
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.data.ScriptVoice
 import com.uppergrades.videoprodpro.data.VideoProject
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import com.uppergrades.videoprodpro.ui.components.DiscardChangesDialog
 
 internal fun parseProjectAccentColor(hex: String?, fallback: Color): Color {
     val cleaned = hex?.trim()?.removePrefix("#").orEmpty()
@@ -104,7 +107,6 @@ fun ProjectsBottomSheet(
     ) -> Unit,
     onUpdateProject: (VideoProject) -> Unit,
     onDeleteProject: (projectId: String, deleteScenes: Boolean) -> Unit,
-    onSyncProjectDrive: (VideoProject) -> Unit,
     onRequestProUpgrade: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -154,7 +156,7 @@ fun ProjectsBottomSheet(
                             fontWeight = FontWeight.Bold,
                         )
                         Text(
-                            text = "Separate brands, intros, outros & Drive folders",
+                            text = "Keep each brand's intros, music and voices separate",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -193,7 +195,7 @@ fun ProjectsBottomSheet(
                             )
                         }
                         Text(
-                            text = "Create separate workspaces (e.g. uppergrades.com & videocrew.app) with per-project intros, outros, music, Script Voices, and Google Drive subfolder sync.",
+                            text = "Create separate workspaces (e.g. uppergrades.com & videocrew.app) with per-project intros, outros, music, and Script Voices.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -260,10 +262,6 @@ fun ProjectsBottomSheet(
                             } else {
                                 editingProject = project
                             }
-                        },
-                        onSyncDrive = {
-                            onDismiss()
-                            onSyncProjectDrive(project)
                         },
                         onDelete = if (!project.isDefaultProject && hasProjectsProAccess) {
                             { projectPendingDelete = project }
@@ -399,9 +397,9 @@ private fun ProjectCardRow(
     musicName: String?,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
-    onSyncDrive: () -> Unit,
     onDelete: (() -> Unit)?,
 ) {
+    var showMenu by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = if (isSelected) {
@@ -464,11 +462,8 @@ private fun ProjectCardRow(
                             }
                         }
                     }
-                    val driveNote = project.driveFolderName?.takeIf { it.isNotBlank() }
-                        ?.let { " · Drive: $it" }
-                        .orEmpty()
                     Text(
-                        text = "$sceneCount ${if (sceneCount == 1) "scene" else "scenes"} · $filmedCount filmed$driveNote",
+                        text = "$sceneCount ${if (sceneCount == 1) "scene" else "scenes"} · $filmedCount filmed",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -491,28 +486,42 @@ private fun ProjectCardRow(
                             modifier = Modifier.size(20.dp),
                         )
                     }
-                    IconButton(onClick = onSyncDrive, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.CloudDownload,
-                            contentDescription = "Sync from Google Drive",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit project defaults",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    if (onDelete != null) {
-                        IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
                             Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Delete project",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp),
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Options for ${project.name}",
                             )
+                        }
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Edit project") },
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    onEdit()
+                                },
+                            )
+                            if (onDelete != null) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Delete project", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        onDelete()
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -580,9 +589,8 @@ fun ProjectEditorDialog(
     var accentHex by remember(initialProject) {
         mutableStateOf(initialProject?.accentColorHex ?: VideoProject.DEFAULT_ACCENT_HEX)
     }
-    var driveFolderName by remember(initialProject) {
-        mutableStateOf(initialProject?.driveFolderName.orEmpty())
-    }
+    // Google Drive import isn't offered at the moment. Any folder saved earlier is left as it was.
+    val driveFolderName = initialProject?.driveFolderName.orEmpty()
     var selectedVoiceId by remember(initialProject) {
         mutableStateOf(initialProject?.defaultVoiceId)
     }
@@ -596,9 +604,22 @@ fun ProjectEditorDialog(
         mutableStateOf(initialProject?.defaultMusicId)
     }
     val isDefault = initialProject?.isDefaultProject == true
+    var showConfirmDiscard by remember { mutableStateOf(false) }
+
+    val hasUnsavedChanges = name != initialProject?.name.orEmpty() ||
+        category != initialProject?.category.orEmpty() ||
+        accentHex != (initialProject?.accentColorHex ?: VideoProject.DEFAULT_ACCENT_HEX) ||
+        selectedVoiceId != initialProject?.defaultVoiceId ||
+        selectedIntroId != initialProject?.defaultIntroId ||
+        selectedOutroId != initialProject?.defaultOutroId ||
+        selectedMusicId != initialProject?.defaultMusicId
+
+    fun requestClose() {
+        if (hasUnsavedChanges) showConfirmDiscard = true else onDismiss()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { requestClose() },
         title = {
             Text(
                 text = if (initialProject == null) "New Project" else "Edit Project",
@@ -650,13 +671,16 @@ fun ProjectEditorDialog(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         VideoProject.PRESET_ACCENT_COLORS.forEach { hex ->
                             val swatchColor = parseProjectAccentColor(hex, MaterialTheme.colorScheme.primary)
                             val isSelected = accentHex.equals(hex, ignoreCase = true)
                             Box(
                                 modifier = Modifier
-                                    .size(28.dp)
+                                    .size(44.dp)
                                     .clip(CircleShape)
                                     .background(swatchColor)
                                     .then(
@@ -682,26 +706,15 @@ fun ProjectEditorDialog(
                     }
                 }
 
-                if (!isDefault) {
-                    OutlinedTextField(
-                        value = driveFolderName,
-                        onValueChange = { driveFolderName = it },
-                        label = { Text("Google Drive subfolder (optional)") },
-                        placeholder = { Text(name.ifBlank { "Matches project name under VideoCrew/" }) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
                 Text(
-                    text = "Brand Defaults for Filming & Assembly",
+                    text = "Use these in every video",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Auto-selected whenever you write or assemble videos in this project.",
+                    text = "Chosen for you whenever you make a video in this project.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -902,11 +915,25 @@ fun ProjectEditorDialog(
             }
         },
         dismissButton = {
-            OutlinedButton(onClick = onDismiss) {
+            OutlinedButton(onClick = { requestClose() }) {
                 Text("Cancel")
             }
         },
     )
+
+    if (showConfirmDiscard) {
+        DiscardChangesDialog(
+            title = "Discard your changes?",
+            message = "Your changes to this project haven't been saved.",
+            discardLabel = "Discard",
+            keepLabel = "Keep editing",
+            onDiscard = {
+                showConfirmDiscard = false
+                onDismiss()
+            },
+            onKeep = { showConfirmDiscard = false },
+        )
+    }
 }
 
 @Composable
