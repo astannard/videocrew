@@ -4,19 +4,14 @@ Status: planning. Started 27 December 2026.
 
 Version 1 ships first. Nothing on this branch goes into a version 1 release.
 
-## Before any version 2 code
+## Keeping up with version 1
 
-This branch was cut from `master` at `9469c9b` (23 December), which is still 1.0.0 and still
-contains Google Drive. The 1.0.3 work was not on GitHub at that point. Once 1.0.3 is pushed and
-tagged, bring it in before writing any features:
+Version 1 is tagged `v1.0.3` (27 December 2026) and is already merged into this branch. Fix version 1
+bugs on `master`, then merge `master` into `version-2`.
 
-```bash
-git checkout version-2
-git fetch --tags origin
-git merge v1.0.3
-```
-
-After that, fix version 1 bugs on `master` and merge `master` into `version-2` regularly.
+**Tidy up first:** the Google Drive screens are gone, but about 1,500 lines of Drive code remain
+(`GoogleDrive*.kt`, plus parts of `ScenesViewModel` and `SettingsViewModel`). Remove them before adding
+features. Keep the `drive*` fields on saved scenes and projects until old data has been checked.
 
 ## What version 2 adds
 
