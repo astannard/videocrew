@@ -55,34 +55,70 @@ eyeline at one third from the top. It does not know where the person's eyes are.
 - Recording still works on phones that can't run the analysis stream.
 - No image leaves the phone.
 
-## 2. Searchable style gallery
+## 2. Searchable style gallery (Pro)
 
-**Goal:** type "bold red" or "clean and minimal" and pick a look from pictures, not settings.
+**Goal:** type "bold red" or "calm" and pick a look from pictures, not settings.
 
-**What exists:** 5 hook title looks, 8 colour schemes, 6 fonts and 3 caption styles, spread across
-separate controls.
+**What version 1 has:** 5 hook title looks, 8 colour sets, 6 fonts and 3 caption styles, spread across
+a strip of presets and a separate style editor.
 
-**What to build**
-- One gallery of complete styles. Each sets title look, colours, font, entrance, exit and captions
-  together.
-- Search over name, description and tags, including everyday words: "loud", "calm", "teacher",
-  "exam", "neon". It works offline.
-- Filters: 3D, behind you, minimal, captions, light, dark.
-- Previews that use the person's own title, and a frame from their own video when there is one.
-- Favourites, recently used, and "Save my current look".
-- Enough styles to be worth searching. Five is too few; aim for about 24 at launch.
+**What version 2 has:** 100 styles, 40 colour sets and 30 fonts, in one searchable gallery. All are
+defined in `app/src/main/assets/style_catalog.json`:
+- 100 styles, 10 in each of: Bold, Minimal, Classroom, Cinematic, Fun, Handwritten, Elegant, Retro,
+  Neon and tech, Business. No two share the same font, colours, title style and layout.
+- The 8 existing colour sets keep their values, with 32 new ones.
+- The 6 system fonts stay, with 24 new ones.
+- Tags and everyday synonyms for search. "Posh" finds elegant styles, "70s" finds disco ones.
+- Every style uses effects the app can already draw, so no new video effects are needed.
 
-**How**
-- `domain/StyleCatalog.kt`: wraps the existing presets with tags. Keep the current keys, because
-  saved projects store them.
-- `domain/StyleSearch.kt`: scores matches and handles synonyms and small typos. Unit tested.
-- `ui/scenes/StyleGalleryScreen.kt`: a grid that reuses `HookTitleRenderer.renderBitmap`. Render
-  small previews and cache them, as full 1080x1920 renders would make scrolling slow.
+### Screens
 
-**Done when**
-- Ten everyday searches each show a sensible style in the first row.
-- Applying a style changes the preview, and undo restores the previous look.
-- Projects saved in version 1 open looking the same.
+**Gallery**, a full screen that replaces the preset strip:
+- Search box, a "Your title" box, and a row of categories starting with All and Favourites.
+- Two columns of tall previews on a phone and more on a tablet, each showing the person's own title.
+- Style name and a favourite star under each preview.
+- If nothing matches, suggest four searches instead of showing an empty screen.
+
+**Style detail**, opened by tapping a preview:
+- A large preview, on a frame from their own video when there is one.
+- Rows to change font, colours, layout, depth and captions. Each font is shown in its own lettering.
+- Reset, Save to favourites, and Use this style, which stays in view at the bottom.
+- If the person would hide too many of the letters, suggest "In front of you".
+
+**Main title card:** one row with the current style's name, a small preview and "Change style". The
+fine controls for outline, shadow and exact colours stay, under "Advanced".
+
+### Pro
+- The whole gallery is Pro.
+- Free users can browse, search and try styles on their own title. Exporting with one needs Pro. This
+  is how 3D titles work in version 1.
+
+### How
+- `domain/StyleCatalog.kt`: loads and checks the JSON file.
+- `domain/StyleSearch.kt`: scores matches on name, category, tags, colours and font, with synonyms and
+  one-letter typos. Unit tested, no Android code.
+- `ui/scenes/StyleGalleryScreen.kt` and `StyleDetailScreen.kt`.
+- `HookTitleFont` and `HookTitleColorScheme` are fixed lists in code. Extend them to read from the
+  catalogue, and keep the existing keys, because saved projects store them.
+- `HookTitleFont.typeface()` only knows system fonts. Add loading from `res/font`, on the video export
+  path too, or the export will not match the preview.
+- Render small previews with `HookTitleRenderer.renderBitmap`, in the background, and keep them in a
+  memory cache. Draw only the ones on screen.
+
+### Fonts
+- 24 fonts from Google Fonts: 21 under the SIL Open Font License and 3 under Apache 2.0 (Luckiest Guy,
+  Permanent Marker, Special Elite). Both allow use in a paid app.
+- Ship them inside the app, so they work offline. Latin letters only, they total about 1.3 MB.
+- Include each licence text, and list the fonts under Settings > About.
+- These files cover English and Western European text. Fall back to Heavy Sans for other alphabets, so
+  a title never shows empty boxes.
+
+### Done when
+- Twenty everyday searches each show a sensible style in the first row.
+- The gallery scrolls smoothly on a mid-range phone.
+- The exported video matches the preview for all 30 fonts.
+- Reset restores the style as it was, and version 1 projects open looking the same.
+- A free user can try any style but can't export with it.
 
 ## 3. Gimbal control
 
@@ -146,9 +182,6 @@ Stage B also needs the Bluetooth scan permission.
 ## Decided
 
 - The camera positioning guide is free for everyone (27 December 2026).
+- The style gallery is Pro, with 100 styles, more fonts and more colours (27 December 2026).
 - Gimbal: DJI Osmo Mobile 6 first (27 December 2026).
 - Gimbal control is an experimental switch that only Pro users can turn on (27 December 2026).
-
-## Decisions needed
-
-- Is the style gallery free or Pro? Suggested: Pro, with a few free styles.
