@@ -1,0 +1,128 @@
+# VideoCrew version 2 plan
+
+Status: planning. Started 27 December 2026.
+
+Version 1 ships first. Nothing on this branch goes into a version 1 release.
+
+## Before any version 2 code
+
+This branch was cut from `master` at `9469c9b` (23 December), which is still 1.0.0 and still
+contains Google Drive. The 1.0.3 work was not on GitHub at that point. Once 1.0.3 is pushed and
+tagged, bring it in before writing any features:
+
+```bash
+git checkout version-2
+git fetch --tags origin
+git merge v1.0.3
+```
+
+After that, fix version 1 bugs on `master` and merge `master` into `version-2` regularly.
+
+## What version 2 adds
+
+| Order | Feature | Why in this order |
+| --- | --- | --- |
+| 1 | Camera positioning guide | Helps everyone who films alone, needs no extra hardware, and its face detection is reused later |
+| 2 | Searchable style gallery | Builds on styles that already exist |
+| 3 | Gimbal control | Depends on hardware, and full motor control has no official Android route |
+
+## 1. Camera positioning guide
+
+**Goal:** someone filming alone can set the phone at the right height, distance and angle without a
+second person.
+
+**What exists:** `FramingGridOverlay` in `TeleprompterScreen.kt` draws thirds and a fixed dashed
+eyeline at one third from the top. It does not know where the person's eyes are.
+
+**What to build**
+- A recommended eyeline for each shot size: wide, medium and close. Start at one third from the top
+  and tune it on real footage.
+- A live check of where the eyes are, with one plain instruction at a time: "Raise the phone",
+  "Step back", "Move left", "Level the phone", then "You're set".
+- Phone tilt from the motion sensor, so it can say when the phone is looking up or down at the person.
+- Where to look: at the lens by default, or just left or right of it for an interview look.
+- "Match last shot": show the previous take's eye height and head size, so cuts line up.
+- The same instruction on the watch, because the phone screen may be out of view.
+
+**How**
+- `domain/FramingGuide.kt`: pure Kotlin. Takes eye position, face size, tilt and shot size, and
+  returns one instruction. Unit tested without a phone.
+- `camera/FaceFramingAnalyzer.kt`: ML Kit face detection, on the phone. This is a new dependency.
+- `TeleprompterCameraController.kt` already runs one `ImageAnalysis` stream at 320x240 for the watch
+  preview. Share that stream instead of adding another, as some phones can't run the current three
+  together.
+- Stop the analysis once recording starts, unless gimbal tracking needs it.
+- Store the target eyeline and framing per shot on `Scene`, as optional fields so old scenes load.
+
+**Done when**
+- A new user gets to "You're set" alone on three different phones.
+- Two shots matched with the guide cut together without the eyes visibly jumping.
+- Recording still works on phones that can't run the analysis stream.
+- No image leaves the phone.
+
+## 2. Searchable style gallery
+
+**Goal:** type "bold red" or "clean and minimal" and pick a look from pictures, not settings.
+
+**What exists:** 5 hook title looks, 8 colour schemes, 6 fonts and 3 caption styles, spread across
+separate controls.
+
+**What to build**
+- One gallery of complete styles. Each sets title look, colours, font, entrance, exit and captions
+  together.
+- Search over name, description and tags, including everyday words: "loud", "calm", "teacher",
+  "exam", "neon". It works offline.
+- Filters: 3D, behind you, minimal, captions, light, dark.
+- Previews that use the person's own title, and a frame from their own video when there is one.
+- Favourites, recently used, and "Save my current look".
+- Enough styles to be worth searching. Five is too few; aim for about 24 at launch.
+
+**How**
+- `domain/StyleCatalog.kt`: wraps the existing presets with tags. Keep the current keys, because
+  saved projects store them.
+- `domain/StyleSearch.kt`: scores matches and handles synonyms and small typos. Unit tested.
+- `ui/scenes/StyleGalleryScreen.kt`: a grid that reuses `HookTitleRenderer.renderBitmap`. Render
+  small previews and cache them, as full 1080x1920 renders would make scrolling slow.
+
+**Done when**
+- Ten everyday searches each show a sensible style in the first row.
+- Applying a style changes the preview, and undo restores the previous look.
+- Projects saved in version 1 open looking the same.
+
+## 3. Gimbal control
+
+**The constraint:** `PRODUCT_AND_MONETIZATION_ROADMAP.md` ruled out motor control as a paid feature.
+DJI has no official Android SDK for its phone gimbals, so it relies on an unofficial protocol that a
+firmware update can break. `DJI_GIMBAL_CONTROL_PLAN.md` has the technical detail.
+
+**Stage A: works with most gimbals. Ship this in version 2.**
+- Start, stop and next shot from the gimbal handle or a Bluetooth remote, using standard Android key
+  events. Nothing handles these yet.
+- A "test your button" screen, and a switch to turn it off.
+- A guide to gimbals with their own tracking module, which follow the person whichever camera app is
+  open.
+
+**Stage B: motor control, as a Labs feature.**
+- Pan, tilt, recentre and follow my face, for one gimbal model that Andy owns.
+- Reuses the face detection from the positioning guide.
+- Off by default, labelled experimental, and never listed as a reason to subscribe.
+- Always stops the motors when recording ends, the app closes or the connection drops.
+- Build the simulator first, so most of it can be tested without a gimbal.
+
+**Done when**
+- Stage A: start, stop and next shot work from two different handles or remotes.
+- Stage B: 20 takes in a row with no runaway movement, and a lost connection stops the gimbal.
+
+## Release order
+
+1. **2.0:** positioning guide, style gallery and gimbal stage A.
+2. **2.1:** gimbal stage B in Labs, if stage A gets used.
+
+Before 2.0, update the Play listing, privacy policy and data safety answers for face detection.
+Stage B also needs the Bluetooth scan permission.
+
+## Decisions needed
+
+- Which gimbal model should stage B support first?
+- Which version 2 features are free and which are Pro? Suggested: the positioning guide and gimbal
+  buttons free, the full gallery Pro with a few free styles.
