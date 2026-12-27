@@ -34,6 +34,8 @@
 
 > **Product Risk Decision — Proprietary Motorized Gimbal Control Excluded from Pro:**
 > Direct BLE motor pan/tilt control for consumer phone gimbals (e.g., DJI Osmo Mobile) relies on unofficial/non-public protocols that frequently break after manufacturer firmware updates and vary across hardware generations. To avoid recurring hardware-support overhead and subscriber churn, motorized gimbal automation is **not** promised in paid tiers (if ever revisited later, it would be strictly an optional *Labs / Experimental* toggle for models owned in-house).
+>
+> **Update, 27 December 2026:** version 2 adds gimbal control as an experimental toggle that only Pro users can turn on, starting with the DJI Osmo Mobile 6. It is still not advertised as a reason to subscribe. See `docs/V2_PLAN.md`.
 
 ### Tier 3 — Studio / Creator+ Subscription *(Monthly / Annual + 7-day Free Trial)*
 *Purpose: ongoing AI intelligence + live environmental scouting data that genuinely justify recurring revenue (includes all Pro features).*
