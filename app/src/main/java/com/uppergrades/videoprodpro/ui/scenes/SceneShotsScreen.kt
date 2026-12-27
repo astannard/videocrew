@@ -32,7 +32,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -59,6 +58,8 @@ import com.uppergrades.videoprodpro.billing.ProTrialPolicy
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
+import com.uppergrades.videoprodpro.ui.components.StudioAnimatedProgressBar
+import com.uppergrades.videoprodpro.ui.components.StudioProgressBar
 import com.uppergrades.videoprodpro.ui.takes.formatDuration
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
@@ -301,8 +302,8 @@ fun SceneShotsScreen(
                                 )
                             }
                         }
-                        LinearProgressIndicator(
-                            progress = { progress },
+                        StudioAnimatedProgressBar(
+                            progress = progress,
                             modifier = Modifier.fillMaxWidth(),
                             color = if (allFilmed) StudioTertiary else MaterialTheme.colorScheme.primary,
                         )
@@ -610,6 +611,7 @@ fun SceneShotsScreen(
             ScriptReaderFormatter.previousShotInGroup(allScenes, shot.id)
         }
         SceneEditorDialog(
+            snackbarHostState = snackbarHostState,
             editorSessionKey = shot.id,
             initialTitle = shot.title,
             initialScript = shot.rawScript,
@@ -885,7 +887,7 @@ private fun SceneShotsScreenPreview() {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium,
                             )
-                            LinearProgressIndicator(
+                            StudioProgressBar(
                                 progress = { 2f / 3f },
                                 modifier = Modifier.fillMaxWidth(),
                                 color = MaterialTheme.colorScheme.primary,

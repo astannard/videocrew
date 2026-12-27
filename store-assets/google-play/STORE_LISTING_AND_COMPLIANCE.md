@@ -21,12 +21,12 @@ Shot-by-shot teleprompter, 3D hooks & on-device auto-edit for Android + Wear
 ```
 Film crisp, confident talking-head videos solo — without memorizing paragraphs or spending hours on a timeline.
 
-VideoCrew turns your Android phone (and optional Wear OS watch) into a complete shot-by-shot production studio. Write or generate a directed script, film bite-sized shots beside your lens, pick your best takes, add 3D room-anchored opening hooks, and assemble a finished video privately on your phone — or hand off clean footage plus script-accurate .SRT/.VTT captions to CapCut, Premiere Pro, DaVinci Resolve, or YouTube.
+VideoCrew turns your Android phone (and optional Wear OS watch) into a complete shot-by-shot production studio. Write or generate a directed script, film bite-sized shots beside your lens, pick your best takes, add 3D room-anchored opening hooks, and assemble a finished video privately on your phone — or, with Pro, hand off clean footage plus script-accurate .SRT/.VTT captions to CapCut, Premiere Pro, DaVinci Resolve, or YouTube.
 
 100% ON-DEVICE PRIVACY
 Your footage, audio, and exported videos never leave your phone. All video assembly, 3D hook rendering, GPU color grading, loudness leveling, silence trimming, and caption exports happen privately on your device.
 
-BUILT FOR SOLO CREATORS, COACHES & SMALL BUSINESSES
+FREE FOR SOLO CREATORS, COACHES & SMALL BUSINESSES
 • Shot-by-Shot Teleprompter — Read natural, bite-sized shots right beside your lens with adjustable scroll speed, font size, and countdown.
 • Live Direction Cues & Hands-Free Auto-Zoom — On-screen start/end direction banners, mid-shot framing cues, smooth hands-free punch-ins, and silence auto-stop.
 • External Mic VU Meter — Live audio level bar works seamlessly with DJI Mic, RØDE Wireless, USB-C, and Bluetooth microphones.
@@ -38,8 +38,8 @@ UPGRADE TO VIDEOCREW PRO (7-DAY FREE TRIAL)
 • 3D Surface-Anchored Hook Titles — Open with bold 3D titles anchored behind you at 30 fps on walls, desks, or angled surfaces with receding 3D perspective, realistic surface-tinted cast shadows, room lighting match, Drop In / Wall Snap / Word Pop animations with toggleable sound FX, Walk-Out collapse, and Word Stack poster layouts.
 • Studio Polish & On-Demand Live Sliders — Preview live for free, fine-tune with sliders pinned right under the video preview, and export with automatic shot-to-shot color matching, skin-tone & warmth LUTs, -16 dBFS loudness matching, 85 Hz wind filter, auto-ducking music, and branded intro/outro clips.
 • Burned Captions + Editor Handoff (.SRT / .VTT) — Burn creator-style captions directly onto your video, or export clean video + script-accurate .SRT and .VTT files, share Video + .SRT side-by-side, or copy a plain transcript for CapCut, Premiere Pro, DaVinci Resolve, YouTube, and LinkedIn.
-• AI Script Studio & Script Voices — Turn rough notes into timed, multi-shot directed scripts with natural cues, custom brand voices, 1-tap scene rewrites, and 3 opening hooks (try 5 AI scripts free, no API key needed).
-• Multi-Project Workspaces & Google Drive Sync — Keep separate channels or brands organized with per-project defaults and direct Drive script import.
+• AI Script Studio & Script Voices — Turn rough notes into timed, multi-shot directed scripts with natural cues, custom brand voices, 1-tap scene rewrites, and 3 opening hooks (200 AI scripts a month; try 5 free, no API key needed).
+• Multi-Project Workspaces — Keep separate channels or brands organized, each with its own intros, outros, music, and Script Voices.
 
 Questions or feedback? Contact support@videocrew.app
 ```
@@ -69,7 +69,7 @@ All files are staged in `store-assets/google-play/` (not uploaded to Play Consol
 - **Feature graphic (1024×500 RGB PNG):** `store-assets/google-play/feature-graphic-1024x500.png`
 - **Phone screenshots (8 × 1080×1920 RGB PNG, 9:16):**
   1. `store-assets/google-play/phone-screenshots/01_film_shot_by_shot_1080x1920.png` — Shot-by-shot teleprompter & live direction cues
-  2. `store-assets/google-play/phone-screenshots/02_3d_hook_titles_1080x1920.png` — 3D surface-anchored hook titles with receding perspective & cast shadows
+  2. `store-assets/google-play/phone-screenshots/02_3d_hook_titles_1080x1920.png` — 3D opening titles standing behind you (real frame from a VideoCrew video)
   3. `store-assets/google-play/phone-screenshots/03_hands_free_auto_zoom_1080x1920.png` — Hands-free auto-zoom & cue timing
   4. `store-assets/google-play/phone-screenshots/04_ai_directed_scripts_1080x1920.png` — AI Script Studio & custom brand voices
   5. `store-assets/google-play/phone-screenshots/05_break_scripts_into_shots_1080x1920.png` — Multi-shot script breakdown & rehearsal
@@ -101,7 +101,7 @@ All files are staged in `store-assets/google-play/` (not uploaded to Play Consol
 
 ### Data Safety Form Answers
 - **Does your app collect or share any of the required user data types?** → **Yes** (due to Firebase Auth/Analytics, Play Billing purchase history, and optional AI script text)
-- **Is all user data encrypted in transit?** → **Yes** (HTTPS/TLS for all Firebase, Play Billing, Gemini, and Drive traffic)
+- **Is all user data encrypted in transit?** → **Yes** (HTTPS/TLS for all Firebase, Play Billing, and Gemini traffic)
 - **Do you provide a way for users to request that their data is deleted?** → **Yes** (`https://videocrew.app/privacy#data-deletion` — email `support@videocrew.app`)
 
 | Data Type | Collected? | Shared? | Ephemeral? | Optional? | Purpose |

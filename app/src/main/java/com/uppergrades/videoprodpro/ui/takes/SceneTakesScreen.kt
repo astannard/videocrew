@@ -256,7 +256,7 @@ fun SceneTakesScreen(
                                         HorizontalDivider()
                                     }
                                     DropdownMenuItem(
-                                        text = { Text("Export All Takes to Photos") },
+                                        text = { Text("Save All Takes to Photos") },
                                         leadingIcon = {
                                             Icon(Icons.Default.PhotoLibrary, contentDescription = null)
                                         },
@@ -388,6 +388,7 @@ fun SceneTakesScreen(
     previewTake?.let { take ->
         TakePlayerDialog(
             take = take,
+            snackbarHostState = snackbarHostState,
             nextActionLabel = nextActionLabel,
             onDismiss = { previewTake = null },
             onNextScene = flowNextScene?.let { next ->
@@ -441,6 +442,7 @@ fun SceneTakesScreen(
         val sceneVoiceLabel = scene.voiceName
             ?: scene.voiceId?.let { id -> scriptVoices.firstOrNull { it.id == id }?.name }
         SceneEditorDialog(
+            snackbarHostState = snackbarHostState,
             editorSessionKey = scene.id,
             initialTitle = scene.title,
             initialScript = scene.rawScript,
@@ -873,7 +875,7 @@ private fun TakeCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (take.isExportedToPhotos) "Export Again" else "To Photos", maxLines = 1)
+                    Text(if (take.isExportedToPhotos) "Save Again" else "Save", maxLines = 1)
                 }
                 Button(
                     onClick = onShare,
@@ -895,6 +897,7 @@ private fun TakeCard(
 @Composable
 private fun TakePlayerDialog(
     take: Take,
+    snackbarHostState: SnackbarHostState,
     nextActionLabel: String? = null,
     onDismiss: () -> Unit,
     onNextScene: (() -> Unit)? = null,
@@ -969,6 +972,8 @@ private fun TakePlayerDialog(
                     )
                 }
 
+                SnackbarHost(snackbarHostState)
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -999,7 +1004,7 @@ private fun TakePlayerDialog(
                         ) {
                             Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("To Photos")
+                            Text("Save")
                         }
                         FilledTonalButton(
                             onClick = onShare,

@@ -3,7 +3,6 @@ package com.uppergrades.videoprodpro.ui.scenes
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -38,7 +37,6 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -68,7 +66,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -105,9 +102,11 @@ import com.uppergrades.videoprodpro.data.VideoProject
 import com.uppergrades.videoprodpro.domain.SceneListEntry
 import com.uppergrades.videoprodpro.domain.ScriptReaderFormatter
 import com.uppergrades.videoprodpro.ui.billing.StudioPaywallSheet
+import com.uppergrades.videoprodpro.ui.components.StudioAnimatedProgressBar
 import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
+import com.uppergrades.videoprodpro.ui.theme.DirectionTagStyle
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import java.io.File
 import kotlin.math.roundToInt
@@ -135,13 +134,7 @@ fun SceneListScreen(
     val showScriptingPaywall by viewModel.showScriptingPaywall.collectAsStateWithLifecycle()
     val assemblyUiState by viewModel.assemblyUiState.collectAsStateWithLifecycle()
     val isEditorAiBusy by viewModel.isEditorAiBusy.collectAsStateWithLifecycle()
-    val driveUiState by viewModel.googleDriveUiState.collectAsStateWithLifecycle()
     val hasProAccess = ProTrialPolicy.canAccessAiScripting(billingState.entitlement, settings)
-    val hasDriveProAccess = ProTrialPolicy.canAccessGoogleDriveSync(
-        entitlement = billingState.entitlement,
-        settings = settings,
-        isDebugBuild = BuildConfig.ALLOW_PRO_PREVIEW,
-    )
     val hasProjectsProAccess = ProTrialPolicy.canAccessProjects(
         entitlement = billingState.entitlement,
         settings = settings,
@@ -185,18 +178,6 @@ fun SceneListScreen(
         if (uri != null) {
             viewModel.importSingleTextUri(uri)
         }
-    }
-
-    val driveConsentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult(),
-    ) { result ->
-        viewModel.onGoogleDriveConsentResult(result.resultCode, result.data)
-    }
-
-    LaunchedEffect(driveUiState.pendingConsentIntentSender) {
-        val intentSender = driveUiState.pendingConsentIntentSender ?: return@LaunchedEffect
-        viewModel.consumePendingDriveConsent()
-        driveConsentLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
     }
 
     LaunchedEffect(Unit) {
@@ -365,31 +346,6 @@ fun SceneListScreen(
                                     )
                                 },
                             )
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        if (hasDriveProAccess) {
-                                            "Import from Google Drive"
-                                        } else {
-                                            "Import from Google Drive · Pro"
-                                        },
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (hasDriveProAccess) {
-                                            Icons.Default.CloudDownload
-                                        } else {
-                                            Icons.Default.Lock
-                                        },
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    viewModel.openGoogleDriveSheet()
-                                },
-                            )
                             if (filmedCountTotal > 0) {
                                 DropdownMenuItem(
                                     text = { Text("Assemble All Filmed Shots") },
@@ -515,7 +471,6 @@ fun SceneListScreen(
                         .padding(24.dp),
                     projectName = activeProject.name,
                     hasProAccess = hasProAccess,
-                    hasDriveProAccess = hasDriveProAccess,
                     onImportZip = {
                         zipPicker.launch(
                             arrayOf(
@@ -526,7 +481,6 @@ fun SceneListScreen(
                             ),
                         )
                     },
-                    onImportFromDrive = { viewModel.openProjectDriveSync(activeProject) },
                     onNewScene = { showCreateDialog = true },
                     onOpenAiStudio = {
                         if (hasProAccess) {
@@ -617,23 +571,6 @@ fun SceneListScreen(
                                 label = { Text("Archived (${archivedEntries.size})", maxLines = 1) },
                             )
                         }
-                    }
-                    item(key = "quick_drive_sync") {
-                        AssistChip(
-                            onClick = { viewModel.openProjectDriveSync(activeProject) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (hasDriveProAccess) {
-                                        Icons.Default.CloudDownload
-                                    } else {
-                                        Icons.Default.Lock
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = { Text("Drive", maxLines = 1) },
-                        )
                     }
                 }
                 LazyColumn(
@@ -735,8 +672,6 @@ fun SceneListScreen(
     if (showCreateSheet) {
         CreateSceneBottomSheet(
             hasProAccess = hasProAccess,
-            hasDriveProAccess = hasDriveProAccess,
-            driveFolderName = settings.driveFolderName,
             onDismiss = { showCreateSheet = false },
             onCreateWithAi = {
                 showCreateSheet = false
@@ -768,10 +703,6 @@ fun SceneListScreen(
                     ),
                 )
             },
-            onImportFromDrive = {
-                showCreateSheet = false
-                viewModel.openGoogleDriveSheet()
-            },
         )
     }
 
@@ -779,6 +710,7 @@ fun SceneListScreen(
         val preferredVoiceId = activeProject.defaultVoiceId ?: settings.defaultScriptVoiceId
         val defaultVoice = scriptVoices.firstOrNull { it.id == preferredVoiceId }
         SceneEditorDialog(
+            snackbarHostState = snackbarHostState,
             initialTitle = "",
             initialScript = "",
             dialogTitle = "New Scene",
@@ -836,6 +768,7 @@ fun SceneListScreen(
             ScriptReaderFormatter.previousShotInGroup(scenes, scene.id)
         }
         SceneEditorDialog(
+            snackbarHostState = snackbarHostState,
             editorSessionKey = scene.id,
             initialTitle = scene.title,
             initialScript = scene.rawScript,
@@ -911,25 +844,6 @@ fun SceneListScreen(
         )
     }
 
-    if (driveUiState.isSheetOpen) {
-        GoogleDriveImportSheet(
-            uiState = driveUiState,
-            isDriveConnected = settings.driveConnected,
-            onDismiss = viewModel::dismissGoogleDriveSheet,
-            onConnectOrScan = { folderName ->
-                viewModel.startGoogleDriveScan(folderNameOverride = folderName)
-            },
-            onSelectFolder = viewModel::selectDriveFolder,
-            onSelectProjectFilter = viewModel::setDriveProjectFilter,
-            onToggleFile = viewModel::toggleDriveFileSelection,
-            onSelectNewAndUpdated = viewModel::selectNewAndUpdatedDriveFiles,
-            onSelectAll = viewModel::selectAllDriveFiles,
-            onClearSelection = viewModel::clearDriveFileSelection,
-            onImportSelected = viewModel::importSelectedDriveFiles,
-            onDisconnect = viewModel::disconnectGoogleDrive,
-        )
-    }
-
     if (showProjectsSheet) {
         ProjectsBottomSheet(
             projects = projects,
@@ -963,10 +877,6 @@ fun SceneListScreen(
             onDeleteProject = { projectId, deleteScenes ->
                 viewModel.deleteProject(projectId, deleteScenes)
             },
-            onSyncProjectDrive = { project ->
-                showProjectsSheet = false
-                viewModel.openProjectDriveSync(project)
-            },
             onRequestProUpgrade = {
                 showProjectsSheet = false
                 viewModel.openScriptingPaywall()
@@ -991,7 +901,7 @@ fun SceneListScreen(
         StudioPaywallSheet(
             billingState = billingState,
             headline = "Unlock VideoCrew Pro",
-            subtitle = "Generate multi-shot scripts, edit scenes with AI, customize Script Voices, and sync scripts from Google Drive.",
+            subtitle = "Generate multi-shot scripts, edit scenes with AI, and customize Script Voices.",
             onPurchaseOffer = { activity, offer -> viewModel.launchStudioPurchase(activity, offer) },
             onRestorePurchases = viewModel::restoreStudioPurchases,
             onUseOwnApiKey = {
@@ -1172,7 +1082,7 @@ private fun MultiShotSceneCard(
                 }
                 Spacer(Modifier.weight(1f))
                 if (onMoveToProject != null) {
-                    IconButton(onClick = onMoveToProject, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onMoveToProject) {
                         Icon(
                             imageVector = Icons.Default.Folder,
                             contentDescription = "Move to project",
@@ -1181,7 +1091,7 @@ private fun MultiShotSceneCard(
                     }
                 }
                 if (onArchive != null) {
-                    IconButton(onClick = onArchive, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onArchive) {
                         Icon(
                             imageVector = Icons.Default.Inventory2,
                             contentDescription = "Archive multi-shot scene",
@@ -1189,7 +1099,7 @@ private fun MultiShotSceneCard(
                         )
                     }
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "Delete multi-shot scene",
@@ -1230,7 +1140,7 @@ private fun MultiShotSceneCard(
                 ) {
                     Text(
                         text = "$filmedCount / $totalShots shots filmed • ~$durationLabel • ${entry.totalWords} words",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (allFilmed) StudioTertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
@@ -1263,8 +1173,8 @@ private fun MultiShotSceneCard(
                         }
                     }
                 }
-                LinearProgressIndicator(
-                    progress = { progress },
+                StudioAnimatedProgressBar(
+                    progress = progress,
                     modifier = Modifier.fillMaxWidth(),
                     color = if (allFilmed) StudioTertiary else MaterialTheme.colorScheme.primary,
                 )
@@ -1441,7 +1351,7 @@ internal fun SceneCard(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onEdit) {
                     Icon(
                         Icons.Default.Edit,
                         contentDescription = "Edit shot",
@@ -1451,7 +1361,6 @@ internal fun SceneCard(
                 Box {
                     IconButton(
                         onClick = { showCardMenu = true },
-                        modifier = Modifier.size(40.dp),
                     ) {
                         Icon(
                             Icons.Default.MoreVert,
@@ -1798,7 +1707,7 @@ fun DirectionBadge(
         Text(
             text = label,
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelSmall,
+            style = DirectionTagStyle,
             color = accentColor,
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
@@ -1811,9 +1720,7 @@ private fun EmptyScenesState(
     modifier: Modifier = Modifier,
     projectName: String = VideoProject.DEFAULT_PROJECT_NAME,
     hasProAccess: Boolean = false,
-    hasDriveProAccess: Boolean = false,
     onImportZip: () -> Unit,
-    onImportFromDrive: () -> Unit = {},
     onNewScene: () -> Unit,
     onOpenAiStudio: () -> Unit = {},
     onLoadSamples: () -> Unit,
@@ -1840,7 +1747,7 @@ private fun EmptyScenesState(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Generate multi-shot script cards with AI, sync from Google Drive, import a .zip of scripts, write one manually, or load samples.",
+                text = "Generate multi-shot script cards with AI, import a .zip of scripts, write one manually, or load samples.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1855,23 +1762,6 @@ private fun EmptyScenesState(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(if (hasProAccess) "Generate Script with AI" else "Generate Script with AI · Pro")
-            }
-            FilledTonalButton(
-                onClick = onImportFromDrive,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    imageVector = if (hasDriveProAccess) Icons.Default.CloudDownload else Icons.Default.Lock,
-                    contentDescription = null,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (hasDriveProAccess) {
-                        "Import from Google Drive"
-                    } else {
-                        "Import from Google Drive · Pro"
-                    },
-                )
             }
             FilledTonalButton(
                 onClick = onImportZip,
@@ -1908,14 +1798,11 @@ private fun EmptyScenesState(
 @Composable
 private fun CreateSceneBottomSheet(
     hasProAccess: Boolean = false,
-    hasDriveProAccess: Boolean = false,
-    driveFolderName: String = TeleprompterSettings.DEFAULT_DRIVE_FOLDER_NAME,
     onDismiss: () -> Unit,
     onCreateWithAi: () -> Unit,
     onWriteManually: () -> Unit,
     onImportSingleFile: () -> Unit,
     onImportZip: () -> Unit,
-    onImportFromDrive: () -> Unit = {},
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1952,21 +1839,6 @@ private fun CreateSceneBottomSheet(
                 },
                 highlighted = true,
                 onClick = onCreateWithAi,
-            )
-            CreateSceneOptionRow(
-                icon = if (hasDriveProAccess) Icons.Default.CloudDownload else Icons.Default.Lock,
-                iconTint = MaterialTheme.colorScheme.primary,
-                title = if (hasDriveProAccess) {
-                    "Import from Google Drive"
-                } else {
-                    "Import from Google Drive · Pro"
-                },
-                subtitle = if (hasDriveProAccess) {
-                    "Scan \"$driveFolderName\" folder & subfolders (.md, .txt, Docs, .zip)"
-                } else {
-                    "Sync scripts directly from your Google Drive \"$driveFolderName\" folder with Pro"
-                },
-                onClick = onImportFromDrive,
             )
             CreateSceneOptionRow(
                 icon = Icons.Default.Edit,

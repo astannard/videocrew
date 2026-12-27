@@ -1,5 +1,6 @@
 package com.uppergrades.videoprodpro
 
+import android.animation.ValueAnimator
 import android.content.pm.ActivityInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -47,6 +48,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        finishLogoClapBeforeReveal()
         // Default to vertical (portrait); TeleprompterScreen enables landscape switching too
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         enableEdgeToEdge(
@@ -60,6 +62,33 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * Lets the launch logo finish its short clap, then fades to the app. The app loads underneath
+     * meanwhile, so a slow start adds no extra wait. Skipped when the user has animations turned off.
+     */
+    private fun finishLogoClapBeforeReveal() {
+        splashScreen.setOnExitAnimationListener { splashView ->
+            val startedAt = splashView.iconAnimationStart?.toEpochMilli()
+            val lengthMs = splashView.iconAnimationDuration?.toMillis() ?: 0L
+            val remainingMs = if (startedAt == null || !ValueAnimator.areAnimatorsEnabled()) {
+                0L
+            } else {
+                (startedAt + lengthMs - System.currentTimeMillis()).coerceIn(0L, LOGO_CLAP_MS)
+            }
+            splashView.animate()
+                .alpha(0f)
+                .setStartDelay(remainingMs)
+                .setDuration(120L)
+                .withEndAction { splashView.remove() }
+                .start()
+        }
+    }
+
+    private companion object {
+        /** Matches drawable/splash_logo_animated.xml. */
+        const val LOGO_CLAP_MS = 600L
     }
 }
 

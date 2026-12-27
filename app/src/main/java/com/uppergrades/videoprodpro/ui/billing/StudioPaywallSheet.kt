@@ -4,27 +4,30 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,16 +41,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.uppergrades.videoprodpro.BuildConfig
+import com.uppergrades.videoprodpro.VideoProdProApp
 import com.uppergrades.videoprodpro.billing.BillingCatalog
 import com.uppergrades.videoprodpro.billing.BillingUiState
 import com.uppergrades.videoprodpro.billing.PlanOffer
@@ -66,6 +73,10 @@ fun StudioPaywallSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    // The plans may have failed to load when the app started, so ask again now.
+    LaunchedEffect(Unit) {
+        (context.applicationContext as? VideoProdProApp)?.container?.playBillingManager?.reloadCatalogIfMissing()
+    }
     val subscriptionOffers = remember(billingState.offers) {
         billingState.offers.filter { it.isSubscription }.ifEmpty { BillingCatalog.previewOffers() }
     }
@@ -113,36 +124,37 @@ internal fun StudioPaywallContent(
     onUseOwnApiKey: (() -> Unit)? = null,
     onDismiss: () -> Unit = {},
 ) {
+    val trialLabel = selectedOffer.trialDescription
+    val linkContext = LocalContext.current
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(top = 12.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .navigationBarsPadding(),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        // Scrolls if it has to. The button below stays on screen whatever the phone size.
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Default.WorkspacePremium,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp),
-                )
-                Column {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     Text(
                         text = headline,
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
                     )
                     Text(
                         text = subtitle,
@@ -150,274 +162,198 @@ internal fun StudioPaywallContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close")
+                }
             }
-            IconButton(onClick = onDismiss) {
-                Icon(Icons.Default.Close, contentDescription = "Close")
-            }
-        }
 
-        // Quota status pill
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+            // Plans first, side by side, so both prices are visible straight away.
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = billingState.entitlement.quota.badgeSummary(),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-
-        // Key Pro benefits
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                "Studio Polish exports: burned-in captions + .SRT, color match, skin tone, audio polish, music & intros/outros",
-                "Turn rough notes into multi-shot scripts timed to your speaking pace",
-                "Auto-Direct framing, zoom cues, Script Voices & 1-tap scene rewrites",
-                "Organize unlimited Projects with per-brand intros, outros, music & voices",
-                "Sync scripts from your Google Drive VideoCrew folder & project subfolders",
-                "200 managed Cloud AI scripts per month — zero API key setup",
-            ).forEach { benefit ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = benefit,
-                        style = MaterialTheme.typography.bodyMedium,
+                subscriptionOffers.forEach { offer ->
+                    PlanCard(
+                        offer = offer,
+                        isSelected = offer.productId == selectedOffer.productId,
+                        onSelect = { onSelectProductId(offer.productId) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
                 }
             }
-            Text(
-                text = "Filming, teleprompter, shot trimming, and clean unwatermarked exports always stay free.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-
-        // Plan cards
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            subscriptionOffers.forEach { offer ->
-                val isSelected = offer.productId == selectedOffer.productId
-                Surface(
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                    },
-                    border = BorderStroke(
-                        width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                        },
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectProductId(offer.productId) },
-                ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf(
+                    "200 AI scripts a month, timed to how you speak",
+                    "AI edits, shot directions and your own script voices",
+                    "3D opening titles that stand behind you",
+                    "Captions, color match, clean audio, music, intros and outros",
+                    "Projects with their own intros, music and voices",
+                ).forEach { benefit ->
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Text(
-                                    text = offer.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                offer.badge?.let { badge ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        shape = RoundedCornerShape(999.dp),
-                                    ) {
-                                        Text(
-                                            text = badge,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
-                            }
-                            offer.trialDescription?.let { trial ->
-                                Text(
-                                    text = trial,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = offer.formattedPrice,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Text(
-                                text = offer.billingPeriodLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .size(18.dp),
+                        )
+                        Text(text = benefit, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
-        }
 
-        billingState.errorMessage?.let { err ->
             Text(
-                text = err,
+                text = "Filming, the teleprompter, the watch remote, trimming and exports without a watermark stay free. " +
+                    "Your video and audio are processed privately on your phone.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-
-        billingState.statusMessage?.let { msg ->
-            Text(
-                text = msg,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-
-        Button(
-            onClick = onStartPurchase,
-            enabled = (!billingState.isPurchasing) && canLaunchPurchase,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp),
-            shape = RoundedCornerShape(14.dp),
-        ) {
-            if (billingState.isPurchasing) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Connecting to Google Play…")
-            } else {
-                val ctaLabel = if (selectedOffer.trialDescription != null) {
-                    "Start 7-Day Free Trial · ${selectedOffer.formattedPrice}"
-                } else {
-                    "Continue · ${selectedOffer.formattedPrice}"
-                }
-                Text(ctaLabel, fontWeight = FontWeight.SemiBold)
-            }
-        }
-
-        TextButton(
-            onClick = onDismiss,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(
-                text = "Not now",
-                style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
+            Text(
+                text = billingState.entitlement.quota.badgeSummary(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
-        val renewalDisclosure = if (selectedOffer.trialDescription != null) {
-            "After your ${selectedOffer.trialDescription.lowercase()}, your subscription renews automatically at " +
-                "${selectedOffer.formattedPrice} (${selectedOffer.billingPeriodLabel}) unless canceled at least 24 hours " +
-                "before the end of the current period. Manage or cancel anytime in Google Play Subscriptions. " +
-                "All video and audio processing stays private on your phone."
-        } else {
-            "Subscription renews automatically at ${selectedOffer.formattedPrice} (${selectedOffer.billingPeriodLabel}) " +
-                "unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime " +
-                "in Google Play Subscriptions. All video and audio processing stays private on your phone."
-        }
-        Text(
-            text = renewalDisclosure,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        val linkContext = LocalContext.current
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onRestorePurchases) {
-                Text("Restore Purchases")
-            }
-            if (onUseOwnApiKey != null) {
-                TextButton(onClick = onUseOwnApiKey) {
-                    Text("Use Own API Key")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                PaywallLink("Restore purchases", onRestorePurchases)
+                if (onUseOwnApiKey != null) {
+                    PaywallLink("Use my own Gemini key", onUseOwnApiKey)
                 }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                onClick = {
+                PaywallLink("Privacy Policy") {
                     runCatching {
                         linkContext.startActivity(
                             Intent(Intent.ACTION_VIEW, BuildConfig.PRIVACY_POLICY_URL.toUri()),
                         )
                     }
-                },
-            ) {
-                Text("Privacy Policy", style = MaterialTheme.typography.labelSmall)
-            }
-            Text(
-                text = "·",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(
-                onClick = {
+                }
+                PaywallLink("Terms of Service") {
                     runCatching {
                         linkContext.startActivity(
                             Intent(Intent.ACTION_VIEW, BuildConfig.TERMS_OF_SERVICE_URL.toUri()),
                         )
                     }
-                },
-            ) {
-                Text("Terms of Service", style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
+
+        // Pinned: messages, the subscribe button, and what it will cost.
+        HorizontalDivider()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            billingState.errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            billingState.statusMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Button(
+                onClick = onStartPurchase,
+                enabled = (!billingState.isPurchasing) && canLaunchPurchase,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                if (billingState.isPurchasing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Connecting to Google Play…", maxLines = 1)
+                } else {
+                    Text(
+                        text = if (trialLabel != null) "Start ${trialLabel.lowercase()}" else "Subscribe",
+                        maxLines = 1,
+                    )
+                }
+            }
+            Text(
+                text = buildString {
+                    if (trialLabel != null) append("After your ${trialLabel.lowercase()}, it's ") else append("It's ")
+                    append("${selectedOffer.formattedPrice} ${selectedOffer.billingPeriodLabel}. ")
+                    append("Renews automatically unless you cancel in Google Play at least 24 hours before it's due.")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlanCard(
+    offer: PlanOffer,
+    isSelected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    Surface(
+        color = if (isSelected) colors.primaryContainer else colors.surfaceVariant,
+        contentColor = colors.onSurface,
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) colors.primary else colors.outline,
+        ),
+        shape = shape,
+        modifier = modifier
+            .clip(shape)
+            .selectable(selected = isSelected, role = Role.RadioButton, onClick = onSelect),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(text = offer.title, style = MaterialTheme.typography.titleSmall)
+            Text(text = offer.formattedPrice, style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = offer.billingPeriodLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            offer.badge?.let { badge ->
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaywallLink(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium)
     }
 }
 

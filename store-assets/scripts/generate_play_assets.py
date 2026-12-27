@@ -1093,16 +1093,17 @@ def main() -> None:
         },
         {
             "filename": "02_3d_hook_titles_1080x1920.png",
-            "eyebrow": "3D Room-Anchored Hooks",
-            "headline": '3D titles <span class="hl">anchored</span><br/>to your real room',
-            "subtitle": "Receding 3D surface perspective, realistic cast shadows, and 30 fps person cutouts behind you.",
+            "eyebrow": "3D Opening Titles",
+            "headline": '3D titles that<br/><span class="hl">stand behind you</span>',
+            "subtitle": "Start with big 3D words set into the scene, lit to match, with you out in front.",
             "accent": "#5BC4FF",
             "glow": "rgba(91, 196, 255, 0.24)",
-            "custom_inner": build_hook_title_phone_inner(),
+            # A real frame from a video made in the app, cropped to fill the phone.
+            "screenshot": ROOT / "store-assets" / "source" / "hook_title_photo.jpg",
             "chips": [
-                ("Receding 3D perspective", "#5BC4FF"),
-                ("Surface cast shadows", "#F5B82E"),
-                ("Wall Snap & Walk-Out SFX", "#3DD68C"),
+                ("Matched lighting", "#5BC4FF"),
+                ("Captions built in", "#F5B82E"),
+                ("Pro, free to preview", "#3DD68C"),
             ],
         },
         {
@@ -1144,7 +1145,7 @@ def main() -> None:
             "chips": [
                 ("Shot-by-shot progress", "#5BC4FF"),
                 ("Rehearse mode", "#F5B82E"),
-                ("Google Drive import", "#3DD68C"),
+                ("Import script files", "#3DD68C"),
             ],
         },
         {

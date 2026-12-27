@@ -73,6 +73,28 @@ export function subscriptionStateGrantsAccess(
   }
 }
 
+/** Product id recorded for app-store review access; never a real Play product. */
+export const REVIEW_ACCESS_PRODUCT_ID = "review_access";
+export const REVIEW_ACCESS_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+/** A shorter configured code is refused, because the endpoint has no attempt limit. */
+export const REVIEW_CODE_MIN_LENGTH = 16;
+
+/** Drops spaces and dashes and ignores case, so a code can be typed in groups. */
+export function normalizeReviewCode(raw: unknown): string {
+  return typeof raw === "string" ? raw.slice(0, 200).replace(/[\s-]/g, "").toUpperCase() : "";
+}
+
+/** Time-limited Pro access for someone who entered the review code. */
+export function reviewAccessRecord(nowMs: number): PlayPurchaseRecord {
+  return {
+    productId: REVIEW_ACCESS_PRODUCT_ID,
+    tier: "STUDIO",
+    state: "ACTIVE",
+    expiryEpochMs: nowMs + REVIEW_ACCESS_WINDOW_MS,
+    updatedAtEpochMs: nowMs,
+  };
+}
+
 /** Real-time developer notification payload (the parts we use). */
 export interface RtdnPayload {
   packageName?: string;

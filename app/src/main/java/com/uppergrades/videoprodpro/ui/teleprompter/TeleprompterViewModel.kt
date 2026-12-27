@@ -63,6 +63,8 @@ data class TeleprompterUiState(
     val activeSceneId: String? = null,
     val isCountingDown: Boolean = false,
     val countdownRemaining: Int = 0,
+    /** Countdown is over and the camera has been asked to record, but it is not rolling yet. */
+    val isStartingTake: Boolean = false,
     val isRecording: Boolean = false,
     val recordingDurationMs: Long = 0L,
     val walkInPhase: WearWalkInPhase = WearWalkInPhase.NONE,
@@ -657,6 +659,8 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     }
 
     private fun beginCountdownAndRecord(scene: Scene) {
+        // The camera is about to roll: ignore a second tap on the phone or watch.
+        if (_uiState.value.isStartingTake) return
         countdownJob?.cancel()
         walkInCueJob?.cancel()
         startDirectionHoldJob?.cancel()
@@ -726,6 +730,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
             _uiState.value = _uiState.value.copy(
                 isCountingDown = false,
                 countdownRemaining = 0,
+                isStartingTake = true,
             )
 
             launchCameraRecording(scene)
@@ -757,6 +762,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
         if (!started) {
             audioInputManager.deactivateRouting()
             _uiState.value = _uiState.value.copy(
+                isStartingTake = false,
                 statusError = "Camera is not ready yet. Please wait a moment and try again.",
             )
             pushWearState(scene = scene, phaseOverride = WearRecordingPhase.ERROR, forceImmediate = true)
@@ -806,6 +812,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 }
 
                 _uiState.value = _uiState.value.copy(
+                    isStartingTake = false,
                     isRecording = true,
                     recordingDurationMs = 0L,
                     walkInPhase = if (walkInHoldMs > 0L) WearWalkInPhase.HOLD_OUT_OF_FRAME else WearWalkInPhase.NONE,
@@ -961,6 +968,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 startDirectionHoldJob?.cancel()
                 audioInputManager.deactivateRouting()
                 _uiState.value = _uiState.value.copy(
+                    isStartingTake = false,
                     isRecording = false,
                     isScrolling = false,
                     recordingDurationMs = 0L,

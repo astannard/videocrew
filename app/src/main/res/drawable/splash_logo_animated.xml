@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launch screen logo: the clapperboard opens, claps shut, and the record dot pulses above the app name (600 ms, plays once).
+     Drawn smaller than the launcher icon so the open arm stays inside Android's circular splash mask. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="108dp" android:height="108dp"
+            android:viewportWidth="108" android:viewportHeight="108">
+            <group android:translateX="32.24" android:translateY="24.9" android:scaleX="0.68" android:scaleY="0.68">
+                <group android:name="arm" android:rotation="-14" android:pivotX="13" android:pivotY="23">
+                    <path android:pathData="M15,14 H49 A2,2 0 0 1 51,16 V21 A2,2 0 0 1 49,23 H15 A2,2 0 0 1 13,21 V16 A2,2 0 0 1 15,14 Z" android:strokeColor="@color/prodpro_sky" android:strokeWidth="4" android:strokeLineJoin="round" android:strokeLineCap="round" android:fillColor="#00000000"/>
+                    <path android:pathData="M23,14 L19,23 M33,14 L29,23 M43,14 L39,23" android:strokeColor="@color/prodpro_sky" android:strokeWidth="4" android:strokeLineJoin="round" android:strokeLineCap="round" android:fillColor="#00000000"/>
+                </group>
+                <path android:pathData="M17,27 H47 A4,4 0 0 1 51,31 V48 A4,4 0 0 1 47,52 H17 A4,4 0 0 1 13,48 V31 A4,4 0 0 1 17,27 Z" android:strokeColor="@color/prodpro_sky" android:strokeWidth="4" android:strokeLineJoin="round" android:strokeLineCap="round" android:fillColor="#00000000"/>
+                <group android:name="dot" android:pivotX="32" android:pivotY="39.5">
+                    <path android:pathData="M27,39.5 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" android:fillColor="@color/prodpro_rec"/>
+                </group>
+            </group>
+            <!-- "VideoCrew" in Manrope ExtraBold, outlined to shapes -->
+            <group android:name="wordmark">
+                <path android:pathData="M33.89 78.5 32.04 72.44H33.22L34.73 77.42L36.27 72.44H37.45L35.6 78.5ZM38 73.33V72.32H39.14V73.33ZM38 78.5V73.96H39.14V78.5ZM42.08 78.63Q41.45 78.63 40.98 78.31Q40.51 78 40.25 77.45Q39.99 76.91 39.99 76.23Q39.99 75.53 40.25 74.99Q40.52 74.45 41 74.14Q41.49 73.83 42.14 73.83Q42.79 73.83 43.23 74.15Q43.67 74.46 43.9 75Q44.13 75.55 44.13 76.23Q44.13 76.91 43.9 77.45Q43.67 78 43.21 78.31Q42.76 78.63 42.08 78.63ZM42.27 77.61Q42.65 77.61 42.88 77.44Q43.11 77.26 43.21 76.95Q43.31 76.64 43.31 76.23Q43.31 75.82 43.21 75.5Q43.11 75.19 42.89 75.02Q42.67 74.85 42.31 74.85Q41.93 74.85 41.68 75.04Q41.43 75.22 41.31 75.54Q41.2 75.85 41.2 76.23Q41.2 76.61 41.31 76.92Q41.42 77.24 41.66 77.42Q41.9 77.61 42.27 77.61ZM43.31 78.5V75.39H43.17V72.44H44.32V78.5ZM47.44 78.63Q46.74 78.63 46.21 78.33Q45.68 78.02 45.38 77.5Q45.08 76.97 45.08 76.29Q45.08 75.54 45.37 74.99Q45.67 74.44 46.18 74.13Q46.7 73.83 47.37 73.83Q48.09 73.83 48.59 74.17Q49.09 74.5 49.33 75.11Q49.57 75.72 49.5 76.55H48.37V76.13Q48.37 75.43 48.15 75.13Q47.92 74.82 47.42 74.82Q46.84 74.82 46.56 75.18Q46.29 75.53 46.29 76.23Q46.29 76.86 46.56 77.21Q46.84 77.56 47.37 77.56Q47.71 77.56 47.95 77.41Q48.19 77.26 48.32 76.99L49.46 77.31Q49.2 77.94 48.65 78.28Q48.1 78.63 47.44 78.63ZM45.93 76.55V75.7H48.95V76.55ZM52.32 78.63Q51.64 78.63 51.12 78.32Q50.6 78.01 50.31 77.47Q50.02 76.93 50.02 76.23Q50.02 75.52 50.32 74.98Q50.61 74.44 51.13 74.13Q51.65 73.83 52.32 73.83Q53.01 73.83 53.53 74.14Q54.05 74.44 54.34 74.98Q54.63 75.53 54.63 76.23Q54.63 76.93 54.33 77.48Q54.04 78.02 53.52 78.32Q53 78.63 52.32 78.63ZM52.32 77.56Q52.87 77.56 53.14 77.19Q53.42 76.81 53.42 76.23Q53.42 75.62 53.14 75.26Q52.86 74.9 52.32 74.9Q51.95 74.9 51.71 75.07Q51.47 75.24 51.35 75.53Q51.24 75.83 51.24 76.23Q51.24 76.84 51.51 77.2Q51.79 77.56 52.32 77.56ZM57.98 78.63Q57.08 78.63 56.42 78.23Q55.76 77.84 55.4 77.12Q55.05 76.41 55.05 75.47Q55.05 74.53 55.4 73.82Q55.76 73.11 56.42 72.71Q57.08 72.32 57.98 72.32Q59.03 72.32 59.74 72.83Q60.45 73.35 60.74 74.23L59.58 74.55Q59.41 74 59.02 73.7Q58.62 73.39 57.98 73.39Q57.41 73.39 57.02 73.65Q56.64 73.91 56.44 74.37Q56.25 74.84 56.25 75.47Q56.25 76.1 56.44 76.57Q56.64 77.04 57.02 77.29Q57.41 77.55 57.98 77.55Q58.62 77.55 59.02 77.24Q59.41 76.93 59.58 76.39L60.74 76.71Q60.45 77.59 59.74 78.11Q59.03 78.63 57.98 78.63ZM61.49 78.5V73.96H62.5V75.07L62.39 74.92Q62.48 74.69 62.63 74.49Q62.78 74.3 62.99 74.17Q63.16 74.07 63.35 74.02Q63.54 73.96 63.75 73.95Q63.95 73.93 64.16 73.96V75.02Q63.97 74.97 63.72 74.98Q63.47 75 63.27 75.1Q63.07 75.19 62.93 75.35Q62.79 75.5 62.72 75.71Q62.65 75.92 62.65 76.18V78.5ZM66.9 78.63Q66.21 78.63 65.67 78.33Q65.14 78.02 64.84 77.5Q64.54 76.97 64.54 76.29Q64.54 75.54 64.83 74.99Q65.13 74.44 65.65 74.13Q66.16 73.83 66.84 73.83Q67.55 73.83 68.05 74.17Q68.55 74.5 68.79 75.11Q69.03 75.72 68.96 76.55H67.83V76.13Q67.83 75.43 67.61 75.13Q67.39 74.82 66.89 74.82Q66.3 74.82 66.03 75.18Q65.75 75.53 65.75 76.23Q65.75 76.86 66.03 77.21Q66.3 77.56 66.84 77.56Q67.17 77.56 67.41 77.41Q67.65 77.26 67.78 76.99L68.92 77.31Q68.67 77.94 68.11 78.28Q67.56 78.63 66.9 78.63ZM65.4 76.55V75.7H68.41V76.55ZM70.71 78.5 69.32 73.95 70.44 73.96 71.26 76.67 72.1 73.96H73.05L73.89 76.67L74.71 73.96H75.83L74.44 78.5H73.57L72.58 75.54L71.58 78.5Z" android:fillColor="@color/prodpro_ink"/>
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <target android:name="arm">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator android:propertyName="rotation" android:valueType="floatType"
+                    android:valueFrom="-14" android:valueTo="-28" android:duration="220"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+                <objectAnimator android:propertyName="rotation" android:valueType="floatType"
+                    android:valueFrom="-28" android:valueTo="0" android:startOffset="220" android:duration="110"
+                    android:interpolator="@android:interpolator/accelerate_quad"/>
+                <objectAnimator android:propertyName="rotation" android:valueType="floatType"
+                    android:valueFrom="0" android:valueTo="-14" android:startOffset="360" android:duration="240"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="wordmark">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator android:propertyName="translateY" android:valueType="floatType"
+                    android:valueFrom="0" android:valueTo="1.2" android:startOffset="330" android:duration="60"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+                <objectAnimator android:propertyName="translateY" android:valueType="floatType"
+                    android:valueFrom="1.2" android:valueTo="0" android:startOffset="390" android:duration="210"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="dot">
+        <aapt:attr name="android:animation">
+            <set android:ordering="together">
+                <objectAnimator android:propertyName="scaleX" android:valueType="floatType"
+                    android:valueFrom="1" android:valueTo="0.7" android:duration="220"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+                <objectAnimator android:propertyName="scaleY" android:valueType="floatType"
+                    android:valueFrom="1" android:valueTo="0.7" android:duration="220"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+                <objectAnimator android:propertyName="scaleX" android:valueType="floatType"
+                    android:valueFrom="0.7" android:valueTo="1.35" android:startOffset="330" android:duration="90"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+                <objectAnimator android:propertyName="scaleY" android:valueType="floatType"
+                    android:valueFrom="0.7" android:valueTo="1.35" android:startOffset="330" android:duration="90"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+                <objectAnimator android:propertyName="scaleX" android:valueType="floatType"
+                    android:valueFrom="1.35" android:valueTo="1" android:startOffset="420" android:duration="180"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+                <objectAnimator android:propertyName="scaleY" android:valueType="floatType"
+                    android:valueFrom="1.35" android:valueTo="1" android:startOffset="420" android:duration="180"
+                    android:interpolator="@android:interpolator/decelerate_quad"/>
+            </set>
+        </aapt:attr>
+    </target>
+</animated-vector>

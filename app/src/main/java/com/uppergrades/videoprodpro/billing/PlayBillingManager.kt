@@ -13,10 +13,12 @@ import com.android.billingclient.api.ProductDetails
 import com.android.billingclient.api.Purchase
 import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
+import com.android.billingclient.api.QueryProductDetailsResult
 import com.android.billingclient.api.QueryPurchasesParams
+import com.android.billingclient.api.UnfetchedProduct
 import com.android.billingclient.api.acknowledgePurchase
-import com.android.billingclient.api.queryProductDetails
 import com.android.billingclient.api.queryPurchasesAsync
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +27,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Google Play Billing Library 9.x manager for VideoProdPro subscriptions & one-time unlocks.
@@ -58,6 +62,9 @@ class PlayBillingManager(
     val uiState: StateFlow<BillingUiState> = _uiState.asStateFlow()
 
     private var billingClient: BillingClient? = null
+
+    /** Why Google Play last returned no plans, in words a customer can read. Null once plans load. */
+    private var catalogProblem: String? = null
 
     init {
         scope.launch {
@@ -136,16 +143,37 @@ class PlayBillingManager(
     fun refreshCatalogAndPurchases() {
         val client = billingClient ?: return
         scope.launch {
-            _uiState.update { it.copy(isLoadingProducts = true) }
-            val liveOffers = queryAllProductOffers(client)
-            _uiState.update { state ->
-                state.copy(
-                    isLoadingProducts = false,
-                    offers = liveOffers.ifEmpty { BillingCatalog.previewOffers() },
-                )
-            }
+            loadOffers(client)
             queryAndSyncActivePurchases(client, showRestoreMessage = false)
         }
+    }
+
+    /**
+     * Asks Google Play for the plans again if they haven't loaded yet. Called whenever the
+     * subscribe screen opens, so one failed attempt at start-up doesn't last until the app is
+     * fully closed.
+     */
+    fun reloadCatalogIfMissing() {
+        val state = _uiState.value
+        if (state.isLoadingProducts || state.offers.any { it.isSubscription && it.isLiveStoreOffer }) return
+        start()
+    }
+
+    private suspend fun loadOffers(client: BillingClient): List<PlanOffer> {
+        _uiState.update { it.copy(isLoadingProducts = true) }
+        val liveOffers = queryAllProductOffers(client)
+        _uiState.update { state ->
+            state.copy(
+                isLoadingProducts = false,
+                billingUnavailable = if (liveOffers.isNotEmpty()) false else state.billingUnavailable,
+                // Never swap plans that already loaded for the fallback ones.
+                offers = liveOffers.ifEmpty {
+                    state.offers.filter { it.isLiveStoreOffer }
+                        .ifEmpty { BillingCatalog.previewOffers() }
+                },
+            )
+        }
+        return liveOffers
     }
 
     fun restorePurchases() {
@@ -162,18 +190,31 @@ class PlayBillingManager(
 
     fun launchPurchase(activity: Activity, offer: PlanOffer) {
         val client = billingClient
-        if (client == null || _uiState.value.billingUnavailable) {
+        if (client == null) {
+            start()
             _uiState.update {
-                it.copy(errorMessage = "Google Play Billing isn't available on this device.")
+                it.copy(errorMessage = "Still connecting to Google Play. Please try again in a moment.")
             }
             return
         }
         val details = offer.productDetails
         if (details == null || !offer.isLiveStoreOffer) {
-            _uiState.update {
-                it.copy(
-                    errorMessage = "VideoCrew Pro subscriptions will be purchasable once products are published in Google Play Console. You can still use your own Gemini API key in Settings → Advanced.",
-                )
+            // The plans haven't loaded, so the price on screen is only a placeholder. Try once
+            // more, then let the customer see the real price before they tap again.
+            _uiState.update { it.copy(isPurchasing = true, errorMessage = null, statusMessage = null) }
+            scope.launch {
+                val loaded = loadOffers(client).any { it.productId == offer.productId }
+                _uiState.update {
+                    it.copy(
+                        isPurchasing = false,
+                        statusMessage = if (loaded) "Plans loaded. Check the price, then tap again." else null,
+                        errorMessage = if (loaded) {
+                            null
+                        } else {
+                            catalogProblem ?: "Google Play didn't return this plan. Please try again later."
+                        },
+                    )
+                }
             }
             return
         }
@@ -269,9 +310,10 @@ class PlayBillingManager(
         val subsParams = QueryProductDetailsParams.newBuilder()
             .setProductList(subsProducts)
             .build()
-        val subsResult = runCatching { client.queryProductDetails(subsParams) }.getOrNull()
-        if (subsResult?.billingResult?.responseCode == BillingClient.BillingResponseCode.OK) {
-            val detailsList = subsResult.productDetailsList.orEmpty()
+        val subsReply = fetchProducts(client, subsParams)
+        catalogProblem = describeCatalogProblem(subsReply)
+        if (subsReply?.first?.responseCode == BillingClient.BillingResponseCode.OK) {
+            val detailsList = subsReply.second.productDetailsList
             // Present Annual first (recommended), then Monthly.
             val ordered = listOf(
                 BillingCatalog.PRODUCT_STUDIO_ANNUAL,
@@ -292,14 +334,53 @@ class PlayBillingManager(
         val inAppParams = QueryProductDetailsParams.newBuilder()
             .setProductList(inAppProducts)
             .build()
-        val inAppResult = runCatching { client.queryProductDetails(inAppParams) }.getOrNull()
-        if (inAppResult?.billingResult?.responseCode == BillingClient.BillingResponseCode.OK) {
-            inAppResult.productDetailsList.orEmpty().forEach { details ->
+        val inAppReply = fetchProducts(client, inAppParams)
+        if (inAppReply?.first?.responseCode == BillingClient.BillingResponseCode.OK) {
+            inAppReply.second.productDetailsList.forEach { details ->
                 toOneTimePlanOffer(details)?.let { resultOffers.add(it) }
             }
         }
 
         return resultOffers
+    }
+
+    /** Null means Google Play never answered. */
+    private suspend fun fetchProducts(
+        client: BillingClient,
+        params: QueryProductDetailsParams,
+    ): Pair<BillingResult, QueryProductDetailsResult>? = withTimeoutOrNull(CATALOG_TIMEOUT_MS) {
+        suspendCancellableCoroutine { continuation ->
+            client.queryProductDetailsAsync(params) { billingResult, detailsResult ->
+                if (continuation.isActive) continuation.resume(billingResult to detailsResult)
+            }
+        }
+    }
+
+    /** The codes in brackets are for support: they say exactly what Google Play replied. */
+    private fun describeCatalogProblem(
+        reply: Pair<BillingResult, QueryProductDetailsResult>?,
+    ): String? {
+        if (reply == null) {
+            Log.w(TAG, "Plans: no reply from Google Play")
+            return "Google Play didn't answer. Check your connection and try again. (Play T)"
+        }
+        val (result, details) = reply
+        if (result.responseCode != BillingClient.BillingResponseCode.OK) {
+            Log.w(TAG, "Plans: code=${result.responseCode} ${result.debugMessage}")
+            return "Google Play couldn't load the plans. Check you're signed in to the Play Store and online, " +
+                "then try again. (Play R${result.responseCode})"
+        }
+        val missing = details.unfetchedProductList
+        missing.forEach { Log.w(TAG, "Plans: ${it.productId} not returned, status=${it.statusCode}") }
+        if (details.productDetailsList.isNotEmpty()) return null
+        val status = missing.firstOrNull()?.statusCode
+        return when (status) {
+            UnfetchedProduct.StatusCode.PRODUCT_NOT_FOUND ->
+                "Google Play can't find VideoCrew's plans for this account yet. Please try again later. (Play P$status)"
+            UnfetchedProduct.StatusCode.NO_ELIGIBLE_OFFER ->
+                "Google Play has no VideoCrew plan available for this account or country. (Play P$status)"
+            else -> "Google Play returned no plans. Please try again later. (Play P${status ?: "none"})"
+        }
     }
 
     private fun toSubscriptionPlanOffer(details: ProductDetails): PlanOffer? {
@@ -346,6 +427,15 @@ class PlayBillingManager(
             offerToken = null,
             productDetails = details,
         )
+    }
+
+    /** Checks an app-store review code with the server and opens Pro if it's right. */
+    suspend fun redeemReviewCode(code: String): ReviewCodeResult {
+        val result = serverVerifier?.redeemReviewCode(code.trim()) ?: ReviewCodeResult.Unavailable
+        if (result is ReviewCodeResult.Granted) {
+            entitlementRepository.grantReviewAccess(result.untilEpochMs)
+        }
+        return result
     }
 
     private suspend fun queryAndSyncActivePurchases(
@@ -494,5 +584,6 @@ class PlayBillingManager(
 
     companion object {
         private const val TAG = "PlayBillingManager"
+        private const val CATALOG_TIMEOUT_MS = 15_000L
     }
 }

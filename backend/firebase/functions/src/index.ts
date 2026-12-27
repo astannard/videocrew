@@ -41,8 +41,12 @@ import {
 } from "./playBilling";
 import {
   classifyRtdn,
+  normalizeReviewCode,
   PlayPurchaseRecord,
   resolveEntitlementFromRecords,
+  REVIEW_ACCESS_PRODUCT_ID,
+  REVIEW_CODE_MIN_LENGTH,
+  reviewAccessRecord,
   RtdnPayload,
 } from "./billingState";
 
@@ -52,6 +56,10 @@ const db = getFirestore(app, process.env.FIRESTORE_DATABASE_ID || "videocrewdb")
 // Stored securely in Google Cloud Secret Manager:
 // npx -y firebase-tools@latest functions:secrets:set GEMINI_API_KEY
 const geminiApiKey = defineSecret("GEMINI_API_KEY");
+
+// Code given to Google Play's reviewers so they can open Pro without paying:
+// npx -y firebase-tools@latest functions:secrets:set REVIEW_ACCESS_CODE
+const reviewAccessCode = defineSecret("REVIEW_ACCESS_CODE");
 
 const VALID_ACTIONS = new Set<AiScriptAction>([
   "GENERATE_FROM_IDEA",
@@ -93,11 +101,13 @@ function sceneShotEditDocRef(uid: string, sceneKey: string) {
   return db.collection("users").doc(uid).collection("sceneShotEdits").doc(hashSceneKey(sceneKey));
 }
 
-async function authenticateRequest(req: {
-  header(name: string): string | undefined;
-}): Promise<{ uid: string }> {
+async function authenticateRequest(
+  req: { header(name: string): string | undefined },
+  options: { requireAppCheck?: boolean } = {},
+): Promise<{ uid: string }> {
   // 1. Verify Firebase App Check (Play Integrity / App Attest) when enforced
-  const enforceAppCheck = process.env.ALLOW_UNVERIFIED_APP_CHECK !== "true";
+  const enforceAppCheck =
+    (options.requireAppCheck ?? true) && process.env.ALLOW_UNVERIFIED_APP_CHECK !== "true";
   const appCheckToken = req.header("X-Firebase-AppCheck");
   if (enforceAppCheck) {
     if (!appCheckToken) {
@@ -721,6 +731,65 @@ export const verifyPlaySubscription = onRequest(
       }
       logger.error("verifyPlaySubscription failed", { err: String(err) });
       res.status(500).json({ code: "INTERNAL_ERROR", message: "Failed to verify purchase." });
+    }
+  },
+);
+
+/**
+ * Gives an app-store reviewer time-limited Pro (`POST /redeemReviewCode`).
+ *
+ * App Check is not required here: review devices can fail Play Integrity, and the secret
+ * code is what grants access. The grant is stored like a purchase, so later Play syncs keep it.
+ */
+export const redeemReviewCode = onRequest(
+  {
+    region: "europe-west2",
+    timeoutSeconds: 30,
+    memory: "256MiB",
+    maxInstances: 2,
+    secrets: [reviewAccessCode],
+  },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).json({ code: "METHOD_NOT_ALLOWED", message: "Use POST." });
+      return;
+    }
+    try {
+      const { uid } = await authenticateRequest(req, { requireAppCheck: false });
+      const expected = normalizeReviewCode(reviewAccessCode.value());
+      if (expected.length < REVIEW_CODE_MIN_LENGTH) {
+        logger.error("REVIEW_ACCESS_CODE is missing or too short", { length: expected.length });
+        throw new HttpError(503, "REVIEW_CODE_NOT_SET", "Review access isn't set up.");
+      }
+      const given = normalizeReviewCode((req.body ?? {}).code);
+      const digest = (s: string) => crypto.createHash("sha256").update(s).digest();
+      if (!crypto.timingSafeEqual(digest(given), digest(expected))) {
+        throw new HttpError(403, "INVALID_CODE", "That code isn't right.");
+      }
+
+      const nowMs = Date.now();
+      const record = reviewAccessRecord(nowMs);
+      const recordId = REVIEW_ACCESS_PRODUCT_ID;
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(purchaseRecordsCol(uid));
+        const current = (await tx.get(entitlementDocRef(uid))).data() as Partial<EntitlementDoc>;
+        const others = snap.docs
+          .filter((d) => d.id !== recordId)
+          .map((d) => d.data() as PlayPurchaseRecord);
+        tx.set(purchaseRecordsCol(uid).doc(recordId), record);
+        tx.set(entitlementDocRef(uid), entitlementFromRecords(current, [...others, record], nowMs), {
+          merge: true,
+        });
+      });
+      logger.info("Review access granted", { uid });
+      res.status(200).json({ expiresAtEpochMs: record.expiryEpochMs });
+    } catch (err) {
+      if (err instanceof HttpError) {
+        res.status(err.statusCode).json({ code: err.code, message: err.message });
+        return;
+      }
+      logger.error("redeemReviewCode failed", { err: String(err) });
+      res.status(500).json({ code: "INTERNAL_ERROR", message: "Couldn't check the code." });
     }
   },
 );

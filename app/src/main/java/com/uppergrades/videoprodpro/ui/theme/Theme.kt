@@ -35,8 +35,8 @@ private val StudioScheme = darkColorScheme(
     surfaceContainer = ProdSurface,
     surfaceContainerHigh = ProdSurfaceRaised,
     surfaceContainerHighest = ProdSurfaceRaised,
-    outline = ProdLine,
-    outlineVariant = ProdLine,
+    outline = ProdOutline,
+    outlineVariant = ProdLineSoft,
 )
 
 private val DaylightScheme = lightColorScheme(
@@ -63,7 +63,7 @@ private val DaylightScheme = lightColorScheme(
     surfaceContainer = Daylight.Surface,
     surfaceContainerHigh = Daylight.SurfaceRaised,
     surfaceContainerHighest = Daylight.SurfaceRaised,
-    outline = Daylight.Line,
+    outline = Daylight.Outline,
     outlineVariant = Daylight.Line,
 )
 

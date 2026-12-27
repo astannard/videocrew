@@ -1,6 +1,6 @@
 # VideoCrew Privacy Policy
 
-**Last updated:** December 23, 2026  
+**Last updated:** December 24, 2026  
 **Publisher:** UpperGrades ("we", "us", "our")  
 **App:** VideoCrew (`com.uppergrades.videocrew`) for Android & Wear OS  
 **Website:** https://videocrew.app  
@@ -14,7 +14,7 @@ VideoCrew is built for **100% on-device video and audio production**:
 
 - **Your video recordings, audio tracks, intros, outros, music beds, and final exported videos never leave your device.** All filming, teleprompting, auto-zoom, silence cropping, GPU color grading, loudness normalization, and caption rendering run locally on your phone.
 - **No ads and no data selling.** We do not show third-party ads, sell personal data, or track you across other apps or websites.
-- **Only optional cloud features touch the network** — specifically AI Script Generation, Google Play subscription verification, optional Google Drive script sync, and anonymous app analytics.
+- **Only optional cloud features touch the network** — specifically AI Script Generation, Google Play subscription verification, and anonymous app analytics.
 
 ---
 
@@ -30,8 +30,7 @@ VideoCrew is built for **100% on-device video and audio production**:
 - **Anonymous Account & Device Anti-Abuse Identifier:** To manage your 5 free Pro trial AI script runs and VideoCrew Pro subscription quota without forcing account registration, VideoCrew uses **Firebase Anonymous Authentication**, **Firebase App Check (Google Play Integrity)**, and a one-way **SHA-256 hash** of your app-scoped Android ID. We do not collect your name, email address, or phone number for core app usage.
 - **AI Script Prompts & Script Text (Optional):** When you use Managed Cloud AI Scripting (such as *AI Script Studio*, *Auto-Direct*, *Rewrites*, or *Opening Hooks*), the topic notes, script text, and voice/tone parameters you submit are sent over HTTPS to our Cloud Function proxy (hosted in `europe-west2`, London) and forwarded ephemerally to Google's Gemini API to generate your script. We do **not** permanently store your script prompts or generated scripts on our servers, and we do not use your scripts to train AI models.
 - **Subscriptions & Purchase Receipts:** VideoCrew Pro subscriptions are processed exclusively by **Google Play Billing**. We receive non-financial purchase tokens and subscription status notifications from Google Play to verify your entitlement and sync your monthly AI script quota in Cloud Firestore. We never receive or store your credit card or payment details. To link a purchase to your anonymous account, the app passes your anonymous Firebase user ID to Google Play as the purchase's account identifier; it contains no personal details.
-- **Optional Google Drive Sync (VideoCrew Pro):** If you explicitly connect Google Drive, VideoCrew requests read-only access (`drive.readonly`) solely to list and import script files (`.txt`, `.md`, `.vpml`, `.xml`, `.zip`) from your chosen `VideoCrew` folder and its first-level project subfolders. Files are imported locally onto your device and are never uploaded to VideoCrew servers. VideoCrew's use and transfer of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/workspace/terms/api-services-user-data-policy), including the Limited Use requirements.
-- **Product Analytics:** We use **Firebase Analytics** to record high-level, non-personal product events (such as trial runs used and upgrade funnel events) so we can understand feature usage and improve the app.
+- **Product Analytics:** We use **Firebase Analytics** to record high-level, non-personal product events (such as trial runs used and upgrade funnel events) so we can understand feature usage and improve the app. Firebase Analytics also works out your approximate location (such as country or city) from your internet address. We never ask for your phone's location, and VideoCrew does not collect your advertising ID.
 
 ---
 
@@ -42,7 +41,7 @@ VideoCrew is built for **100% on-device video and audio production**:
 | **Camera (`CAMERA`)** | Record video takes in the teleprompter studio and stream the live rear-camera viewfinder to your paired Wear OS watch. |
 | **Microphone (`RECORD_AUDIO`)** | Record voice audio with your takes, drive the live mic VU meter, and detect silence for auto-stop and silence cropping. |
 | **Bluetooth / Audio Settings (`BLUETOOTH_CONNECT`, `MODIFY_AUDIO_SETTINGS`)** | Detect and route audio from external Bluetooth or USB wireless microphones (such as DJI Mic or RØDE Wireless). |
-| **Internet (`INTERNET`)** | Optional Managed Cloud AI scripting, Google Play Billing verification, optional Google Drive script sync, and anonymous analytics. |
+| **Internet (`INTERNET`)** | Optional Managed Cloud AI scripting, Google Play Billing verification, and anonymous analytics. |
 
 ---
 
@@ -52,7 +51,6 @@ We rely on trusted Google infrastructure to operate optional cloud features:
 - **Google Play Billing** — subscription checkout and renewals ([Google Privacy Policy](https://policies.google.com/privacy))
 - **Firebase (Google Cloud — `europe-west2`)** — Anonymous Auth, Cloud Firestore (entitlement & quota counters), Cloud Functions, App Check (Play Integrity), and Firebase Analytics ([Firebase Privacy & Security](https://firebase.google.com/support/privacy))
 - **Google Gemini API** — ephemeral AI script generation when you tap an AI scripting action
-- **Google Drive API** — optional read-only script import when explicitly connected by you
 
 ---
 
@@ -60,7 +58,7 @@ We rely on trusted Google infrastructure to operate optional cloud features:
 
 - **On-device data:** Delete individual takes, scenes, projects, or uninstall VideoCrew at any time to permanently erase all local data. Videos you explicitly saved to Photos remain in your device gallery until you delete them there.
 - **Server-side entitlement & quota records:** Anonymous Firebase UID entitlement documents and hashed trial counters are retained while your subscription or trial record is active so we can honor purchases and prevent trial abuse.
-- **Requesting data deletion:** To request deletion of your anonymous cloud entitlement record or any support correspondence, email **support@videocrew.app** with the subject *"VideoCrew Data Deletion Request"*. You can also disconnect Google Drive access at any time from VideoCrew's Drive sheet or your [Google Account Third-Party Access](https://myaccount.google.com/permissions) settings.
+- **Requesting data deletion:** To request deletion of your anonymous cloud entitlement record or any support correspondence, email **support@videocrew.app** with the subject *"VideoCrew Data Deletion Request"*.
 
 ---
 

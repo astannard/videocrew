@@ -7,16 +7,27 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.compose.CameraXViewfinder
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,17 +36,23 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,17 +93,17 @@ import androidx.compose.material.icons.filled.WavingHand
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -103,15 +120,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -133,16 +154,23 @@ import com.uppergrades.videoprodpro.domain.TakeFileNameGenerator
 import com.uppergrades.videoprodpro.shared.DirectionCueClassifier
 import com.uppergrades.videoprodpro.shared.DirectionCueKind
 import com.uppergrades.videoprodpro.shared.WearCommand
+import com.uppergrades.videoprodpro.ui.components.StudioProgressBar
+import com.uppergrades.videoprodpro.ui.components.StudioSlider
 import com.uppergrades.videoprodpro.ui.takes.formatDuration
 import com.uppergrades.videoprodpro.ui.theme.DirectionCueViolet
 import com.uppergrades.videoprodpro.ui.theme.DirectionEndCyan
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
+import com.uppergrades.videoprodpro.ui.theme.DirectionTagStyle
 import com.uppergrades.videoprodpro.ui.theme.StudioRecordRed
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import com.uppergrades.videoprodpro.ui.theme.ProdProTheme
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+
+private const val FILMING_SWAP_MS = 200
+private val filmingSwapEnter = fadeIn(tween(FILMING_SWAP_MS)) + expandVertically(tween(FILMING_SWAP_MS))
+private val filmingSwapExit = fadeOut(tween(FILMING_SWAP_MS)) + shrinkVertically(tween(FILMING_SWAP_MS))
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -207,6 +235,56 @@ fun TeleprompterScreen(
     var showMicSheet by remember { mutableStateOf(false) }
     var isLandscapePreferred by remember { mutableStateOf(false) }
     var assistCoachMessage by remember { mutableStateOf<String?>(null) }
+    var showStopTakeDialog by remember { mutableStateOf(false) }
+    var showFilmingSpeed by remember { mutableStateOf(false) }
+
+    // From the countdown until the take ends, only the script, directions and take controls stay on screen.
+    val isFilming = uiState.isCountingDown || uiState.isStartingTake || uiState.isRecording
+
+    // Setup controls and filming controls swap with one short, shared fade. Nothing here runs mid-take.
+    val setupControlsAlpha by animateFloatAsState(
+        targetValue = if (isFilming) 0f else 1f,
+        animationSpec = tween(FILMING_SWAP_MS),
+        label = "setupControlsAlpha",
+    )
+    // Moves with the top bar, so the script slides up smoothly instead of jumping.
+    val scriptTopInset by animateDpAsState(
+        targetValue = if (isFilming) WindowInsets.statusBars.asPaddingValues().calculateTopPadding() else 0.dp,
+        animationSpec = tween(FILMING_SWAP_MS),
+        label = "scriptTopInset",
+    )
+
+    // A tick on each countdown number. None at zero: the camera is about to roll.
+    val haptics = LocalHapticFeedback.current
+    LaunchedEffect(uiState.isCountingDown, uiState.countdownRemaining) {
+        if (uiState.isCountingDown && uiState.countdownRemaining > 0) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+
+    LaunchedEffect(isFilming) {
+        if (isFilming) {
+            showSettingsSheet = false
+            showMicSheet = false
+            assistCoachMessage = null
+        } else {
+            showFilmingSpeed = false
+        }
+    }
+
+    // The take can also end by itself (silence auto-stop, watch remote) while the question is open.
+    LaunchedEffect(uiState.isRecording) {
+        if (!uiState.isRecording) showStopTakeDialog = false
+    }
+
+    // Back never ends a take without asking. During the countdown it just cancels the countdown.
+    BackHandler(enabled = uiState.isRecording || uiState.isCountingDown) {
+        if (uiState.isRecording) {
+            showStopTakeDialog = true
+        } else {
+            viewModel.cancelCountdown()
+        }
+    }
 
     LaunchedEffect(assistCoachMessage) {
         if (assistCoachMessage != null) {
@@ -453,235 +531,240 @@ fun TeleprompterScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             // 2a. Top HUD Bar (Back, Scene/Take info, Mic selector + meter, Orientation, Settings)
             val nextTakeNum = scene?.let { TakeFileNameGenerator.nextTakeNumber(it.takes) } ?: 1
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Color.Black.copy(alpha = (settings.overlayOpacity + 0.25f).coerceAtMost(0.9f)),
-                    )
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            AnimatedVisibility(
+                visible = !isFilming,
+                enter = filmingSwapEnter,
+                exit = filmingSwapExit,
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                ) {
-                    IconButton(
-                        onClick = {
-                            if (uiState.isRecording) viewModel.stopRecording()
-                            onBack()
-                        },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to scenes",
-                            tint = Color.White,
-                        )
-                    }
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                // Connected Wear OS Watch remote badge (highlighted while live preview is streaming)
-                if (isWatchConnected || isWatchPreviewStreaming) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isWatchPreviewStreaming) {
-                            StudioTertiary.copy(alpha = 0.85f)
-                        } else {
-                            StudioTertiary.copy(alpha = 0.22f)
-                        },
-                        border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.8f)),
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Watch,
-                                contentDescription = if (isWatchPreviewStreaming) {
-                                    "Streaming live preview to Wear OS watch"
-                                } else {
-                                    "Wear OS watch remote connected"
-                                },
-                                tint = if (isWatchPreviewStreaming) Color.Black else StudioTertiary,
-                                modifier = Modifier.size(18.dp),
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color.Black.copy(alpha = (settings.overlayOpacity + 0.25f).coerceAtMost(0.9f)),
                             )
-                        }
-                    }
-                }
-
-                // Mic selector chip with live audio meter (DJI Mic USB-C / BT / Internal)
-                MicHudPill(
-                    selectedMic = selectedMic,
-                    audioLevel = audioLevel,
-                    onClick = { showMicSheet = true },
-                )
-
-                // Front / Rear camera flip (useful when framing with the watch preview)
-                Surface(
-                    shape = CircleShape,
-                    color = if (!isFrontCamera) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                    } else {
-                        Color.Black.copy(alpha = 0.55f)
-                    },
-                ) {
-                    IconButton(
-                        onClick = { viewModel.flipCamera() },
-                        enabled = !uiState.isRecording && !uiState.isCountingDown,
-                        modifier = Modifier.size(40.dp),
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Cameraswitch,
-                            contentDescription = if (isFrontCamera) {
-                                "Switch to rear camera"
-                            } else {
-                                "Switch to front camera"
-                            },
-                            tint = if (!isFrontCamera) Color.Black else Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-
-                // Orientation toggle (default vertical; switch to landscape when not recording)
-                Surface(
-                    shape = CircleShape,
-                    color = if (isLandscapePreferred) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                    } else {
-                        Color.Black.copy(alpha = 0.55f)
-                    },
-                ) {
-                    IconButton(
-                        onClick = {
-                            if (!uiState.isRecording && !uiState.isCountingDown) {
-                                isLandscapePreferred = !isLandscapePreferred
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.55f),
+                        ) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to scenes",
+                                    tint = Color.White,
+                                )
                             }
-                        },
-                        enabled = !uiState.isRecording && !uiState.isCountingDown,
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ScreenRotation,
-                            contentDescription = if (isLandscapePreferred) {
-                                "Switch to portrait orientation"
-                            } else {
-                                "Switch to landscape orientation"
-                            },
-                            tint = if (isLandscapePreferred) Color.Black else Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
+                        }
 
-                // Settings button
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                ) {
-                    IconButton(
-                        onClick = { showSettingsSheet = true },
-                        modifier = Modifier.size(40.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Teleprompter settings",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-            }
+                        Spacer(Modifier.weight(1f))
 
-            // 2a-bis. Filming Assist Quick Strip (Whole-Scene AE/AWB Lock, Outdoor Sunlight Mode, Framing Grid, Walk-In Hook)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Color.Black.copy(alpha = (settings.overlayOpacity + 0.22f).coerceAtMost(0.88f)),
-                    )
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilmingAssistChip(
-                    icon = if (isExposureLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                    label = if (isExposureLocked) "Light Locked (Scene)" else "Lock Light",
-                    active = isExposureLocked,
-                    activeColor = DirectionStartAmber,
-                    onClick = { viewModel.toggleExposureWhiteBalanceLock() },
-                )
-                FilmingAssistChip(
-                    icon = Icons.Default.WbSunny,
-                    label = if (isSunlightMode) "Max Bright" else "Sunlight",
-                    active = isSunlightMode,
-                    activeColor = Color(0xFFFFD54F),
-                    onClick = { viewModel.toggleSunlightMode() },
-                )
-                FilmingAssistChip(
-                    icon = Icons.Default.GridOn,
-                    label = if (showFramingGrid) "Grid On" else "Grid",
-                    active = showFramingGrid,
-                    activeColor = DirectionEndCyan,
-                    onClick = { viewModel.toggleFramingGrid() },
-                )
-                val walkInSec = activeWalkInSeconds
-                val walkInLabel = if (walkInSec <= 0f) {
-                    "Walk-In"
-                } else {
-                    val formatted = if (walkInSec % 1f == 0f) {
-                        "${walkInSec.toInt()}s"
-                    } else {
-                        String.format(Locale.US, "%.1fs", walkInSec)
-                    }
-                    "Walk-In $formatted"
-                }
-                FilmingAssistChip(
-                    icon = Icons.AutoMirrored.Filled.DirectionsWalk,
-                    label = walkInLabel,
-                    active = walkInSec > 0f,
-                    activeColor = Color(0xFF4ADE80),
-                    onClick = {
-                        val presets = listOf(0f, 1.5f, 2f, 3f)
-                        val nextWalkIn = presets.firstOrNull { it > walkInSec + 0.05f } ?: 0f
-                        viewModel.cycleWalkInHookSeconds()
-                        assistCoachMessage = if (nextWalkIn <= 0f) {
-                            "Walk-In off for this shot — starts straight on your lines."
-                        } else {
-                            val nextText = if (nextWalkIn % 1f == 0f) {
-                                "${nextWalkIn.toInt()}s"
-                            } else {
-                                String.format(Locale.US, "%.1fs", nextWalkIn)
+                        // Connected Wear OS Watch remote badge (highlighted while live preview is streaming)
+                        if (isWatchConnected || isWatchPreviewStreaming) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isWatchPreviewStreaming) {
+                                    StudioTertiary.copy(alpha = 0.85f)
+                                } else {
+                                    StudioTertiary.copy(alpha = 0.22f)
+                                },
+                                border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.8f)),
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Watch,
+                                        contentDescription = if (isWatchPreviewStreaming) {
+                                            "Streaming live preview to Wear OS watch"
+                                        } else {
+                                            "Wear OS watch remote connected"
+                                        },
+                                        tint = if (isWatchPreviewStreaming) Color.Black else StudioTertiary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
                             }
-                            "Walk-In $nextText for this shot only: records an empty intro frame for 3D titles behind you, then cues you to step in."
                         }
-                    },
-                )
-                val autoStopEnabled = settings.autoStopOnSilence
-                val silenceSecLabel = if (settings.silenceStopSeconds % 1f == 0f) {
-                    "${settings.silenceStopSeconds.toInt()}s"
-                } else {
-                    String.format(Locale.US, "%.1fs", settings.silenceStopSeconds)
-                }
-                FilmingAssistChip(
-                    icon = Icons.Default.Mic,
-                    label = if (autoStopEnabled) "Auto-Stop $silenceSecLabel" else "Auto-Stop",
-                    active = autoStopEnabled,
-                    activeColor = DirectionCueViolet,
-                    onClick = {
-                        val nextEnabled = !autoStopEnabled
-                        viewModel.updateAutoStopOnSilence(nextEnabled)
-                        assistCoachMessage = if (nextEnabled) {
-                            "Auto-Stop on: stops recording hands-free after $silenceSecLabel of silence at the end of your script."
+
+                        // Mic selector chip with live audio meter (DJI Mic USB-C / BT / Internal)
+                        MicHudPill(
+                            selectedMic = selectedMic,
+                            audioLevel = audioLevel,
+                            onClick = { showMicSheet = true },
+                        )
+
+                        // Front / Rear camera flip (useful when framing with the watch preview)
+                        Surface(
+                            shape = CircleShape,
+                            color = if (!isFrontCamera) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                            } else {
+                                Color.Black.copy(alpha = 0.55f)
+                            },
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.flipCamera() },
+                                enabled = !uiState.isRecording && !uiState.isCountingDown,
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Cameraswitch,
+                                    contentDescription = if (isFrontCamera) {
+                                        "Switch to rear camera"
+                                    } else {
+                                        "Switch to front camera"
+                                    },
+                                    tint = if (!isFrontCamera) Color.Black else Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        // Orientation toggle (default vertical; switch to landscape when not recording)
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isLandscapePreferred) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                            } else {
+                                Color.Black.copy(alpha = 0.55f)
+                            },
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (!uiState.isRecording && !uiState.isCountingDown) {
+                                        isLandscapePreferred = !isLandscapePreferred
+                                    }
+                                },
+                                enabled = !uiState.isRecording && !uiState.isCountingDown,
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ScreenRotation,
+                                    contentDescription = if (isLandscapePreferred) {
+                                        "Switch to portrait orientation"
+                                    } else {
+                                        "Switch to landscape orientation"
+                                    },
+                                    tint = if (isLandscapePreferred) Color.Black else Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        // Settings button
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.55f),
+                        ) {
+                            IconButton(
+                                onClick = { showSettingsSheet = true },
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Teleprompter settings",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // 2a-bis. Filming Assist Quick Strip (Whole-Scene AE/AWB Lock, Outdoor Sunlight Mode, Framing Grid, Walk-In Hook)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color.Black.copy(alpha = (settings.overlayOpacity + 0.22f).coerceAtMost(0.88f)),
+                            )
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilmingAssistChip(
+                            icon = if (isExposureLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            label = if (isExposureLocked) "Light Locked (Scene)" else "Lock Light",
+                            active = isExposureLocked,
+                            activeColor = DirectionStartAmber,
+                            onClick = { viewModel.toggleExposureWhiteBalanceLock() },
+                        )
+                        FilmingAssistChip(
+                            icon = Icons.Default.WbSunny,
+                            label = if (isSunlightMode) "Max Bright" else "Sunlight",
+                            active = isSunlightMode,
+                            activeColor = Color(0xFFFFD54F),
+                            onClick = { viewModel.toggleSunlightMode() },
+                        )
+                        FilmingAssistChip(
+                            icon = Icons.Default.GridOn,
+                            label = if (showFramingGrid) "Grid On" else "Grid",
+                            active = showFramingGrid,
+                            activeColor = DirectionEndCyan,
+                            onClick = { viewModel.toggleFramingGrid() },
+                        )
+                        val walkInSec = activeWalkInSeconds
+                        val walkInLabel = if (walkInSec <= 0f) {
+                            "Walk-In"
                         } else {
-                            "Auto-Stop off — tap Stop when you finish your take."
+                            val formatted = if (walkInSec % 1f == 0f) {
+                                "${walkInSec.toInt()}s"
+                            } else {
+                                String.format(Locale.US, "%.1fs", walkInSec)
+                            }
+                            "Walk-In $formatted"
                         }
-                    },
-                )
+                        FilmingAssistChip(
+                            icon = Icons.AutoMirrored.Filled.DirectionsWalk,
+                            label = walkInLabel,
+                            active = walkInSec > 0f,
+                            activeColor = Color(0xFF4ADE80),
+                            onClick = {
+                                val presets = listOf(0f, 1.5f, 2f, 3f)
+                                val nextWalkIn = presets.firstOrNull { it > walkInSec + 0.05f } ?: 0f
+                                viewModel.cycleWalkInHookSeconds()
+                                assistCoachMessage = if (nextWalkIn <= 0f) {
+                                    "Walk-In off for this shot — starts straight on your lines."
+                                } else {
+                                    val nextText = if (nextWalkIn % 1f == 0f) {
+                                        "${nextWalkIn.toInt()}s"
+                                    } else {
+                                        String.format(Locale.US, "%.1fs", nextWalkIn)
+                                    }
+                                    "Walk-In $nextText for this shot only: records an empty intro frame for 3D titles behind you, then cues you to step in."
+                                }
+                            },
+                        )
+                        val autoStopEnabled = settings.autoStopOnSilence
+                        val silenceSecLabel = if (settings.silenceStopSeconds % 1f == 0f) {
+                            "${settings.silenceStopSeconds.toInt()}s"
+                        } else {
+                            String.format(Locale.US, "%.1fs", settings.silenceStopSeconds)
+                        }
+                        FilmingAssistChip(
+                            icon = Icons.Default.Mic,
+                            label = if (autoStopEnabled) "Auto-Stop $silenceSecLabel" else "Auto-Stop",
+                            active = autoStopEnabled,
+                            activeColor = DirectionCueViolet,
+                            onClick = {
+                                val nextEnabled = !autoStopEnabled
+                                viewModel.updateAutoStopOnSilence(nextEnabled)
+                                assistCoachMessage = if (nextEnabled) {
+                                    "Auto-Stop on: stops recording hands-free after $silenceSecLabel of silence at the end of your script."
+                                } else {
+                                    "Auto-Stop off — tap Stop when you finish your take."
+                                }
+                            },
+                        )
+                    }
+                }
             }
 
             AnimatedVisibility(
@@ -741,94 +824,84 @@ fun TeleprompterScreen(
                                     ),
                                 ),
                             )
+                            .padding(top = scriptTopInset)
                             .padding(horizontal = 20.dp, vertical = 8.dp)
                             .clickable(
                                 enabled = !uiState.isCountingDown,
                                 onClick = { viewModel.toggleScrolling(scene) },
                             ),
                     ) {
-                        // Pinned Scene / Shot / Take / Recording header right above the eye-line
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        // Setup header. While filming, the same details move to the bottom deck.
+                        AnimatedVisibility(
+                            visible = !isFilming,
+                            enter = filmingSwapEnter,
+                            exit = filmingSwapExit,
                         ) {
-                            Text(
-                                text = headerTitle,
-                                color = Color.White.copy(alpha = 0.88f),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (uiState.isRecording) {
+                            Column {
+                                // Pinned Scene / Shot / Take / Recording header right above the eye-line
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(StudioRecordRed),
-                                    )
                                     Text(
-                                        text = formatDuration(uiState.recordingDurationMs),
-                                        color = StudioRecordRed,
+                                        text = headerTitle,
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (uiState.isScrolling) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = DirectionEndCyan.copy(alpha = 0.22f),
+                                            border = BorderStroke(1.dp, DirectionEndCyan.copy(alpha = 0.65f)),
+                                        ) {
+                                            Text(
+                                                text = "REHEARSE",
+                                                color = DirectionEndCyan,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                    if (scene.shotNumber != null && scene.totalShotsInScene != null) {
+                                        Text(
+                                            text = "Shot ${scene.shotNumber}/${scene.totalShotsInScene}",
+                                            color = StudioTertiary,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                    Text(
+                                        text = "Take $nextTakeNum",
+                                        color = MaterialTheme.colorScheme.primary,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         softWrap = false,
                                     )
                                 }
-                            } else if (uiState.isScrolling) {
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = DirectionEndCyan.copy(alpha = 0.22f),
-                                    border = BorderStroke(1.dp, DirectionEndCyan.copy(alpha = 0.65f)),
-                                ) {
-                                    Text(
-                                        text = "REHEARSE",
-                                        color = DirectionEndCyan,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            if (scene.shotNumber != null && scene.totalShotsInScene != null) {
-                                Text(
-                                    text = "Shot ${scene.shotNumber}/${scene.totalShotsInScene}",
-                                    color = StudioTertiary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false,
+
+                                // Eye-line focal guide near the top lens area
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.dp)
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                                 )
+
+                                Spacer(Modifier.height(8.dp))
                             }
-                            Text(
-                                text = "Take $nextTakeNum",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
                         }
-
-                        // Eye-line focal guide near the top lens area
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                        )
-
-                        Spacer(Modifier.height(8.dp))
 
                         val scriptBlocks = remember(scene.id, scene.spokenScript, scene.timelineActions) {
                             buildScriptDisplayBlocks(scene.spokenScript, scene.timelineActions)
@@ -940,16 +1013,23 @@ fun TeleprompterScreen(
                             modifier = Modifier.size(112.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = if (uiState.countdownRemaining > 0) {
-                                        uiState.countdownRemaining.toString()
-                                    } else {
-                                        "GO"
+                                AnimatedContent(
+                                    targetState = uiState.countdownRemaining,
+                                    transitionSpec = {
+                                        (fadeIn(tween(150)) + scaleIn(tween(200), initialScale = 1.3f)) togetherWith
+                                            (fadeOut(tween(150)) + scaleOut(tween(200), targetScale = 0.6f)) using
+                                            SizeTransform(clip = false)
                                     },
-                                    color = Color.White,
-                                    fontSize = if (uiState.countdownRemaining > 0) 54.sp else 36.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                )
+                                    contentAlignment = Alignment.Center,
+                                    label = "countdownNumber",
+                                ) { remaining ->
+                                    Text(
+                                        text = if (remaining > 0) remaining.toString() else "GO",
+                                        color = Color.White,
+                                        fontSize = if (remaining > 0) 54.sp else 36.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
                             }
                         }
                         if (scene?.startDirections?.isNotEmpty() == true) {
@@ -1121,11 +1201,18 @@ fun TeleprompterScreen(
 
                 // Saved take quick pill
                 uiState.lastSavedTakeName?.let { savedName ->
+                    val savedPop = remember(savedName) { Animatable(0f) }
+                    LaunchedEffect(savedName) {
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        savedPop.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 400f))
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = StudioTertiary.copy(alpha = 0.18f),
                         border = BorderStroke(1.dp, StudioTertiary.copy(alpha = 0.7f)),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { alpha = savedPop.value.coerceIn(0f, 1f) },
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1135,7 +1222,12 @@ fun TeleprompterScreen(
                                 imageVector = Icons.Default.Check,
                                 contentDescription = null,
                                 tint = StudioTertiary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .graphicsLayer {
+                                        scaleX = savedPop.value
+                                        scaleY = savedPop.value
+                                    },
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -1276,70 +1368,120 @@ fun TeleprompterScreen(
                     }
                 }
 
-            // Live Scroll Speed Slider + WPM Sync Toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // Take status while filming (kept below the script so the eyes stay near the lens)
+            AnimatedVisibility(
+                visible = isFilming,
+                enter = filmingSwapEnter,
+                exit = filmingSwapExit,
             ) {
-                val effectiveWpm = scene?.targetWpmOverride ?: settings.targetWordsPerMinute
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (settings.syncScrollToWpm) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
-                    } else {
-                        Color.White.copy(alpha = 0.12f)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (settings.syncScrollToWpm) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                        } else {
-                            Color.White.copy(alpha = 0.28f)
-                        },
-                    ),
-                    modifier = Modifier.clickable {
-                        viewModel.updateSyncScrollToWpm(!settings.syncScrollToWpm)
-                    },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Speed,
-                            contentDescription = "Toggle WPM speed sync",
-                            tint = if (settings.syncScrollToWpm) MaterialTheme.colorScheme.primary else Color.White,
-                            modifier = Modifier.size(15.dp),
+                    if (uiState.isRecording) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(StudioRecordRed),
                         )
                         Text(
-                            text = if (settings.syncScrollToWpm) "$effectiveWpm WPM" else "Manual",
-                            color = if (settings.syncScrollToWpm) MaterialTheme.colorScheme.primary else Color.White,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = formatDuration(uiState.recordingDurationMs),
+                            color = StudioRecordRed,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
+                    Text(
+                        text = if (scene?.shotNumber != null && scene.totalShotsInScene != null) {
+                            "Shot ${scene.shotNumber} of ${scene.totalShotsInScene}, take $nextTakeNum"
+                        } else {
+                            "Take $nextTakeNum"
+                        },
+                        color = Color.White.copy(alpha = 0.75f),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MicHudPill(
+                        selectedMic = selectedMic,
+                        audioLevel = audioLevel,
+                        enabled = false,
+                        onClick = {},
+                    )
                 }
-                Slider(
-                    value = settings.scrollSpeedPxPerSec,
-                    onValueChange = { viewModel.updateScrollSpeed(it) },
-                    valueRange = 15f..260f,
-                    modifier = Modifier.weight(1f),
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                    ),
-                )
-                val speedMultiplier = settings.scrollSpeedPxPerSec / 90f
-                Text(
-                    text = if (settings.syncScrollToWpm) "AUTO" else String.format(Locale.US, "%.1fx", speedMultiplier),
-                    color = if (settings.syncScrollToWpm) MaterialTheme.colorScheme.primary else Color.White,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.width(42.dp),
-                    textAlign = TextAlign.End,
-                )
+            }
+
+            // Live Scroll Speed Slider + WPM Sync Toggle (opened from the speed button while filming)
+            AnimatedVisibility(
+                visible = !isFilming || showFilmingSpeed,
+                enter = filmingSwapEnter,
+                exit = filmingSwapExit,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val effectiveWpm = scene?.targetWpmOverride ?: settings.targetWordsPerMinute
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (settings.syncScrollToWpm) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                        } else {
+                            Color.White.copy(alpha = 0.12f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (settings.syncScrollToWpm) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                            } else {
+                                Color.White.copy(alpha = 0.28f)
+                            },
+                        ),
+                        modifier = Modifier.clickable {
+                            viewModel.updateSyncScrollToWpm(!settings.syncScrollToWpm)
+                        },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = "Toggle WPM speed sync",
+                                tint = if (settings.syncScrollToWpm) MaterialTheme.colorScheme.primary else Color.White,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = if (settings.syncScrollToWpm) "$effectiveWpm WPM" else "Manual",
+                                color = if (settings.syncScrollToWpm) MaterialTheme.colorScheme.primary else Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    StudioSlider(
+                        value = settings.scrollSpeedPxPerSec,
+                        onValueChange = { viewModel.updateScrollSpeed(it) },
+                        valueRange = 15f..260f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val speedMultiplier = settings.scrollSpeedPxPerSec / 90f
+                    Text(
+                        text = if (settings.syncScrollToWpm) "AUTO" else String.format(Locale.US, "%.1fx", speedMultiplier),
+                        color = if (settings.syncScrollToWpm) MaterialTheme.colorScheme.primary else Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.width(42.dp),
+                        textAlign = TextAlign.End,
+                    )
+                }
             }
 
             // Main action controls row
@@ -1348,60 +1490,73 @@ fun TeleprompterScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
-                // Reset scroll to top
-                IconButton(
-                    onClick = { viewModel.resetScroll(scene) },
-                    enabled = !uiState.isCountingDown,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Replay,
-                        contentDescription = "Reset script to top",
-                        tint = Color.White,
-                    )
-                }
-
-                // Rehearse (dry-run scroll without saving a take) / Pause scroll
-                val isRehearsing = uiState.isScrolling && !uiState.isRecording
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isRehearsing) {
-                        DirectionEndCyan.copy(alpha = 0.24f)
-                    } else {
-                        Color.White.copy(alpha = 0.14f)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        if (isRehearsing) DirectionEndCyan.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.18f),
-                    ),
-                    modifier = Modifier
-                        .semantics(mergeDescendants = true) {}
-                        .clickable(enabled = scene != null && !uiState.isCountingDown) {
-                            scene?.let { viewModel.toggleScrolling(it) }
+                if (isFilming) {
+                    val filmingWpm = scene?.targetWpmOverride ?: settings.targetWordsPerMinute
+                    FilmingDeckButton(
+                        label = if (settings.syncScrollToWpm) {
+                            "$filmingWpm wpm"
+                        } else {
+                            String.format(Locale.US, "%.1fx speed", settings.scrollSpeedPxPerSec / 90f)
                         },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.alpha(1f - setupControlsAlpha),
+                        onClick = { showFilmingSpeed = !showFilmingSpeed },
+                    )
+                } else {
+                    // Reset scroll to top
+                    IconButton(
+                        onClick = { viewModel.resetScroll(scene) },
+                        enabled = !uiState.isCountingDown,
+                        modifier = Modifier.alpha(setupControlsAlpha),
                     ) {
                         Icon(
-                            imageVector = if (uiState.isScrolling) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (uiState.isScrolling) "Pause script scroll" else "Rehearse script scroll",
-                            tint = if (isRehearsing) DirectionEndCyan else Color.White,
-                            modifier = Modifier.size(18.dp),
+                            imageVector = Icons.Default.Replay,
+                            contentDescription = "Reset script to top",
+                            tint = Color.White,
                         )
-                        Text(
-                            text = when {
-                                uiState.isRecording && uiState.isScrolling -> "Pause"
-                                uiState.isRecording -> "Scroll"
-                                isRehearsing -> "Pause"
-                                else -> "Rehearse"
+                    }
+
+                    // Rehearse (dry-run scroll without saving a take) / Pause scroll
+                    val isRehearsing = uiState.isScrolling && !uiState.isRecording
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isRehearsing) {
+                            DirectionEndCyan.copy(alpha = 0.24f)
+                        } else {
+                            Color.White.copy(alpha = 0.14f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isRehearsing) DirectionEndCyan.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.18f),
+                        ),
+                        modifier = Modifier
+                            .alpha(setupControlsAlpha)
+                            .semantics(mergeDescendants = true) {}
+                            .clickable(enabled = scene != null && !uiState.isCountingDown) {
+                                scene?.let { viewModel.toggleScrolling(it) }
                             },
-                            color = if (isRehearsing) DirectionEndCyan else Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.isScrolling) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (uiState.isScrolling) "Pause script scroll" else "Rehearse script scroll",
+                                tint = if (isRehearsing) DirectionEndCyan else Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = when {
+                                    isRehearsing -> "Pause"
+                                    else -> "Rehearse"
+                                },
+                                color = if (isRehearsing) DirectionEndCyan else Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
 
@@ -1443,68 +1598,102 @@ fun TeleprompterScreen(
                     }
                 }
 
-                // Quick Pre-Film Countdown Timer badge (opens Settings)
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.12f),
-                    modifier = Modifier
-                        .semantics(mergeDescendants = true) {}
-                        .clickable(enabled = !uiState.isRecording && !uiState.isCountingDown) {
-                            showSettingsSheet = true
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                if (isFilming) {
+                    FilmingDeckButton(
+                        label = if (uiState.isScrolling) "Pause text" else "Scroll text",
+                        enabled = scene != null && uiState.isRecording,
+                        modifier = Modifier.alpha(1f - setupControlsAlpha),
+                        onClick = { scene?.let { viewModel.toggleScrolling(it) } },
+                    )
+                } else {
+                    // Quick Pre-Film Countdown Timer badge (opens Settings)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .alpha(setupControlsAlpha)
+                            .semantics(mergeDescendants = true) {}
+                            .clickable(enabled = !uiState.isRecording && !uiState.isCountingDown) {
+                                showSettingsSheet = true
+                            },
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Timer,
-                            contentDescription = "Countdown timer",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "${settings.countdownSeconds}s",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Timer,
+                                contentDescription = "Countdown timer",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "${settings.countdownSeconds}s",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
-                }
 
-                // Scene Takes shortcut
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.White.copy(alpha = 0.12f),
-                    modifier = Modifier
-                        .semantics(mergeDescendants = true) {}
-                        .clickable(enabled = !uiState.isRecording && !uiState.isCountingDown) {
-                            onOpenTakes(activeSceneId)
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    // Scene Takes shortcut
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .alpha(setupControlsAlpha)
+                            .semantics(mergeDescendants = true) {}
+                            .clickable(enabled = !uiState.isRecording && !uiState.isCountingDown) {
+                                onOpenTakes(activeSceneId)
+                            },
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Movie,
-                            contentDescription = "Open takes",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "${scene?.takes?.size ?: 0}",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Movie,
+                                contentDescription = "Open takes",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "${scene?.takes?.size ?: 0}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
         }
         }
+    }
+
+    if (showStopTakeDialog) {
+        AlertDialog(
+            onDismissRequest = { showStopTakeDialog = false },
+            title = { Text("Stop and save this take?") },
+            text = { Text("You're still recording. What you've filmed so far will be saved as a take.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showStopTakeDialog = false
+                        viewModel.stopRecording()
+                    },
+                ) {
+                    Text("Stop and save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStopTakeDialog = false }) {
+                    Text("Keep recording")
+                }
+            },
+        )
     }
 
     if (showSettingsSheet) {
@@ -1571,7 +1760,7 @@ private fun DirectionTopBanner(banner: ActiveDirectionBanner) {
                     Text(
                         text = label,
                         color = accent,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = DirectionTagStyle,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 1.sp,
                     )
@@ -1790,6 +1979,36 @@ private fun DirectionCueIcons(
     }
 }
 
+/** Large, plain control used beside the stop button while a take is running. */
+@Composable
+private fun FilmingDeckButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = if (enabled) 0.5f else 0.2f)),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = Color.White,
+            disabledContentColor = Color.White.copy(alpha = 0.45f),
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        modifier = modifier
+            .widthIn(min = 112.dp)
+            .heightIn(min = 56.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+        )
+    }
+}
+
 @Composable
 private fun FilmingAssistChip(
     icon: ImageVector,
@@ -1874,6 +2093,7 @@ private fun FramingGridOverlay(modifier: Modifier = Modifier) {
 private fun MicHudPill(
     selectedMic: AudioInputOption?,
     audioLevel: Float,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val isExternal = selectedMic?.isExternal == true
@@ -1904,7 +2124,7 @@ private fun MicHudPill(
         ),
         modifier = Modifier
             .semantics(mergeDescendants = true) {}
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -2002,7 +2222,7 @@ private fun TeleprompterSettingsSheet(
                         )
                     }
                 }
-                Slider(
+                StudioSlider(
                     value = settings.countdownSeconds.toFloat(),
                     onValueChange = { onCountdownChange(it.roundToInt()) },
                     valueRange = 0f..10f,
@@ -2057,7 +2277,7 @@ private fun TeleprompterSettingsSheet(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                Slider(
+                StudioSlider(
                     value = settings.directionDisplaySeconds,
                     onValueChange = onDirectionDurationChange,
                     valueRange = 1.5f..6.0f,
@@ -2073,7 +2293,7 @@ private fun TeleprompterSettingsSheet(
                     Text("Script Text Size", fontWeight = FontWeight.SemiBold)
                     Text("${settings.fontSizeSp.roundToInt()} sp", color = MaterialTheme.colorScheme.primary)
                 }
-                Slider(
+                StudioSlider(
                     value = settings.fontSizeSp,
                     onValueChange = onFontSizeChange,
                     valueRange = 18f..52f,
@@ -2089,7 +2309,7 @@ private fun TeleprompterSettingsSheet(
                     Text("Script Backdrop Dimming", fontWeight = FontWeight.SemiBold)
                     Text("${(settings.overlayOpacity * 100).roundToInt()}%", color = MaterialTheme.colorScheme.primary)
                 }
-                Slider(
+                StudioSlider(
                     value = settings.overlayOpacity,
                     onValueChange = onOverlayOpacityChange,
                     valueRange = 0.15f..0.80f,
@@ -2202,7 +2422,7 @@ private fun MicSelectorSheet(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                LinearProgressIndicator(
+                StudioProgressBar(
                     progress = { audioLevel.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2361,7 +2581,7 @@ private fun InlineScriptCueChip(action: TimelineAction) {
                 Text(
                     text = badgeTag,
                     color = accent,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = DirectionTagStyle,
                     fontWeight = FontWeight.ExtraBold,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                 )
@@ -2460,7 +2680,7 @@ private fun SilenceAutoStopPill(
                 )
             }
             if (isCountingDown) {
-                LinearProgressIndicator(
+                StudioProgressBar(
                     progress = { progress.coerceIn(0f, 1f) },
                     modifier = Modifier
                         .width(150.dp)
@@ -2696,7 +2916,7 @@ private fun TeleprompterDirectionBannerPreview() {
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp),
                     )
-                    Slider(
+                    StudioSlider(
                         value = 90f,
                         onValueChange = {},
                         valueRange = 15f..260f,
