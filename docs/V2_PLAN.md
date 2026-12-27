@@ -95,22 +95,35 @@ separate controls.
 DJI has no official Android SDK for its phone gimbals, so it relies on an unofficial protocol that a
 firmware update can break. `DJI_GIMBAL_CONTROL_PLAN.md` has the technical detail.
 
+**Target model:** DJI Osmo Mobile 6, which is the one Andy owns.
+
 **Stage A: works with most gimbals. Ship this in version 2.**
 - Start, stop and next shot from the gimbal handle or a Bluetooth remote, using standard Android key
   events. Nothing handles these yet.
+- On the Osmo Mobile 6, a public write-up reports these key events once the gimbal is paired with the
+  phone. Check them on the real gimbal first:
+  - red button: `KEYCODE_VOLUME_UP` (start and stop)
+  - side wheel: `KEYCODE_ZOOM_IN` and `KEYCODE_ZOOM_OUT` (VideoCrew's existing smooth zoom)
+- The joystick, M button and trigger do not arrive as key events, so they wait for stage B.
 - A "test your button" screen, and a switch to turn it off.
 - A guide to gimbals with their own tracking module, which follow the person whichever camera app is
   open.
 
 **Stage B: motor control, as a Labs feature.**
-- Pan, tilt, recentre and follow my face, for one gimbal model that Andy owns.
+- Pan and tilt first, then follow my face, on the Osmo Mobile 6.
+- The write-up reports that speed command `0x04/0x0C`, written to `FFF5`, turns the Osmo Mobile 6.
+  Its checksums match the ones in `DJI_GIMBAL_CONTROL_PLAN.md`.
+- The gimbal was not seen to report its angle. So "pan 20 degrees" and automatic recentring can't be
+  relied on yet. Following a face can still work, because the camera shows where the face is.
+- The write-up covers one gimbal, names no firmware version and shows no licence. Use it as a
+  reference and write our own code. Source: https://github.com/BlushTTV/om6-ble-protocol
 - Reuses the face detection from the positioning guide.
 - Off by default, labelled experimental, and never listed as a reason to subscribe.
 - Always stops the motors when recording ends, the app closes or the connection drops.
 - Build the simulator first, so most of it can be tested without a gimbal.
 
 **Done when**
-- Stage A: start, stop and next shot work from two different handles or remotes.
+- Stage A: start, stop and zoom work from the Osmo Mobile 6, and start and stop from one other remote.
 - Stage B: 20 takes in a row with no runaway movement, and a lost connection stops the gimbal.
 
 ## Release order
@@ -121,8 +134,11 @@ firmware update can break. `DJI_GIMBAL_CONTROL_PLAN.md` has the technical detail
 Before 2.0, update the Play listing, privacy policy and data safety answers for face detection.
 Stage B also needs the Bluetooth scan permission.
 
+## Decided
+
+- Gimbal: DJI Osmo Mobile 6 first (27 December 2026).
+
 ## Decisions needed
 
-- Which gimbal model should stage B support first?
 - Which version 2 features are free and which are Pro? Suggested: the positioning guide and gimbal
   buttons free, the full gallery Pro with a few free styles.
