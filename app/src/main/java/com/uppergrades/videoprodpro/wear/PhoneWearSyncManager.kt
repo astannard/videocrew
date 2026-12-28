@@ -9,12 +9,16 @@ import com.google.android.gms.wearable.Wearable
 import com.uppergrades.videoprodpro.data.Scene
 import com.uppergrades.videoprodpro.domain.TakeFileNameGenerator
 import com.uppergrades.videoprodpro.shared.WearCommand
+import com.uppergrades.videoprodpro.shared.WearCommandMessage
+import com.uppergrades.videoprodpro.shared.WearCommandReply
+import com.uppergrades.videoprodpro.shared.WearCommandResult
 import com.uppergrades.videoprodpro.shared.WearPaths
 import com.uppergrades.videoprodpro.shared.WearProtocolCodec
 import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearScenesPayload
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,6 +31,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
+/** A command from the watch, with a way to tell the watch what happened to it. */
+class IncomingWearCommand(
+    val command: WearCommand,
+    /** The shot the watch was showing when the command was sent. */
+    val watchSceneId: String?,
+    private val onReply: (WearCommandResult) -> Unit,
+) {
+    private val replied = AtomicBoolean(false)
+
+    /** Only the first reply is sent. */
+    fun reply(result: WearCommandResult) {
+        if (replied.compareAndSet(false, true)) onReply(result)
+    }
+}
+
 class PhoneWearSyncManager(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -34,8 +53,13 @@ class PhoneWearSyncManager(private val context: Context) {
     private val capabilityClient by lazy { Wearable.getCapabilityClient(context) }
     private val nodeClient by lazy { Wearable.getNodeClient(context) }
 
-    private val _wearCommands = MutableSharedFlow<WearCommand>(extraBufferCapacity = 12)
-    val wearCommands: SharedFlow<WearCommand> = _wearCommands.asSharedFlow()
+    private val messageClient by lazy { Wearable.getMessageClient(context) }
+
+    private val _wearCommands = MutableSharedFlow<IncomingWearCommand>(extraBufferCapacity = 12)
+    val wearCommands: SharedFlow<IncomingWearCommand> = _wearCommands.asSharedFlow()
+
+    @Volatile
+    private var isAppVisible: Boolean = false
 
     private val _isWatchConnected = MutableStateFlow(false)
     val isWatchConnected: StateFlow<Boolean> = _isWatchConnected.asStateFlow()
@@ -69,22 +93,52 @@ class PhoneWearSyncManager(private val context: Context) {
         }
     }
 
-    fun onIncomingCommand(command: WearCommand) {
+    /** Called as VideoCrew comes on and off the phone's screen. The camera only runs while it's on. */
+    fun setAppVisible(visible: Boolean) {
+        if (isAppVisible == visible) return
+        isAppVisible = visible
+        scope.launch { pushStateInternal(latestState.copy(updatedAtEpochMs = System.currentTimeMillis())) }
+    }
+
+    fun onIncomingCommand(message: WearCommandMessage, sourceNodeId: String) {
+        val command = message.command
+        val incoming = IncomingWearCommand(command, message.context.sceneId) { result ->
+            message.context.requestId?.let { sendReply(sourceNodeId, it, result) }
+        }
+        if (command == WearCommand.RequestSync) {
+            pushFullSyncNow()
+            incoming.reply(if (isAppVisible) WearCommandResult.DONE else WearCommandResult.PHONE_APP_CLOSED)
+            return
+        }
+        val onlyStopsThings = command == WearCommand.StopPreview || command == WearCommand.EndShoot
+        if (!isAppVisible && !onlyStopsThings) {
+            incoming.reply(WearCommandResult.PHONE_APP_CLOSED)
+            return
+        }
         when (command) {
-            WearCommand.RequestSync -> {
-                pushFullSyncNow()
-                return
-            }
             WearCommand.StartPreview -> isPreviewRequestedByWatch = true
             WearCommand.StopPreview,
             WearCommand.EndShoot,
             WearCommand.CancelRecording,
-            WearCommand.DiscardLastTake,
             WearCommand.KeepAndRetake,
             -> isPreviewRequestedByWatch = false
             else -> Unit
         }
-        _wearCommands.tryEmit(command)
+        _wearCommands.tryEmit(incoming)
+    }
+
+    private fun sendReply(nodeId: String, requestId: String, result: WearCommandResult) {
+        scope.launch {
+            runCatching {
+                messageClient.sendMessage(
+                    nodeId,
+                    WearPaths.COMMAND_REPLY,
+                    WearProtocolCodec.encodeReply(WearCommandReply(requestId, result)),
+                ).await()
+            }.onFailure { err ->
+                Log.w(TAG, "Failed replying to watch command: ${err.localizedMessage}")
+            }
+        }
     }
 
     fun clearPreviewRequest() {
@@ -194,7 +248,7 @@ class PhoneWearSyncManager(private val context: Context) {
     }
 
     private suspend fun pushStateInternal(state: WearTeleprompterState) {
-        val encoded = WearProtocolCodec.encodeState(state)
+        val encoded = WearProtocolCodec.encodeState(state.copy(isPhoneAppOpen = isAppVisible))
         runCatching {
             val request = PutDataMapRequest.create(WearPaths.DATA_STATE).apply {
                 dataMap.putString(WearPaths.KEY_JSON, encoded)

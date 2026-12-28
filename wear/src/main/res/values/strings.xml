@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">VideoCrew</string>
+    <string name="recording_channel">Recording</string>
+    <string name="recording_now">Recording</string>
+    <string name="recording_soon">Starting…</string>
 </resources>

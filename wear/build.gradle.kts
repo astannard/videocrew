@@ -111,6 +111,9 @@ dependencies {
     implementation(libs.androidx.wear.compose.foundation)
     implementation(libs.androidx.wear.compose.navigation3)
     implementation(libs.androidx.wear.compose.ui.tooling)
+    implementation(libs.androidx.wear.ongoing)
+    implementation(libs.androidx.concurrent.futures.ktx)
+    implementation(libs.androidx.wear.remote.interactions)
     implementation(libs.androidx.navigation3.runtime)
     implementation(libs.androidx.navigation3.ui)
 

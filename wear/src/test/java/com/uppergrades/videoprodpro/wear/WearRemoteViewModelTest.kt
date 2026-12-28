@@ -2,17 +2,22 @@ package com.uppergrades.videoprodpro.wear
 
 import com.google.common.truth.Truth.assertThat
 import com.uppergrades.videoprodpro.shared.WearCommand
+import com.uppergrades.videoprodpro.shared.WearCommandResult
 import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
 import com.uppergrades.videoprodpro.wear.data.WearRemoteGateway
 import com.uppergrades.videoprodpro.wear.ui.InMemoryWatchResumeStore
+import com.uppergrades.videoprodpro.wear.ui.PendingDiscard
+import com.uppergrades.videoprodpro.wear.ui.WatchWarning
 import com.uppergrades.videoprodpro.wear.ui.WearRemoteViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -37,7 +42,8 @@ class WearRemoteViewModelTest {
 
         var started = false
         var stopped = false
-        var sendResult = true
+        var sendResult = WearCommandResult.DONE
+        val sentShots = mutableListOf<String?>()
         var reviewClearedCount = 0
         val sentCommands = mutableListOf<WearCommand>()
 
@@ -54,7 +60,8 @@ class WearRemoteViewModelTest {
             reviewFrames.value = emptyList()
         }
 
-        override suspend fun sendCommand(command: WearCommand): Boolean {
+        override suspend fun sendCommand(command: WearCommand, sceneId: String?): WearCommandResult {
+            sentShots.add(sceneId)
             sentCommands.add(command)
             return sendResult
         }
@@ -180,13 +187,13 @@ class WearRemoteViewModelTest {
         assertThat(viewModel.uiState.value.showTakeCompleted).isTrue()
         assertThat(viewModel.reviewFrames.value).hasSize(1)
 
-        // Retake (Discard) clears review frames and sends DiscardLastTake (returns to Briefing)
-        viewModel.retakeDiscard()
+        // Retake (Discard) clears review frames and, once Undo has run out, deletes that take
+        viewModel.retakeDiscard("s1-shot1", "take-101")
         advanceUntilIdle()
 
         assertThat(viewModel.uiState.value.showTakeCompleted).isFalse()
         assertThat(viewModel.reviewFrames.value).isEmpty()
-        assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.DiscardLastTake)
+        assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.DiscardTake("s1-shot1", "take-101"))
 
         // Retake (Keep) sends KeepAndRetake
         viewModel.retakeKeep()
@@ -216,7 +223,7 @@ class WearRemoteViewModelTest {
     @Test
     fun unreachablePhoneSetsConnectionWarning() = runTest {
         val gateway = FakeWearRemoteGateway()
-        gateway.sendResult = false
+        gateway.sendResult = WearCommandResult.UNREACHABLE
         gateway.scenes.value = sampleScenes
         val viewModel = WearRemoteViewModel(gateway)
         advanceUntilIdle()
@@ -224,7 +231,7 @@ class WearRemoteViewModelTest {
         viewModel.toggleRecord()
         advanceUntilIdle()
 
-        assertThat(viewModel.uiState.value.connectionWarning).isNotNull()
+        assertThat(viewModel.uiState.value.warning).isEqualTo(WatchWarning.UNREACHABLE)
     }
 
     @Test
@@ -249,5 +256,140 @@ class WearRemoteViewModelTest {
         viewModel.stopPreview()
         advanceUntilIdle()
         assertThat(gateway.sentCommands.last()).isEqualTo(WearCommand.StopPreview)
+    }
+
+    private fun phoneState(
+        sceneId: String,
+        phase: WearRecordingPhase = WearRecordingPhase.IDLE,
+        cancelledTakeId: String? = null,
+        isPhoneAppOpen: Boolean = true,
+    ) = WearTeleprompterState(
+        activeSceneId = sceneId,
+        phase = phase,
+        cancelledTakeId = cancelledTakeId,
+        isPhoneAppOpen = isPhoneAppOpen,
+    )
+
+    @Test
+    fun watchFollowsThePhoneToAnotherShot() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        gateway.teleprompterState.value = phoneState("s1-shot1")
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+        viewModel.selectScene("s1-shot1")
+        advanceUntilIdle()
+
+        gateway.teleprompterState.value = phoneState("s1-shot2")
+        advanceUntilIdle()
+        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("s1-shot2")
+
+        viewModel.toggleRecord()
+        advanceUntilIdle()
+        assertThat(gateway.sentShots.last()).isEqualTo("s1-shot2")
+    }
+
+    @Test
+    fun oldPhoneUpdateDoesNotPullTheWatchBackFromAShotJustPicked() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        gateway.teleprompterState.value = phoneState("s1-shot1", WearRecordingPhase.TAKE_COMPLETED)
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.selectScene("s1-shot2")
+        gateway.teleprompterState.value = phoneState("s1-shot1", WearRecordingPhase.IDLE)
+        advanceUntilIdle()
+
+        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("s1-shot2")
+    }
+
+    @Test
+    fun refusedRecordMovesTheWatchToThePhonesShotAndSaysSo() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+        viewModel.selectScene("s2-shot1")
+        gateway.teleprompterState.value = phoneState("s1-shot1")
+        advanceUntilIdle()
+
+        gateway.sendResult = WearCommandResult.DIFFERENT_SHOT
+        viewModel.toggleRecord()
+        advanceUntilIdle()
+
+        assertThat(viewModel.uiState.value.activeSceneId).isEqualTo("s1-shot1")
+        assertThat(viewModel.uiState.value.warning).isEqualTo(WatchWarning.DIFFERENT_SHOT)
+    }
+
+    @Test
+    fun undoKeepsTheTake() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.retakeDiscard("s1-shot1", "take-101")
+        runCurrent()
+        advanceTimeBy(WearRemoteViewModel.UNDO_MS - 1)
+        assertThat(viewModel.uiState.value.pendingDiscard).isEqualTo(PendingDiscard("s1-shot1", "take-101"))
+
+        viewModel.undoDiscard()
+        advanceUntilIdle()
+
+        assertThat(viewModel.uiState.value.pendingDiscard).isNull()
+        assertThat(gateway.sentCommands.filterIsInstance<WearCommand.DiscardTake>()).isEmpty()
+    }
+
+    @Test
+    fun cancelTakeDeletesOnlyTheTakeCancelledHere() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        // Left over from an earlier session: must never be deleted
+        gateway.teleprompterState.value = phoneState("s1-shot1", cancelledTakeId = "old")
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+
+        gateway.teleprompterState.value = phoneState("s1-shot1", WearRecordingPhase.RECORDING)
+        advanceUntilIdle()
+        viewModel.cancelRecording()
+        advanceUntilIdle()
+        gateway.teleprompterState.value = phoneState("s1-shot1", cancelledTakeId = "new")
+        advanceUntilIdle()
+
+        assertThat(gateway.sentCommands.filterIsInstance<WearCommand.DiscardTake>())
+            .containsExactly(WearCommand.DiscardTake("s1-shot1", "new"))
+    }
+
+    @Test
+    fun failedDeleteSaysTheTakeWasKept() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        gateway.sendResult = WearCommandResult.PHONE_APP_CLOSED
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.retakeDiscard("s1-shot1", "take-101")
+        advanceUntilIdle()
+
+        assertThat(viewModel.uiState.value.warning).isEqualTo(WatchWarning.TAKE_KEPT)
+    }
+
+    @Test
+    fun phoneAppClosedWarningClearsWhenItOpens() = runTest {
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = sampleScenes
+        gateway.teleprompterState.value = phoneState("s1-shot1", isPhoneAppOpen = false)
+        gateway.sendResult = WearCommandResult.PHONE_APP_CLOSED
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+
+        viewModel.toggleRecord()
+        advanceUntilIdle()
+        assertThat(viewModel.uiState.value.warning).isEqualTo(WatchWarning.PHONE_APP_CLOSED)
+
+        gateway.teleprompterState.value = phoneState("s1-shot1", isPhoneAppOpen = true)
+        advanceUntilIdle()
+        assertThat(viewModel.uiState.value.warning).isNull()
     }
 }
