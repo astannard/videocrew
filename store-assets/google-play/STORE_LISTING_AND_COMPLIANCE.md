@@ -86,7 +86,8 @@ All files are staged in `store-assets/google-play/` (not uploaded to Play Consol
 - **Does your app contain ads?** → **No**
 
 ### App Access
-- **All functionality is available without special access?** → **Yes** (No login wall; Anonymous Firebase Auth runs automatically and core filming/assembly work immediately.)
+- **All functionality is available without special access?** → **No: some functionality is restricted** (Pro features need a subscription).
+- **Instructions for reviewers:** "No login needed. To open Pro features without paying: open Settings, tap the version number at the bottom 7 times, and enter the review code (given in the Play Console App access form; it is stored only as a server secret, never in this repo)." Core filming and assembly work immediately without it.
 
 ### Target Audience & Content
 - **Target age groups:** **18 and over** (or **13–15, 16–17, 18+** — do **not** select under-13 so you stay out of Designed for Families restrictions).

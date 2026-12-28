@@ -20,8 +20,14 @@ object BillingCatalog {
         PRODUCT_STUDIO_ANNUAL,
     )
 
-    val ONE_TIME_PRODUCT_IDS = listOf(
-        PRODUCT_PRO_UNLOCK,
+    /**
+     * One-time products offered on the paywall. The one-time Pro unlock is switched off for
+     * launch (subscriptions only). To bring it back, uncomment PRODUCT_PRO_UNLOCK below and make
+     * the product active in Play Console. Purchases of it are still recognised everywhere
+     * (tierForProductId, EntitlementRepository, the backend), so anyone who already owns it keeps Pro.
+     */
+    val ONE_TIME_PRODUCT_IDS: List<String> = listOf(
+        // PRODUCT_PRO_UNLOCK,
     )
 
     const val FREE_TRIAL_SCRIPT_LIMIT = 5
