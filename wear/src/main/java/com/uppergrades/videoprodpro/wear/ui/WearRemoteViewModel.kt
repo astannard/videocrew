@@ -6,15 +6,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.uppergrades.videoprodpro.shared.WearCommand
+import com.uppergrades.videoprodpro.shared.WearCommandResult
 import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
 import com.uppergrades.videoprodpro.wear.data.PlayServicesWearRemoteGateway
 import com.uppergrades.videoprodpro.wear.data.WearRemoteGateway
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -60,6 +64,20 @@ data class WearSceneGroup(
         get() = shots.count { it.takeCount > 0 }
 }
 
+/** Why the last tap on the watch did nothing. */
+enum class WatchWarning(val text: String, val canOpenPhone: Boolean = false) {
+    UNREACHABLE("Phone not reachable. Check it's nearby with Bluetooth on."),
+    PHONE_APP_CLOSED("VideoCrew isn't open on your phone.", canOpenPhone = true),
+    NO_REPLY("No answer from your phone. Check VideoCrew is open.", canOpenPhone = true),
+    DIFFERENT_SHOT("Your phone is on this shot now. Check it, then try again."),
+    CAMERA_OPENING("Your phone is opening the camera. Try again in a moment."),
+    PHONE_BUSY("Your phone can't do that right now."),
+    TAKE_KEPT("Couldn't delete the take. It's still on your phone."),
+}
+
+/** A take that will be deleted unless Undo is tapped. */
+data class PendingDiscard(val sceneId: String, val takeId: String)
+
 data class WearUiState(
     val isPhoneConnected: Boolean = false,
     val scenes: List<WearSceneSummary> = emptyList(),
@@ -68,7 +86,8 @@ data class WearUiState(
     val teleprompterState: WearTeleprompterState = WearTeleprompterState(),
     val showTakeCompleted: Boolean = false,
     val lastHandledTakeId: String? = null,
-    val connectionWarning: String? = null,
+    val warning: WatchWarning? = null,
+    val pendingDiscard: PendingDiscard? = null,
 ) {
     val activeSceneId: String?
         get() = selectedSceneId
@@ -194,6 +213,18 @@ class WearRemoteViewModel(
     val previewFrameBytes: StateFlow<ByteArray?> = gateway.previewFrameBytes
     val reviewFrames: StateFlow<List<ByteArray>> = gateway.reviewFrames
 
+    private var discardJob: Job? = null
+
+    /** A shot picked on the watch that the phone hasn't confirmed yet. */
+    private var pendingSelection: String? = null
+
+    /** The phone's shot last time it reported, to notice when the phone changes shot. */
+    private var lastPhoneSceneId: String? = null
+
+    /** Set by Cancel Take, so only a take cancelled here, now, is ever deleted. */
+    private var isAwaitingCancelledTake = false
+    private var lastCancelledTakeId: String? = null
+
     init {
         gateway.start()
         viewModelScope.launch {
@@ -205,11 +236,24 @@ class WearRemoteViewModel(
                 Triple(connected, scenes, remoteState)
             }.collect { (connected, scenes, remoteState) ->
                 val current = _uiState.value
+                val phoneSceneId = remoteState.activeSceneId?.takeIf { id -> scenes.any { it.id == id } }
+                if (phoneSceneId == pendingSelection) pendingSelection = null
+                val phoneChangedShot = phoneSceneId != null && phoneSceneId != lastPhoneSceneId
+                if (phoneSceneId != null) lastPhoneSceneId = phoneSceneId
+                val followPhone = phoneChangedShot && pendingSelection == null
+
+                val isPhoneRolling = remoteState.isRolling
+                val isNewCompletedTake = remoteState.phase == WearRecordingPhase.TAKE_COMPLETED &&
+                    !remoteState.lastSavedTakeId.isNullOrBlank() &&
+                    remoteState.lastSavedTakeId != current.lastHandledTakeId
+
                 val resolvedSelectedId = when {
                     remoteState.activeSceneId != null &&
                         scenes.any { it.id == remoteState.activeSceneId } &&
                         (current.selectedSceneId == null ||
-                            remoteState.phase != WearRecordingPhase.IDLE) -> {
+                            followPhone ||
+                            isPhoneRolling ||
+                            isNewCompletedTake) -> {
                         remoteState.activeSceneId
                     }
                     current.selectedSceneId != null &&
@@ -231,10 +275,6 @@ class WearRemoteViewModel(
                     resumeStore.setLastSceneId(resolvedSelectedId)
                 }
 
-                val isNewCompletedTake = remoteState.phase == WearRecordingPhase.TAKE_COMPLETED &&
-                    !remoteState.lastSavedTakeId.isNullOrBlank() &&
-                    remoteState.lastSavedTakeId != current.lastHandledTakeId
-
                 if (remoteState.phase == WearRecordingPhase.RECORDING ||
                     remoteState.phase == WearRecordingPhase.COUNTDOWN
                 ) {
@@ -255,6 +295,15 @@ class WearRemoteViewModel(
                     current.lastHandledTakeId
                 }
 
+                val warning = when (current.warning) {
+                    WatchWarning.UNREACHABLE -> current.warning.takeIf { !connected }
+                    WatchWarning.PHONE_APP_CLOSED, WatchWarning.NO_REPLY ->
+                        current.warning.takeIf {
+                            !remoteState.isPhoneAppOpen || current.teleprompterState.isPhoneAppOpen
+                        }
+                    else -> current.warning
+                }
+
                 _uiState.value = current.copy(
                     isPhoneConnected = connected,
                     scenes = scenes,
@@ -263,20 +312,35 @@ class WearRemoteViewModel(
                     teleprompterState = remoteState,
                     showTakeCompleted = nextShowCompleted,
                     lastHandledTakeId = nextHandledTakeId,
-                    connectionWarning = if (connected) null else current.connectionWarning,
+                    warning = warning,
                 )
+
+                deleteCancelledTakeIfAsked(remoteState)
             }
         }
     }
 
+    private fun deleteCancelledTakeIfAsked(remoteState: WearTeleprompterState) {
+        if (remoteState.phase == WearRecordingPhase.COUNTDOWN) isAwaitingCancelledTake = false
+        val takeId = remoteState.cancelledTakeId ?: return
+        val sceneId = remoteState.activeSceneId ?: return
+        if (takeId == lastCancelledTakeId) return
+        lastCancelledTakeId = takeId
+        if (!isAwaitingCancelledTake) return
+        isAwaitingCancelledTake = false
+        discardWithUndo(sceneId, takeId)
+    }
+
     fun selectScene(sceneId: String) {
+        // Already on the phone's shot: there is no change to wait for
+        pendingSelection = sceneId.takeIf { it != lastPhoneSceneId }
         resumeStore.setLastSceneId(sceneId)
         gateway.clearReviewFrames()
         _uiState.value = _uiState.value.copy(
             selectedSceneId = sceneId,
             lastResumeSceneId = sceneId,
             showTakeCompleted = false,
-            connectionWarning = null,
+            warning = null,
         )
         sendCommand(WearCommand.SelectScene(sceneId))
     }
@@ -285,20 +349,24 @@ class WearRemoteViewModel(
         sendCommand(WearCommand.RecordToggle)
     }
 
+    /** Stops the take. During recording the phone saves it first, so it can still be undone. */
     fun cancelRecording() {
+        isAwaitingCancelledTake =
+            _uiState.value.teleprompterState.phase == WearRecordingPhase.RECORDING
         gateway.clearReviewFrames()
-        _uiState.value = _uiState.value.copy(showTakeCompleted = false)
+        _uiState.update { it.copy(showTakeCompleted = false) }
         sendCommand(WearCommand.CancelRecording)
     }
 
     /**
-     * Deletes the just-recorded take and returns to Step 1 (Briefing) for the SAME shot
-     * so the creator can re-read their directions/lines and re-check framing before rolling.
+     * Returns to Step 1 (Briefing) for the SAME shot and deletes the reviewed take, unless Undo
+     * is tapped there first.
      */
-    fun retakeDiscard() {
+    fun retakeDiscard(sceneId: String, takeId: String) {
         gateway.clearReviewFrames()
-        _uiState.value = _uiState.value.copy(showTakeCompleted = false)
-        sendCommand(WearCommand.DiscardLastTake)
+        _uiState.update { it.copy(showTakeCompleted = false) }
+        sendCommand(WearCommand.KeepAndRetake)
+        discardWithUndo(sceneId, takeId)
     }
 
     /**
@@ -307,7 +375,7 @@ class WearRemoteViewModel(
      */
     fun retakeKeep() {
         gateway.clearReviewFrames()
-        _uiState.value = _uiState.value.copy(showTakeCompleted = false)
+        _uiState.update { it.copy(showTakeCompleted = false) }
         sendCommand(WearCommand.KeepAndRetake)
     }
 
@@ -334,20 +402,14 @@ class WearRemoteViewModel(
 
     fun endShoot() {
         gateway.clearReviewFrames()
-        _uiState.value = _uiState.value.copy(showTakeCompleted = false)
+        _uiState.update { it.copy(showTakeCompleted = false) }
         sendCommand(WearCommand.EndShoot)
     }
 
     fun reshoot() {
         gateway.clearReviewFrames()
-        _uiState.value = _uiState.value.copy(showTakeCompleted = false)
+        _uiState.update { it.copy(showTakeCompleted = false) }
         sendCommand(WearCommand.Reshoot)
-    }
-
-    fun discardAndReshoot() {
-        gateway.clearReviewFrames()
-        _uiState.value = _uiState.value.copy(showTakeCompleted = false)
-        sendCommand(WearCommand.DiscardAndReshoot)
     }
 
     fun nextScene(): String? {
@@ -361,7 +423,7 @@ class WearRemoteViewModel(
             selectedSceneId = target.id,
             lastResumeSceneId = target.id,
             showTakeCompleted = false,
-            connectionWarning = null,
+            warning = null,
         )
         sendCommand(WearCommand.NextScene)
         return target.id
@@ -378,14 +440,14 @@ class WearRemoteViewModel(
             selectedSceneId = target.id,
             lastResumeSceneId = target.id,
             showTakeCompleted = false,
-            connectionWarning = null,
+            warning = null,
         )
         sendCommand(WearCommand.PrevScene)
         return target.id
     }
 
     fun dismissCompleted() {
-        _uiState.value = _uiState.value.copy(showTakeCompleted = false)
+        _uiState.update { it.copy(showTakeCompleted = false) }
     }
 
     fun requestSync() {
@@ -404,18 +466,74 @@ class WearRemoteViewModel(
         sendCommand(WearCommand.FlipCamera)
     }
 
+    fun phoneCouldNotBeOpened() {
+        _uiState.update { it.copy(warning = WatchWarning.UNREACHABLE) }
+    }
+
+    fun undoDiscard() {
+        discardJob?.cancel()
+        discardJob = null
+        _uiState.update { it.copy(pendingDiscard = null) }
+    }
+
+    /**
+     * Deletes the take after [UNDO_MS] unless [undoDiscard] is called. The wait is on the watch, so if
+     * the watch app closes or loses the phone, the footage is kept.
+     */
+    private fun discardWithUndo(sceneId: String, takeId: String) {
+        val previous = _uiState.value.pendingDiscard
+        discardJob?.cancel()
+        if (previous != null && previous.takeId != takeId) {
+            sendCommand(WearCommand.DiscardTake(previous.sceneId, previous.takeId))
+        }
+        val discard = PendingDiscard(sceneId, takeId)
+        _uiState.update { it.copy(pendingDiscard = discard) }
+        discardJob = viewModelScope.launch {
+            delay(UNDO_MS)
+            _uiState.update { if (it.pendingDiscard == discard) it.copy(pendingDiscard = null) else it }
+            sendCommand(WearCommand.DiscardTake(sceneId, takeId))
+        }
+    }
+
     private fun sendCommand(command: WearCommand) {
+        val shotOnWatch = _uiState.value.activeSceneId
         viewModelScope.launch {
-            val sent = gateway.sendCommand(command)
-            if (!sent) {
-                _uiState.value = _uiState.value.copy(
-                    connectionWarning = "Phone not reachable. Open VideoCrew on your phone.",
+            val result = gateway.sendCommand(command, shotOnWatch)
+            // Sent on the way out of a screen: nobody is waiting for these
+            if (command == WearCommand.StopPreview || command == WearCommand.EndShoot) return@launch
+
+            if (command is WearCommand.SelectScene && result != WearCommandResult.DONE &&
+                pendingSelection == command.sceneId
+            ) {
+                pendingSelection = null
+            }
+            _uiState.update { state ->
+                val phoneShot = state.teleprompterState.activeSceneId
+                    ?.takeIf { id -> state.scenes.any { it.id == id } }
+                val followPhone = result == WearCommandResult.DIFFERENT_SHOT ||
+                    (command is WearCommand.SelectScene && result == WearCommandResult.BUSY)
+                state.copy(
+                    warning = warningFor(command, result),
+                    selectedSceneId = if (followPhone) phoneShot ?: state.selectedSceneId else state.selectedSceneId,
                 )
-            } else {
-                _uiState.value = _uiState.value.copy(connectionWarning = null)
             }
         }
     }
+
+    private fun warningFor(command: WearCommand, result: WearCommandResult): WatchWarning? =
+        if (command is WearCommand.DiscardTake && result != WearCommandResult.DONE) {
+            WatchWarning.TAKE_KEPT
+        } else {
+            when (result) {
+                WearCommandResult.DONE -> null
+                WearCommandResult.PHONE_APP_CLOSED -> WatchWarning.PHONE_APP_CLOSED
+                WearCommandResult.DIFFERENT_SHOT -> WatchWarning.DIFFERENT_SHOT
+                WearCommandResult.CAMERA_OPENING -> WatchWarning.CAMERA_OPENING
+                WearCommandResult.BUSY -> WatchWarning.PHONE_BUSY
+                WearCommandResult.UNREACHABLE -> WatchWarning.UNREACHABLE
+                WearCommandResult.NO_REPLY -> WatchWarning.NO_REPLY
+            }
+        }
 
     override fun onCleared() {
         super.onCleared()
@@ -423,6 +541,8 @@ class WearRemoteViewModel(
     }
 
     companion object {
+        const val UNDO_MS = 6_000L
+
         fun factory(application: Application): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")

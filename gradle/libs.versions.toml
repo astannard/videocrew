@@ -14,6 +14,8 @@ lifecycle = "2.11.1"
 navigationCompose = "2.10.2"
 navigation3 = "1.2.2"
 wearCompose = "1.7.2"
+wearOngoing = "1.1.1"
+wearRemoteInteractions = "1.2.0"
 playServicesWearable = "20.0.1"
 playServicesAuth = "22.0.0"
 coroutinesPlayServices = "1.11.0"
@@ -46,6 +48,8 @@ androidx-navigation-compose = { group = "androidx.navigation", name = "navigatio
 androidx-wear-compose-material3 = { group = "androidx.wear.compose", name = "compose-material3", version.ref = "wearCompose" }
 androidx-wear-compose-foundation = { group = "androidx.wear.compose", name = "compose-foundation", version.ref = "wearCompose" }
 androidx-wear-compose-navigation3 = { group = "androidx.wear.compose", name = "compose-navigation3", version.ref = "wearCompose" }
+androidx-wear-ongoing = { group = "androidx.wear", name = "wear-ongoing", version.ref = "wearOngoing" }
+androidx-wear-remote-interactions = { group = "androidx.wear", name = "wear-remote-interactions", version.ref = "wearRemoteInteractions" }
 androidx-wear-compose-ui-tooling = { group = "androidx.wear.compose", name = "compose-ui-tooling", version.ref = "wearCompose" }
 androidx-navigation3-runtime = { group = "androidx.navigation3", name = "navigation3-runtime", version.ref = "navigation3" }
 androidx-navigation3-ui = { group = "androidx.navigation3", name = "navigation3-ui", version.ref = "navigation3" }

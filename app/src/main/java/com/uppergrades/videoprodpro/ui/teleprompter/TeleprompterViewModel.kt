@@ -26,6 +26,7 @@ import com.uppergrades.videoprodpro.shared.WearCommand
 import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
 import com.uppergrades.videoprodpro.shared.WearWalkInPhase
+import com.uppergrades.videoprodpro.wear.IncomingWearCommand
 import com.uppergrades.videoprodpro.wear.WearPreviewStreamer
 import com.uppergrades.videoprodpro.wear.WearReviewFrameStreamer
 import java.io.File
@@ -81,7 +82,28 @@ data class TeleprompterUiState(
     val lastSavedDurationMs: Long = 0L,
     val isTakeCompleted: Boolean = false,
     val statusError: String? = null,
+    /** Take stopped by the watch's Cancel Take, kept until the watch's Undo time runs out. */
+    val cancelledTakeId: String? = null,
 )
+
+/**
+ * Whether a watch command is about the shot the phone is on. Anything goes while a take is rolling:
+ * then the command can only be about that take, and Stop must never be refused.
+ */
+internal fun wearCommandFitsShot(
+    command: WearCommand,
+    watchSceneId: String?,
+    phoneSceneId: String,
+    isRolling: Boolean,
+): Boolean = when (command) {
+    WearCommand.RecordToggle,
+    WearCommand.CancelRecording,
+    WearCommand.Reshoot,
+    WearCommand.KeepAndRetake,
+    WearCommand.RequestReviewReplay,
+    -> isRolling || watchSceneId == null || watchSceneId == phoneSceneId
+    else -> true
+}
 
 class TeleprompterViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -105,7 +127,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
 
     val scenes: StateFlow<List<Scene>> = sceneRepository.scenes
     val isWatchConnected: StateFlow<Boolean> = phoneWearSyncManager.isWatchConnected
-    val wearCommands: SharedFlow<WearCommand> = phoneWearSyncManager.wearCommands
+    val wearCommands: SharedFlow<IncomingWearCommand> = phoneWearSyncManager.wearCommands
     val settings: StateFlow<TeleprompterSettings> = preferencesRepository.settings.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -159,12 +181,36 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     private var pendingTakeNumber: Int = 1
     private var pendingFileName: String = ""
     private var pendingWalkInLeadInMs: Long = 0L
-    private var discardPendingRecording: Boolean = false
+    private var cancelPendingRecording: Boolean = false
     private var lastSavedTakeFile: File? = null
     private var triggeredCueIndices = mutableSetOf<Int>()
     private var triggeredActionIds = mutableSetOf<String>()
     private var triggeredZoomActionIds = mutableSetOf<String>()
     private var endDirectionShownForRun = false
+
+    init {
+        // A take can be deleted from the watch while "Saved ..." is still on screen
+        viewModelScope.launch {
+            scenes.collect { list ->
+                val state = _uiState.value
+                val takeId = state.lastSavedTakeId ?: return@collect
+                val scene = list.find { it.id == state.activeSceneId } ?: return@collect
+                if (scene.takes.none { it.id == takeId }) {
+                    wearReviewStreamer.cancel()
+                    lastSavedTakeFile = null
+                    _uiState.value = state.copy(
+                        lastSavedTakeId = null,
+                        lastSavedTakeName = null,
+                        lastSavedDurationMs = 0L,
+                        isTakeCompleted = false,
+                    )
+                    pushWearState(forceImmediate = true)
+                }
+            }
+        }
+    }
+
+    fun resendWearState() = pushWearState(forceImmediate = true)
 
     fun setActiveScene(scene: Scene) {
         val current = _uiState.value
@@ -182,7 +228,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 triggeredZoomActionIds.clear()
                 endDirectionShownForRun = false
                 scriptReachedEndForRun = false
-                discardPendingRecording = false
+                cancelPendingRecording = false
                 lastSavedTakeFile = null
                 wearReviewStreamer.cancel()
                 scene.initialCameraFront?.let { _isFrontCamera.value = it }
@@ -216,42 +262,6 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 if (!state.isRecording && !state.isCountingDown) {
                     wearReviewStreamer.cancel()
                     beginCountdownAndRecord(scene)
-                }
-            }
-            WearCommand.DiscardAndReshoot -> {
-                val state = _uiState.value
-                if (!state.isRecording && !state.isCountingDown) {
-                    wearReviewStreamer.cancel()
-                    val takeIdToDelete = state.lastSavedTakeId ?: scene.takes.lastOrNull()?.id
-                    viewModelScope.launch {
-                        if (takeIdToDelete != null) {
-                            sceneRepository.deleteTake(scene.id, takeIdToDelete)
-                        }
-                        val refreshed = scenes.value.find { it.id == scene.id } ?: scene
-                        beginCountdownAndRecord(refreshed)
-                    }
-                }
-            }
-            WearCommand.DiscardLastTake -> {
-                val state = _uiState.value
-                if (!state.isRecording && !state.isCountingDown) {
-                    wearReviewStreamer.cancel()
-                    lastSavedTakeFile = null
-                    val takeIdToDelete = state.lastSavedTakeId ?: scene.takes.lastOrNull()?.id
-                    viewModelScope.launch {
-                        if (takeIdToDelete != null) {
-                            sceneRepository.deleteTake(scene.id, takeIdToDelete)
-                        }
-                        _uiState.value = _uiState.value.copy(
-                            lastSavedTakeId = null,
-                            lastSavedTakeName = null,
-                            lastSavedDurationMs = 0L,
-                            isTakeCompleted = false,
-                            statusError = null,
-                        )
-                        val refreshed = scenes.value.find { it.id == scene.id } ?: scene
-                        pushWearState(scene = refreshed, phaseOverride = WearRecordingPhase.IDLE, forceImmediate = true)
-                    }
                 }
             }
             WearCommand.KeepAndRetake -> {
@@ -295,7 +305,8 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
             return
         }
         if (state.isRecording) {
-            discardPendingRecording = true
+            // Saved, not deleted: the watch offers Undo, then asks for the take to be deleted
+            cancelPendingRecording = true
             stopRecording()
         } else {
             wearReviewStreamer.cancel()
@@ -694,6 +705,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
             lastSavedDurationMs = 0L,
             isTakeCompleted = false,
             statusError = null,
+            cancelledTakeId = null,
         )
 
         val countdownSec = settings.value.countdownSeconds.coerceAtLeast(0)
@@ -981,18 +993,10 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 val savedTakeNum = pendingTakeNumber
                 val savedWalkInLeadInMs = pendingWalkInLeadInMs
                 pendingWalkInLeadInMs = 0L
-                val shouldDiscard = discardPendingRecording
-                discardPendingRecording = false
+                val wasCancelled = cancelPendingRecording
+                cancelPendingRecording = false
 
-                if (shouldDiscard) {
-                    runCatching { event.file.delete() }
-                    _uiState.value = _uiState.value.copy(
-                        isTakeCompleted = false,
-                        statusError = null,
-                    )
-                    pushWearState(scene = scene, phaseOverride = WearRecordingPhase.IDLE, forceImmediate = true)
-                    _toastMessages.tryEmit("Take cancelled")
-                } else if (event.errorCode == VideoRecordEvent.Finalize.ERROR_NONE &&
+                if (event.errorCode == VideoRecordEvent.Finalize.ERROR_NONE &&
                     scene != null &&
                     event.file.exists() &&
                     event.file.length() > 0L
@@ -1004,6 +1008,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                         takeNumber = savedTakeNum,
                         fallbackDurationMs = event.durationMs,
                         walkInLeadInMs = savedWalkInLeadInMs,
+                        cancelledFromWatch = wasCancelled,
                     )
                 } else {
                     runCatching { event.file.delete() }
@@ -1026,6 +1031,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
         takeNumber: Int,
         fallbackDurationMs: Long,
         walkInLeadInMs: Long = 0L,
+        cancelledFromWatch: Boolean = false,
     ) {
         viewModelScope.launch {
             val extractedDuration = takeStorageManager.extractDurationMs(file)
@@ -1042,6 +1048,20 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 walkInLeadInMs = walkInLeadInMs,
             )
             sceneRepository.addTake(scene.id, take)
+            if (cancelledFromWatch) {
+                _uiState.value = _uiState.value.copy(
+                    isTakeCompleted = false,
+                    statusError = null,
+                    cancelledTakeId = take.id,
+                )
+                pushWearState(
+                    scene = scenes.value.find { it.id == scene.id } ?: scene,
+                    phaseOverride = WearRecordingPhase.IDLE,
+                    forceImmediate = true,
+                )
+                _toastMessages.tryEmit("Take cancelled from your watch")
+                return@launch
+            }
             _uiState.value = _uiState.value.copy(
                 lastSavedTakeId = take.id,
                 lastSavedTakeName = fileName,
@@ -1068,7 +1088,8 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
     ) {
         val state = _uiState.value
         val resolvedScene = scene
-            ?: pendingSceneForRecording
+            // Only while it's rolling: afterwards the phone may have moved on to another shot
+            ?: pendingSceneForRecording?.takeIf { state.isRecording || state.isStartingTake }
             ?: scenes.value.find { it.id == state.activeSceneId }
         val phase = phaseOverride ?: when {
             state.isCountingDown -> WearRecordingPhase.COUNTDOWN
@@ -1099,6 +1120,7 @@ class TeleprompterViewModel(application: Application) : AndroidViewModel(applica
                 walkInPhase = state.walkInPhase,
                 walkInRemainingMs = state.walkInRemainingMs,
                 walkInLeadInSeconds = walkInSecondsFor(resolvedScene),
+                cancelledTakeId = state.cancelledTakeId,
             ),
             forceImmediate = forceImmediate,
         )

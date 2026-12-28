@@ -55,58 +55,53 @@ class WearProtocolTest {
     }
 
     @Test
-    fun commandFromMessage_mapsAllPathsCorrectly() {
+    fun everyCommand_roundTripsWithItsContext() {
+        val commands = listOf(
+            WearCommand.SelectScene("shot"),
+            WearCommand.DiscardTake("shot", "take"),
+            WearCommand.RecordToggle,
+            WearCommand.CancelRecording,
+            WearCommand.Reshoot,
+            WearCommand.KeepAndRetake,
+            WearCommand.RequestReviewReplay,
+            WearCommand.EndShoot,
+            WearCommand.NextScene,
+            WearCommand.PrevScene,
+            WearCommand.RequestSync,
+            WearCommand.StartPreview,
+            WearCommand.StopPreview,
+            WearCommand.FlipCamera,
+        )
+        for (command in commands) {
+            val sent = WearCommandMessage(command, WearCommandContext(requestId = "r1", sceneId = "shot"))
+            val received = WearProtocolCodec.decodeMessage(
+                WearProtocolCodec.pathFor(command),
+                WearProtocolCodec.encodeContext(sent),
+            )
+            assertThat(received?.command).isEqualTo(command)
+            assertThat(received?.context?.requestId).isEqualTo("r1")
+            assertThat(received?.context?.sceneId).isEqualTo("shot")
+        }
+    }
+
+    @Test
+    fun discardWithoutATakeId_isIgnored() {
+        assertThat(WearProtocolCodec.decodeMessage(WearPaths.CMD_DISCARD_TAKE, null)).isNull()
         assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_SELECT_SCENE, "abc".encodeToByteArray()),
-        ).isEqualTo(WearCommand.SelectScene("abc"))
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_SELECT_SCENE, ByteArray(0)),
+            WearProtocolCodec.decodeMessage(
+                WearPaths.CMD_DISCARD_TAKE,
+                """{"sceneId":"shot"}""".encodeToByteArray(),
+            ),
         ).isNull()
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_RECORD_TOGGLE, null),
-        ).isEqualTo(WearCommand.RecordToggle)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_CANCEL_RECORDING, null),
-        ).isEqualTo(WearCommand.CancelRecording)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_RESHOOT, null),
-        ).isEqualTo(WearCommand.Reshoot)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_DISCARD_AND_RESHOOT, null),
-        ).isEqualTo(WearCommand.DiscardAndReshoot)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_DISCARD_LAST_TAKE, null),
-        ).isEqualTo(WearCommand.DiscardLastTake)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_KEEP_AND_RETAKE, null),
-        ).isEqualTo(WearCommand.KeepAndRetake)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_REQUEST_REVIEW_REPLAY, null),
-        ).isEqualTo(WearCommand.RequestReviewReplay)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_END_SHOOT, null),
-        ).isEqualTo(WearCommand.EndShoot)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_NEXT_SCENE, null),
-        ).isEqualTo(WearCommand.NextScene)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_PREV_SCENE, null),
-        ).isEqualTo(WearCommand.PrevScene)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_REQUEST_SYNC, null),
-        ).isEqualTo(WearCommand.RequestSync)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_START_PREVIEW, null),
-        ).isEqualTo(WearCommand.StartPreview)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_STOP_PREVIEW, null),
-        ).isEqualTo(WearCommand.StopPreview)
-        assertThat(
-            WearProtocolCodec.commandFromMessage(WearPaths.CMD_FLIP_CAMERA, null),
-        ).isEqualTo(WearCommand.FlipCamera)
-        assertThat(
-            WearProtocolCodec.commandFromMessage("/unknown", null),
-        ).isNull()
+        assertThat(WearProtocolCodec.decodeMessage(WearPaths.CMD_SELECT_SCENE, ByteArray(0))).isNull()
+        assertThat(WearProtocolCodec.decodeMessage("/unknown", null)).isNull()
+    }
+
+    @Test
+    fun reply_roundTrips() {
+        val reply = WearCommandReply("r1", WearCommandResult.DIFFERENT_SHOT)
+        assertThat(WearProtocolCodec.decodeReply(WearProtocolCodec.encodeReply(reply))).isEqualTo(reply)
+        assertThat(WearProtocolCodec.decodeReply("nonsense".encodeToByteArray())).isNull()
     }
 
     @Test

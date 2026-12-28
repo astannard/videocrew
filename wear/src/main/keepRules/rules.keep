@@ -1,0 +1,4 @@
+# R8 moved half of kotlin.collections.CollectionsKt out of its package but left its superclass
+# package-private, so the release app crashed on launch (IllegalAccessError). Keeping the names
+# keeps them in one package; unused classes are still removed.
+-keepnames class kotlin.**
