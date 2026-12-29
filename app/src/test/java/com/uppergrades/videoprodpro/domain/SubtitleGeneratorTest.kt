@@ -60,6 +60,46 @@ class SubtitleGeneratorTest {
     }
 
     @Test
+    fun `shows three or four words at a time without stray single words`() {
+        assertEquals(
+            listOf("Today we are building", "something awesome for", "your YouTube channel."),
+            SubtitleGenerator.splitIntoCaptionChunks(
+                "Today we are building something awesome for your YouTube channel.",
+            ),
+        )
+        assertEquals(
+            listOf("We filmed this", "last week."),
+            SubtitleGenerator.splitIntoCaptionChunks("We filmed this last week."),
+        )
+        // Every sentence length keeps to the limit, loses no words and leaves no orphan
+        for (count in 2..40) {
+            val words = (1..count).map { "word$it" }
+            val chunks = SubtitleGenerator.splitIntoCaptionChunks(words.joinToString(" "))
+            assertEquals(words, chunks.flatMap { it.split(" ") })
+            assertTrue("$count words gave $chunks", chunks.all { it.split(" ").size in 2..4 })
+        }
+    }
+
+    @Test
+    fun `splits long words into shorter cues`() {
+        val chunks = SubtitleGenerator.splitIntoCaptionChunks(
+            "Understanding international communication strategies",
+        )
+        assertEquals(listOf("Understanding international", "communication strategies"), chunks)
+    }
+
+    @Test
+    fun `fast speech in a short shot keeps every word`() {
+        val script = (1..30).joinToString(" ") { if (it % 3 == 0) "go." else "extraordinarily" }
+        val cues = SubtitleGenerator.generateCues(
+            listOf(CaptionSegmentInput(spokenScript = script, timelineStartMs = 0L, durationMs = 2_000L)),
+        )
+        assertEquals(script, cues.joinToString(" ") { it.text })
+        assertTrue(cues.last().endMs <= 2_000L)
+        for (i in 1 until cues.size) assertEquals(cues[i - 1].endMs, cues[i].startMs)
+    }
+
+    @Test
     fun `resolves active word index monotonically across cue duration using character weights`() {
         val cue = CaptionCue(
             index = 1,

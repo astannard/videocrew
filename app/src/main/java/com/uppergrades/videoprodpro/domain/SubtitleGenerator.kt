@@ -105,10 +105,15 @@ data class CaptionSegmentInput(
  */
 object SubtitleGenerator {
 
+    /** Captions show 3-4 words at a time; short sentences and long words can make a cue shorter. */
+    const val DEFAULT_MAX_WORDS_PER_CUE = 4
+    const val DEFAULT_MAX_CHARS_PER_CUE = 30
+    private const val MIN_CUE_MS = 350L
+
     fun generateCues(
         segments: List<CaptionSegmentInput>,
-        maxWordsPerCue: Int = 7,
-        maxCharsPerCue: Int = 44,
+        maxWordsPerCue: Int = DEFAULT_MAX_WORDS_PER_CUE,
+        maxCharsPerCue: Int = DEFAULT_MAX_CHARS_PER_CUE,
     ): List<CaptionCue> {
         val result = mutableListOf<CaptionCue>()
         var nextIndex = 1
@@ -151,6 +156,9 @@ object SubtitleGenerator {
             }
             val totalWeight = weights.sum().coerceAtLeast(1.0)
 
+            // Hold each cue long enough to read, but never squeeze later cues out of a fast shot
+            val minCueMs = (activeSpan / chunks.size).coerceAtMost(MIN_CUE_MS)
+
             var cursorMs = activeStart
             chunks.forEachIndexed { idx, chunk ->
                 val isLast = idx == chunks.lastIndex
@@ -158,7 +166,8 @@ object SubtitleGenerator {
                     activeEnd
                 } else {
                     val share = ((weights[idx] / totalWeight) * activeSpan.toDouble()).toLong()
-                    (cursorMs + share.coerceAtLeast(350L)).coerceAtMost(activeEnd)
+                    val reservedMs = minCueMs * (chunks.lastIndex - idx)
+                    (cursorMs + share.coerceAtLeast(minCueMs)).coerceAtMost(activeEnd - reservedMs)
                 }
                 if (cueEnd > cursorMs) {
                     result += CaptionCue(
@@ -199,52 +208,50 @@ object SubtitleGenerator {
 
     internal fun splitIntoCaptionChunks(
         text: String,
-        maxWordsPerCue: Int = 7,
-        maxCharsPerCue: Int = 44,
+        maxWordsPerCue: Int = DEFAULT_MAX_WORDS_PER_CUE,
+        maxCharsPerCue: Int = DEFAULT_MAX_CHARS_PER_CUE,
     ): List<String> {
         val words = text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
 
-        val chunks = mutableListOf<String>()
-        val current = mutableListOf<String>()
-        var currentLen = 0
-
-        fun flush() {
-            if (current.isNotEmpty()) {
-                chunks += current.joinToString(" ")
-                current.clear()
-                currentLen = 0
-            }
-        }
-
+        // Break at sentence ends, and at clause ends once there are enough words to stand alone
+        val phrases = mutableListOf<List<String>>()
+        var current = mutableListOf<String>()
         for (word in words) {
-            val projectedLen = if (current.isEmpty()) word.length else currentLen + 1 + word.length
-            val exceedsLimits = current.isNotEmpty() &&
-                (current.size >= maxWordsPerCue || projectedLen > maxCharsPerCue)
-            if (exceedsLimits) {
-                flush()
-            }
             current += word
-            currentLen = if (current.size == 1) word.length else currentLen + 1 + word.length
-
             val endsSentence = word.endsWith(".") || word.endsWith("!") || word.endsWith("?")
             val endsClause = word.endsWith(",") || word.endsWith(";") || word.endsWith(":") || word.endsWith("—")
-            if (endsSentence || (endsClause && current.size >= 4)) {
-                flush()
+            if (endsSentence || (endsClause && current.size >= 3)) {
+                phrases += current
+                current = mutableListOf()
             }
         }
-        flush()
+        if (current.isNotEmpty()) phrases += current
 
-        // Avoid tiny orphan 1-word trailing cue when it can comfortably merge with the previous chunk
-        if (chunks.size >= 2) {
-            val lastWords = chunks.last().split(" ")
-            val prev = chunks[chunks.lastIndex - 1]
-            if (lastWords.size == 1 && prev.length + 1 + chunks.last().length <= maxCharsPerCue + 6) {
-                chunks[chunks.lastIndex - 1] = "$prev ${chunks.last()}"
-                chunks.removeAt(chunks.lastIndex)
+        return phrases.flatMap { splitPhraseEvenly(it, maxWordsPerCue.coerceAtLeast(1), maxCharsPerCue) }
+    }
+
+    /**
+     * Splits one phrase into the fewest similar-sized cues that fit both limits, so five words
+     * become 3 + 2 rather than 4 and a stray single word.
+     */
+    private fun splitPhraseEvenly(
+        words: List<String>,
+        maxWords: Int,
+        maxChars: Int,
+    ): List<String> {
+        var cueCount = (words.size + maxWords - 1) / maxWords
+        while (true) {
+            val baseSize = words.size / cueCount
+            val largerCues = words.size % cueCount
+            var from = 0
+            val cues = List(cueCount) { i ->
+                val size = baseSize + if (i < largerCues) 1 else 0
+                words.subList(from, from + size).joinToString(" ").also { from += size }
             }
+            if (cueCount >= words.size || cues.all { it.length <= maxChars }) return cues
+            cueCount++
         }
-        return chunks
     }
 
     fun formatSrt(cues: List<CaptionCue>): String {
