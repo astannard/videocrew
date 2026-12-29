@@ -9,9 +9,9 @@ Version 1 ships first. Nothing on this branch goes into a version 1 release.
 Version 1 is tagged `v1.0.3` (27 December 2026) and is already merged into this branch. Fix version 1
 bugs on `master`, then merge `master` into `version-2`.
 
-**Tidy up first:** the Google Drive screens are gone, but about 1,500 lines of Drive code remain
-(`GoogleDrive*.kt`, plus parts of `ScenesViewModel` and `SettingsViewModel`). Remove them before adding
-features. Keep the `drive*` fields on saved scenes and projects until old data has been checked.
+**Google Drive code stays:** the Drive screens are hidden in version 1, but the Drive code
+(`GoogleDrive*.kt`, plus parts of `ScenesViewModel` and `SettingsViewModel`) is kept because Drive
+will be added back in. Don't remove it, and keep the `drive*` fields on saved scenes and projects.
 
 ## What version 2 adds
 
@@ -19,7 +19,9 @@ features. Keep the `drive*` fields on saved scenes and projects until old data h
 | --- | --- | --- |
 | 1 | Camera positioning guide | Helps everyone who films alone, needs no extra hardware, and its face detection is reused later |
 | 2 | Searchable style gallery | Builds on styles that already exist |
-| 3 | Gimbal control | Depends on hardware, and full motor control has no official Android route |
+| 3 | Layered titles | Reuses the behind-you cut-out the export already makes |
+| 4 | Fly-at-camera exit | Small, self-contained title animation |
+| 5 | Gimbal control | Depends on hardware, and full motor control has no official Android route |
 
 ## 1. Camera positioning guide
 
@@ -120,7 +122,60 @@ fine controls for outline, shadow and exact colours stay, under "Advanced".
 - Reset restores the style as it was, and version 1 projects open looking the same.
 - A free user can try any style but can't export with it.
 
-## 3. Gimbal control
+## 3. Layered titles: walk between the words
+
+Today the whole title is either in front of you or behind you. Layered titles let each line choose,
+so you can walk between the words.
+
+**Level 1: mixed layers.**
+- Each line of the title gets its own **In front** or **Behind you** setting.
+- Example: "ARE YOU" sits behind you and "EXAM READY?" floats in front; walking across the frame,
+  you pass in front of one line and behind the other.
+- Uses the existing per-frame cut-out of the person, applied per line instead of to the whole
+  title, so render time barely changes.
+
+**Level 2: text that switches as you pass.**
+- A line can start behind you and come in front (or the reverse) at a switch point.
+- The switch point is either a set time, or automatic: when your body crosses the middle of that
+  line on screen, worked out from the same cut-out.
+- This gives the "walk through the words" effect when walking side to side across the frame.
+- Needs a short hold or crossfade at the switch, so the line doesn't flicker while an edge of you
+  is right on the switch point.
+
+**Editor.** The Hook tab gets a per-line panel: the text, In front / Behind you, and the optional
+switch point. The style gallery can include ready-made layered looks, such as "Walk-through".
+
+**Later, not in version 2: real depth.** Text "placed" at a distance in the room, so walking
+towards or away from the camera takes you past it. This needs the app to judge how far away you
+are in each frame (from your size, or a depth model), would make the behind-you export slower
+again, and text fixed to the floor or a wall while the camera moves would also need camera
+tracking.
+
+**Done when**
+- A two-line title with one line in front and one behind renders correctly as you walk across,
+  checked on a real export.
+- An automatic switch point changes layer once as you pass, without flicker, checked on a real
+  export.
+- Existing single-layer titles look exactly as before.
+
+## 4. Fly-at-camera exit
+
+A new exit animation for the opening title: the text flies towards the viewer, growing quickly
+and fading as it passes the camera, then disappears.
+
+- Joins the existing exits (Soft Fade, Peel & Drop) as **Fly at Camera**.
+- Works with the timed exit and the walk-out exit.
+- The text scales up from its normal size, with a slight blur or fade in the last few frames so
+  it doesn't just fill the screen with huge letters; 3D styles keep their depth as they grow.
+- With a behind-you title, it comes out from behind you as it flies forward, so it passes in front
+  of you on its way out.
+- Can be offered in the style gallery as part of high-energy looks.
+
+**Done when**
+- The exit looks smooth at 30 and 60 fps on a real export, with no hard cut at the end.
+- Behind-you titles switch in front of you during the fly-out without a visible jump.
+
+## 5. Gimbal control
 
 **The constraint:** `PRODUCT_AND_MONETIZATION_ROADMAP.md` ruled out motor control as a paid feature.
 DJI has no official Android SDK for its phone gimbals, so it relies on an unofficial protocol that a
@@ -153,7 +208,10 @@ Gimbal control.
 - A guide to gimbals with their own tracking module, which follow the person whichever camera app is
   open.
 
-**Stage B: motor control, behind the same switch.**
+**Stage B: motor control, behind the same switch.** The first move is a pan left or right with a start
+and end point set before filming; `GIMBAL_PAN_PLAN.md` has the detail.
+The second is eye framing: the gimbal turns and tilts so the eyes sit where each shot's framing wants
+them; `GIMBAL_EYE_FRAMING_PLAN.md` has the detail.
 - Pan and tilt first, then follow my face, on the Osmo Mobile 6.
 - The write-up reports that speed command `0x04/0x0C`, written to `FFF5`, turns the Osmo Mobile 6.
   Its checksums match the ones in `DJI_GIMBAL_CONTROL_PLAN.md`.
@@ -173,7 +231,8 @@ Gimbal control.
 
 ## Release order
 
-1. **2.0:** positioning guide, style gallery and gimbal stage A.
+1. **2.0:** positioning guide, style gallery, layered titles (levels 1 and 2), the fly-at-camera exit
+   and gimbal stage A.
 2. **2.1:** gimbal stage B, if stage A gets used.
 
 Before 2.0, update the Play listing, privacy policy and data safety answers for face detection.
@@ -181,7 +240,13 @@ Stage B also needs the Bluetooth scan permission.
 
 ## Decided
 
+- Google Drive code is kept, not removed: Drive will be added back in (27 December 2026).
 - The camera positioning guide is free for everyone (27 December 2026).
 - The style gallery is Pro, with 100 styles, more fonts and more colours (27 December 2026).
 - Gimbal: DJI Osmo Mobile 6 first (27 December 2026).
 - Gimbal control is an experimental switch that only Pro users can turn on (27 December 2026).
+- Layered titles (front/behind per line, and switching as you pass) and a fly-at-camera exit are
+  version 2 features (29 December 2026).
+- No gimbal model is officially supported. Gimbal control is offered as is, mainly for Andy's own use:
+  built on an Osmo Mobile 6, other models may work but nothing is guaranteed (27 December 2026).
+
