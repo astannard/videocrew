@@ -1551,6 +1551,14 @@ fun SettingsScreenContent(
                             onCheckedChange = onDebugProPreviewChange,
                         )
                     }
+                    var showGimbalTest by remember { mutableStateOf(false) }
+                    OutlinedButton(
+                        onClick = { showGimbalTest = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Gimbal test (experimental)") }
+                    if (showGimbalTest) {
+                        com.uppergrades.videoprodpro.ui.gimbal.GimbalTestScreen(onClose = { showGimbalTest = false })
+                    }
                 }
             }
             }
