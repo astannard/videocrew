@@ -154,6 +154,7 @@ import com.uppergrades.videoprodpro.domain.TakeFileNameGenerator
 import com.uppergrades.videoprodpro.shared.DirectionCueClassifier
 import com.uppergrades.videoprodpro.shared.DirectionCueKind
 import com.uppergrades.videoprodpro.shared.WearCommand
+import com.uppergrades.videoprodpro.shared.WearCommandResult
 import com.uppergrades.videoprodpro.ui.components.StudioProgressBar
 import com.uppergrades.videoprodpro.ui.components.StudioSlider
 import com.uppergrades.videoprodpro.ui.takes.formatDuration
@@ -393,32 +394,64 @@ fun TeleprompterScreen(
     }
 
     // Execute remote record / reshoot / scene-switch commands from Wear OS
-    LaunchedEffect(activeSceneId) {
-        viewModel.wearCommands.collect { command ->
+    LaunchedEffect(sceneId) {
+        viewModel.wearCommands.collect { incoming ->
+            val command = incoming.command
+            // MainActivity deletes takes, so it works from every screen
+            if (command is WearCommand.DiscardTake) return@collect
             val allScenes = viewModel.scenes.value
+            val state = viewModel.uiState.value
+            val isRolling = state.isRecording || state.isCountingDown || state.isStartingTake
             val currentIdx = allScenes.indexOfFirst { it.id == activeSceneId }
             when (command) {
                 is WearCommand.SelectScene -> {
-                    if (!uiState.isRecording && !uiState.isCountingDown &&
-                        allScenes.any { it.id == command.sceneId }
-                    ) {
+                    if (isRolling) {
+                        incoming.reply(WearCommandResult.BUSY)
+                    } else if (allScenes.any { it.id == command.sceneId }) {
                         activeSceneId = command.sceneId
+                        incoming.reply(WearCommandResult.DONE)
+                    } else {
+                        incoming.reply(WearCommandResult.DIFFERENT_SHOT)
                     }
                 }
                 WearCommand.NextScene -> {
-                    if (!uiState.isRecording && !uiState.isCountingDown && currentIdx >= 0) {
+                    if (!isRolling && currentIdx >= 0) {
                         val nextIdx = (currentIdx + 1).coerceAtMost(allScenes.lastIndex)
                         activeSceneId = allScenes[nextIdx].id
+                        incoming.reply(WearCommandResult.DONE)
+                    } else {
+                        incoming.reply(WearCommandResult.BUSY)
                     }
                 }
                 WearCommand.PrevScene -> {
-                    if (!uiState.isRecording && !uiState.isCountingDown && currentIdx > 0) {
+                    if (!isRolling && currentIdx > 0) {
                         activeSceneId = allScenes[currentIdx - 1].id
+                        incoming.reply(WearCommandResult.DONE)
+                    } else {
+                        incoming.reply(WearCommandResult.BUSY)
                     }
                 }
                 else -> {
-                    val currentScene = allScenes.getOrNull(currentIdx) ?: return@collect
-                    viewModel.handleWearCommand(currentScene, command)
+                    val currentScene = allScenes.getOrNull(currentIdx)
+                    val watchSceneId = incoming.watchSceneId
+                    when {
+                        currentScene == null -> incoming.reply(WearCommandResult.BUSY)
+                        // The watch opened framing for another shot: go to that shot
+                        command == WearCommand.StartPreview && !isRolling &&
+                            watchSceneId != null && watchSceneId != activeSceneId &&
+                            allScenes.any { it.id == watchSceneId } -> {
+                            activeSceneId = watchSceneId
+                            incoming.reply(WearCommandResult.DONE)
+                        }
+                        !wearCommandFitsShot(command, watchSceneId, activeSceneId, isRolling) -> {
+                            incoming.reply(WearCommandResult.DIFFERENT_SHOT)
+                            viewModel.resendWearState()
+                        }
+                        else -> {
+                            viewModel.handleWearCommand(currentScene, command)
+                            incoming.reply(WearCommandResult.DONE)
+                        }
+                    }
                 }
             }
         }

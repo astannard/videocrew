@@ -127,7 +127,8 @@ class VideoProdProApp : Application() {
                 } else {
                     VideoProject.DEFAULT_PROJECT_ID
                 }
-                scenes.filter { it.resolvedProjectId == targetProjectId }
+                // Same list as the phone's home screen, which hides archived scenes
+                scenes.filter { it.resolvedProjectId == targetProjectId && it.archivedAtEpochMs == null }
             }.collect { activeProjectScenes ->
                 container.phoneWearSyncManager.syncScenes(activeProjectScenes)
             }

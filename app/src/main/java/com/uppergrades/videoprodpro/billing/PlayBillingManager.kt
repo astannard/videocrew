@@ -325,19 +325,22 @@ class PlayBillingManager(
             }
         }
 
-        val inAppProducts = BillingCatalog.ONE_TIME_PRODUCT_IDS.map { productId ->
-            QueryProductDetailsParams.Product.newBuilder()
-                .setProductId(productId)
-                .setProductType(BillingClient.ProductType.INAPP)
+        // Skipped while no one-time products are offered: Play rejects an empty product list.
+        if (BillingCatalog.ONE_TIME_PRODUCT_IDS.isNotEmpty()) {
+            val inAppProducts = BillingCatalog.ONE_TIME_PRODUCT_IDS.map { productId ->
+                QueryProductDetailsParams.Product.newBuilder()
+                    .setProductId(productId)
+                    .setProductType(BillingClient.ProductType.INAPP)
+                    .build()
+            }
+            val inAppParams = QueryProductDetailsParams.newBuilder()
+                .setProductList(inAppProducts)
                 .build()
-        }
-        val inAppParams = QueryProductDetailsParams.newBuilder()
-            .setProductList(inAppProducts)
-            .build()
-        val inAppReply = fetchProducts(client, inAppParams)
-        if (inAppReply?.first?.responseCode == BillingClient.BillingResponseCode.OK) {
-            inAppReply.second.productDetailsList.forEach { details ->
-                toOneTimePlanOffer(details)?.let { resultOffers.add(it) }
+            val inAppReply = fetchProducts(client, inAppParams)
+            if (inAppReply?.first?.responseCode == BillingClient.BillingResponseCode.OK) {
+                inAppReply.second.productDetailsList.forEach { details ->
+                    toOneTimePlanOffer(details)?.let { resultOffers.add(it) }
+                }
             }
         }
 

@@ -102,6 +102,7 @@ import com.uppergrades.videoprodpro.domain.SubjectMaskExtractor
 import com.uppergrades.videoprodpro.domain.SubjectMaskFrame
 import com.uppergrades.videoprodpro.domain.SubjectMaskMath
 import com.uppergrades.videoprodpro.domain.SubjectMaskSequence
+import com.uppergrades.videoprodpro.domain.SubtitleGenerator
 import com.uppergrades.videoprodpro.ui.theme.DirectionStartAmber
 import com.uppergrades.videoprodpro.ui.theme.StudioTertiary
 import java.io.File
@@ -1183,11 +1184,11 @@ internal fun AssemblyVideoPreviewStage(
                 // True-to-frame creator-style caption preview (matches style & Social Safe / Bottom anchor)
                 if (!isPreviewingBrandedClip && burnCaptions && !captionSpokenScript.isNullOrBlank()) {
                     val sampleWords = remember(captionSpokenScript) {
-                        captionSpokenScript
-                            .trim()
-                            .split(Regex("\\s+"))
-                            .filter { it.isNotBlank() }
-                            .take(6)
+                        // First caption exactly as the export will split it
+                        SubtitleGenerator.splitIntoCaptionChunks(captionSpokenScript)
+                            .firstOrNull()
+                            ?.split(" ")
+                            .orEmpty()
                     }
                     if (sampleWords.isNotEmpty()) {
                         val density = LocalDensity.current

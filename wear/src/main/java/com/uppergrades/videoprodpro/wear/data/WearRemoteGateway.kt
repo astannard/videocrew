@@ -9,13 +9,20 @@ import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataItem
 import com.google.android.gms.wearable.DataMapItem
+import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.Wearable
 import com.uppergrades.videoprodpro.shared.PreviewStreamFraming
 import com.uppergrades.videoprodpro.shared.WearCommand
+import com.uppergrades.videoprodpro.shared.WearCommandContext
+import com.uppergrades.videoprodpro.shared.WearCommandMessage
+import com.uppergrades.videoprodpro.shared.WearCommandResult
 import com.uppergrades.videoprodpro.shared.WearPaths
 import com.uppergrades.videoprodpro.shared.WearProtocolCodec
 import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -27,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 interface WearRemoteGateway {
     val isPhoneConnected: StateFlow<Boolean>
@@ -38,7 +46,12 @@ interface WearRemoteGateway {
     fun start()
     fun stop()
     fun clearReviewFrames()
-    suspend fun sendCommand(command: WearCommand): Boolean
+
+    /**
+     * Sends [command] and waits briefly for the phone to say what it did.
+     * [sceneId] is the shot the watch is showing, so the phone can refuse if it's on another one.
+     */
+    suspend fun sendCommand(command: WearCommand, sceneId: String? = null): WearCommandResult
 }
 
 class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
@@ -77,6 +90,16 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
 
     @Volatile
     private var phoneNodeIds: List<String> = emptyList()
+
+    private val pendingReplies = ConcurrentHashMap<String, CompletableDeferred<WearCommandResult>>()
+
+    private val replyListener = MessageClient.OnMessageReceivedListener { event ->
+        if (event.path == WearPaths.COMMAND_REPLY) {
+            WearProtocolCodec.decodeReply(event.data)?.let { reply ->
+                pendingReplies.remove(reply.requestId)?.complete(reply.result)
+            }
+        }
+    }
 
     private val dataListener = DataClient.OnDataChangedListener { events ->
         events.forEach { event ->
@@ -127,6 +150,7 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
 
         runCatching {
             dataClient.addListener(dataListener)
+            messageClient.addListener(replyListener)
             capabilityClient.addListener(capabilityListener, WearPaths.CAPABILITY_PHONE_HOST)
             channelClient.registerChannelCallback(channelCallback)
         }
@@ -155,6 +179,7 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
         _reviewFrames.value = emptyList()
         runCatching {
             dataClient.removeListener(dataListener)
+            messageClient.removeListener(replyListener)
             capabilityClient.removeListener(capabilityListener, WearPaths.CAPABILITY_PHONE_HOST)
             channelClient.unregisterChannelCallback(channelCallback)
         }
@@ -168,28 +193,16 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
         _reviewFrames.value = emptyList()
     }
 
-    override suspend fun sendCommand(command: WearCommand): Boolean {
+    override suspend fun sendCommand(command: WearCommand, sceneId: String?): WearCommandResult {
         if (command is WearCommand.StopPreview || command is WearCommand.EndShoot) {
             _previewFrameBytes.value = null
         }
 
-        val (path, payload) = when (command) {
-            is WearCommand.SelectScene -> WearPaths.CMD_SELECT_SCENE to command.sceneId.encodeToByteArray()
-            WearCommand.RecordToggle -> WearPaths.CMD_RECORD_TOGGLE to ByteArray(0)
-            WearCommand.CancelRecording -> WearPaths.CMD_CANCEL_RECORDING to ByteArray(0)
-            WearCommand.Reshoot -> WearPaths.CMD_RESHOOT to ByteArray(0)
-            WearCommand.DiscardAndReshoot -> WearPaths.CMD_DISCARD_AND_RESHOOT to ByteArray(0)
-            WearCommand.DiscardLastTake -> WearPaths.CMD_DISCARD_LAST_TAKE to ByteArray(0)
-            WearCommand.KeepAndRetake -> WearPaths.CMD_KEEP_AND_RETAKE to ByteArray(0)
-            WearCommand.RequestReviewReplay -> WearPaths.CMD_REQUEST_REVIEW_REPLAY to ByteArray(0)
-            WearCommand.EndShoot -> WearPaths.CMD_END_SHOOT to ByteArray(0)
-            WearCommand.NextScene -> WearPaths.CMD_NEXT_SCENE to ByteArray(0)
-            WearCommand.PrevScene -> WearPaths.CMD_PREV_SCENE to ByteArray(0)
-            WearCommand.RequestSync -> WearPaths.CMD_REQUEST_SYNC to ByteArray(0)
-            WearCommand.StartPreview -> WearPaths.CMD_START_PREVIEW to ByteArray(0)
-            WearCommand.StopPreview -> WearPaths.CMD_STOP_PREVIEW to ByteArray(0)
-            WearCommand.FlipCamera -> WearPaths.CMD_FLIP_CAMERA to ByteArray(0)
-        }
+        val requestId = UUID.randomUUID().toString()
+        val path = WearProtocolCodec.pathFor(command)
+        val payload = WearProtocolCodec.encodeContext(
+            WearCommandMessage(command, WearCommandContext(requestId = requestId, sceneId = sceneId)),
+        )
 
         var targets = phoneNodeIds
         if (targets.isEmpty()) {
@@ -205,7 +218,10 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
                 _isPhoneConnected.value = true
             }
         }
-        if (targets.isEmpty()) return false
+        if (targets.isEmpty()) return WearCommandResult.UNREACHABLE
+
+        val reply = CompletableDeferred<WearCommandResult>()
+        pendingReplies[requestId] = reply
 
         var sentAny = false
         for (nodeId in targets) {
@@ -216,7 +232,13 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
                 Log.w(TAG, "Failed sending $path to $nodeId: ${err.localizedMessage}")
             }
         }
-        return sentAny
+        val result = if (sentAny) {
+            withTimeoutOrNull(REPLY_TIMEOUT_MS) { reply.await() } ?: WearCommandResult.NO_REPLY
+        } else {
+            WearCommandResult.UNREACHABLE
+        }
+        pendingReplies.remove(requestId)
+        return result
     }
 
     private fun startReceivingPreview(channel: ChannelClient.Channel) {
@@ -341,6 +363,7 @@ class PlayServicesWearRemoteGateway(context: Context) : WearRemoteGateway {
 
     companion object {
         private const val TAG = "WearRemoteGateway"
+        private const val REPLY_TIMEOUT_MS = 4_000L
         private const val MAX_REVIEW_FRAMES = 12
     }
 }

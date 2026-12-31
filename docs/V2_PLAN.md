@@ -6,7 +6,8 @@ Version 1 ships first. Nothing on this branch goes into a version 1 release.
 
 ## Keeping up with version 1
 
-Version 1 is tagged `v1.0.3` (27 December 2026) and is already merged into this branch. Fix version 1
+Version 1 is merged into this branch up to phone 1.0.5 (100008) and watch 1.0.2 (200003),
+on 31 December 2026. The watch app on this branch is the same as on `master`. Fix version 1
 bugs on `master`, then merge `master` into `version-2`.
 
 **Google Drive code stays:** the Drive screens are hidden in version 1, but the Drive code

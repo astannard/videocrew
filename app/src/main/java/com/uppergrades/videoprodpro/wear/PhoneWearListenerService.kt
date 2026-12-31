@@ -9,9 +9,9 @@ class PhoneWearListenerService : WearableListenerService() {
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
         super.onMessageReceived(messageEvent)
-        val command = WearProtocolCodec.commandFromMessage(messageEvent.path, messageEvent.data)
+        val message = WearProtocolCodec.decodeMessage(messageEvent.path, messageEvent.data)
             ?: return
         val app = applicationContext as? VideoProdProApp ?: return
-        app.container.phoneWearSyncManager.onIncomingCommand(command)
+        app.container.phoneWearSyncManager.onIncomingCommand(message, messageEvent.sourceNodeId)
     }
 }

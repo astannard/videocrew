@@ -1,5 +1,6 @@
 package com.uppergrades.videoprodpro.wear.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -9,6 +10,9 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,6 +23,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Cameraswitch
@@ -46,6 +52,8 @@ import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhonelinkSetup
@@ -68,6 +76,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,7 +94,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
@@ -99,6 +110,7 @@ import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.Card
 import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.CircularProgressIndicator
+import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.CompactButtonDefaults
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
@@ -132,6 +144,8 @@ import com.uppergrades.videoprodpro.shared.WearRecordingPhase
 import com.uppergrades.videoprodpro.shared.WearSceneSummary
 import com.uppergrades.videoprodpro.shared.WearTeleprompterState
 import com.uppergrades.videoprodpro.shared.WearWalkInPhase
+import com.uppergrades.videoprodpro.wear.OngoingTakeNotifier
+import com.uppergrades.videoprodpro.wear.openPhoneApp
 import com.uppergrades.videoprodpro.wear.ui.theme.ProdProWearTheme
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
@@ -149,7 +163,7 @@ data class WatchPromptRoute(val sceneId: String) : NavKey
 data class WatchPreviewRoute(val sceneId: String) : NavKey
 
 @Serializable
-data class WatchTakeCompleteRoute(val sceneId: String) : NavKey
+data class WatchTakeCompleteRoute(val sceneId: String, val takeId: String) : NavKey
 
 @Serializable
 data class WatchSceneCompleteRoute(val sceneTitle: String) : NavKey
@@ -162,6 +176,29 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val backStack = rememberNavBackStack(WatchScenesRoute)
+    val coroutineScope = rememberCoroutineScope()
+    val onOpenPhone: () -> Unit = {
+        coroutineScope.launch { if (!openPhoneApp(context)) viewModel.phoneCouldNotBeOpened() }
+    }
+
+    // The recording icon on the watch face needs notifications. Ask once, when a shot is first opened.
+    var hasAskedForNotifications by rememberSaveable { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {}
+    val isShotOpen = backStack.lastOrNull() is WatchPromptRoute
+    LaunchedEffect(isShotOpen) {
+        if (isShotOpen && !hasAskedForNotifications && OngoingTakeNotifier.needsPermission(context)) {
+            hasAskedForNotifications = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    KeepScreenOnWhileFilming(
+        isRolling = uiState.teleprompterState.isRolling,
+        screen = backStack.lastOrNull(),
+        phase = uiState.teleprompterState.phase,
+    )
 
     // Wrist haptic cues on countdown ticks, recording start, and completed takes
     LaunchedEffect(
@@ -195,16 +232,26 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
         }
     }
 
-    // Automatically open Step 4 (Watch Review & Decision) when a take finishes
-    LaunchedEffect(uiState.showTakeCompleted, uiState.activeSceneId) {
+    // A take can also be started on the phone: show it, whatever the watch was showing
+    LaunchedEffect(uiState.teleprompterState.isRolling, uiState.activeSceneId != null) {
         val sceneId = uiState.activeSceneId ?: return@LaunchedEffect
+        val top = backStack.lastOrNull()
+        if (uiState.teleprompterState.isRolling && top !is WatchPromptRoute && top !is WatchPreviewRoute) {
+            replaceTopWithPrompt(backStack, sceneId)
+        }
+    }
+
+    // Automatically open Step 4 (Watch Review & Decision) when a take finishes
+    LaunchedEffect(uiState.showTakeCompleted, uiState.teleprompterState.lastSavedTakeId) {
+        val sceneId = uiState.activeSceneId ?: return@LaunchedEffect
+        val takeId = uiState.teleprompterState.lastSavedTakeId ?: return@LaunchedEffect
         if (uiState.showTakeCompleted) {
             val top = backStack.lastOrNull()
-            if (top !is WatchTakeCompleteRoute || top.sceneId != sceneId) {
+            if (top !is WatchTakeCompleteRoute || top.takeId != takeId) {
                 if (top is WatchTakeCompleteRoute) {
                     backStack.removeLastOrNull()
                 }
-                backStack.add(WatchTakeCompleteRoute(sceneId))
+                backStack.add(WatchTakeCompleteRoute(sceneId, takeId))
             }
         }
     }
@@ -219,6 +266,9 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
         } else if (top is WatchPreviewRoute && top.sceneId != sceneId) {
             backStack.removeLastOrNull()
             backStack.add(WatchPreviewRoute(sceneId))
+        } else if (top is WatchTakeCompleteRoute && top.sceneId != sceneId) {
+            // The phone moved on, so this review is out of date
+            replaceTopWithPrompt(backStack, sceneId)
         }
     }
 
@@ -244,6 +294,10 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
                             backStack.add(WatchPromptRoute(sceneId))
                         },
                         onRequestSync = { viewModel.requestSync() },
+                        onOpenPhone = onOpenPhone,
+                        onOpenRollingTake = {
+                            uiState.activeSceneId?.let { backStack.add(WatchPromptRoute(it)) }
+                        },
                     )
                 }
 
@@ -257,6 +311,8 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
                         },
                         onRecordToggle = { viewModel.toggleRecord() },
                         onCancelRecording = { viewModel.cancelRecording() },
+                        onUndoDiscard = { viewModel.undoDiscard() },
+                        onOpenPhone = onOpenPhone,
                         onEndShoot = {
                             viewModel.endShoot()
                             popToScenesHome(backStack)
@@ -274,6 +330,7 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
                         onStopPreview = { viewModel.stopPreview() },
                         onFlipCamera = { viewModel.flipCamera() },
                         onRecordToggle = { viewModel.toggleRecord() },
+                        onOpenPhone = onOpenPhone,
                     )
                 }
 
@@ -284,7 +341,7 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
                         uiState = uiState,
                         reviewFrames = reviewFrames,
                         onRetakeDiscard = {
-                            viewModel.retakeDiscard()
+                            viewModel.retakeDiscard(key.sceneId, key.takeId)
                             replaceTopWithPrompt(backStack, key.sceneId)
                         },
                         onRetakeKeep = {
@@ -304,6 +361,7 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
                             }
                         },
                         onRequestReviewReplay = { viewModel.requestReviewReplay() },
+                        onOpenPhone = onOpenPhone,
                         onEndShoot = {
                             viewModel.endShoot()
                             popToScenesHome(backStack)
@@ -334,6 +392,31 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
     }
 }
 
+/**
+ * Stops the watch sleeping for the whole of a take, and for [IDLE_SCREEN_ON_MS] on the screens
+ * around it so a forgotten watch doesn't run its battery down.
+ *
+ * This is set once here, not on each screen: when one screen replaces another, the old one is
+ * removed last, so its clean-up used to switch this off just as recording began.
+ */
+@Composable
+private fun KeepScreenOnWhileFilming(isRolling: Boolean, screen: NavKey?, phase: WearRecordingPhase) {
+    val context = LocalContext.current
+    val window = remember(context) { context.findActivity()?.window }
+    val isShooting = screen is WatchPromptRoute || screen is WatchPreviewRoute || screen is WatchTakeCompleteRoute
+    LaunchedEffect(window, isRolling, isShooting, screen, phase) {
+        if (isRolling || isShooting) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (isRolling) return@LaunchedEffect
+            delay(IDLE_SCREEN_ON_MS)
+        }
+        window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+}
+
+private const val NO_OPEN_GROUP = ""
+private const val IDLE_SCREEN_ON_MS = 5 * 60_000L
+
 private fun popToScenesHome(backStack: MutableList<NavKey>) {
     while (backStack.size > 1) {
         backStack.removeLastOrNull()
@@ -353,18 +436,35 @@ private fun replaceTopWithSceneComplete(backStack: MutableList<NavKey>, sceneTit
 /**
  * Watch Home screen:
  * - Primary top hero button jumps straight back to where you left off ("Continue Shoot").
- * - Scrolling down displays shots grouped by scene so you can jump to any shot directly.
+ * - Below it, scenes are in script order, and tapping one shows its shots.
  */
 @Composable
 fun WatchScenesScreen(
     uiState: WearUiState,
     onSelectScene: (String) -> Unit,
     onRequestSync: () -> Unit,
+    onOpenPhone: () -> Unit = {},
+    onOpenRollingTake: () -> Unit = {},
 ) {
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val resumeTarget = uiState.resumeScene
     val sceneGroups = uiState.sceneGroups
+    // Starts on the scene being filmed; tapping a scene opens it instead
+    var chosenGroupKey by rememberSaveable(resumeTarget?.id) { mutableStateOf<String?>(null) }
+    val openGroupKey = chosenGroupKey
+        ?: sceneGroups.find { group -> group.shots.any { it.id == resumeTarget?.id } }?.shots?.first()?.id
+
+    // Another scene closing above can move the list, so bring the opened scene back into view
+    LaunchedEffect(chosenGroupKey) {
+        val groupIndex = sceneGroups.indexOfFirst { it.shots.first().id == chosenGroupKey }
+        if (groupIndex < 0) return@LaunchedEffect
+        val itemsAbove = 1 + // title
+            (if (uiState.teleprompterState.isRolling) 1 else 0) +
+            (if (uiState.warning != null || !uiState.isPhoneConnected) 1 else 0) +
+            (if (resumeTarget != null) 1 else 0)
+        listState.scrollToItem(itemsAbove + groupIndex)
+    }
 
     ScreenScaffold(
         scrollState = listState,
@@ -407,7 +507,57 @@ fun WatchScenesScreen(
                 }
             }
 
-            if (!uiState.isPhoneConnected || uiState.connectionWarning != null) {
+            if (uiState.teleprompterState.isRolling) {
+                item(key = "rolling_take") {
+                    val remoteState = uiState.teleprompterState
+                    Button(
+                        onClick = onOpenRollingTake,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                            secondaryContentColor = MaterialTheme.colorScheme.onError,
+                            iconColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        label = {
+                            Text(
+                                text = if (remoteState.phase == WearRecordingPhase.RECORDING) {
+                                    "Recording ${formatWatchDuration(remoteState.recordingDurationMs)}"
+                                } else {
+                                    "Starting…"
+                                },
+                                maxLines = 1,
+                            )
+                        },
+                        secondaryLabel = { Text(text = "Back to the take", maxLines = 1) },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.FiberManualRecord,
+                                contentDescription = null,
+                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                            )
+                        },
+                        transformation = SurfaceTransformation(transformationSpec),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                            .minimumVerticalContentPadding(ButtonDefaults.minimumVerticalListContentPadding),
+                    )
+                }
+            }
+
+            if (uiState.warning != null) {
+                item(key = "warning") {
+                    WatchWarningCard(
+                        warning = uiState.warning,
+                        onOpenPhone = onOpenPhone,
+                        transformation = SurfaceTransformation(transformationSpec),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                            .minimumVerticalContentPadding(CardDefaults.minimumVerticalListContentPadding),
+                    )
+                }
+            } else if (!uiState.isPhoneConnected) {
                 item(key = "connection_banner") {
                     OutlinedCard(
                         onClick = onRequestSync,
@@ -428,8 +578,7 @@ fun WatchScenesScreen(
                                 modifier = Modifier.size(ButtonDefaults.IconSize),
                             )
                             Text(
-                                text = uiState.connectionWarning
-                                    ?: "Open VideoCrew on your phone to sync scripts",
+                                text = "Open VideoCrew on your phone to sync scripts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -467,16 +616,7 @@ fun WatchScenesScreen(
                         if (shotTotal > 1) {
                             append("Shot $shotNum/$shotTotal • ")
                         }
-                        append(
-                            if (shotTotal > 1) {
-                                WearScriptOrder.distinctShotLabel(
-                                    resumeTarget.title,
-                                    resumeTarget.parentSceneTitle,
-                                ) ?: resumeTarget.parentSceneTitle?.trim() ?: resumeTarget.title
-                            } else {
-                                resumeTarget.title
-                            },
-                        )
+                        append(resumeTarget.shotName() ?: resumeTarget.parentSceneTitle ?: resumeTarget.title)
                     }
                     item(key = "continue_shoot_hero") {
                         Button(
@@ -511,10 +651,14 @@ fun WatchScenesScreen(
                     }
                 }
 
-                // Scroll down to pick any shot, grouped by Scene when available
-                sceneGroups.forEachIndexed { groupIdx, group ->
-                    if (!group.groupTitle.isNullOrBlank()) {
-                        item(key = "group_hdr_$groupIdx") {
+                // Scenes in script order. With more than one, only the open scene shows its shots.
+                sceneGroups.forEach { group ->
+                    val groupKey = group.shots.first().id
+                    val isOpen = sceneGroups.size == 1 || groupKey == openGroupKey
+                    val groupTitle = group.groupTitle
+                        ?: if (sceneGroups.size == 1) "Pick a shot" else "Single shots"
+                    if (sceneGroups.size == 1) {
+                        item(key = "group_$groupKey") {
                             ListSubHeader(
                                 transformation = SurfaceTransformation(transformationSpec),
                                 modifier = Modifier
@@ -522,29 +666,42 @@ fun WatchScenesScreen(
                                     .transformedHeight(this, transformationSpec)
                                     .minimumVerticalContentPadding(ListHeaderDefaults.minimumTopListContentPadding),
                             ) {
-                                Text(
-                                    text = "${group.groupTitle} (${group.completedCount}/${group.shots.size})",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Text(text = groupTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                    } else if (groupIdx == 0) {
-                        item(key = "pick_shot_subhdr") {
-                            ListSubHeader(
+                    } else {
+                        item(key = "group_$groupKey") {
+                            FilledTonalButton(
+                                onClick = { chosenGroupKey = if (isOpen) NO_OPEN_GROUP else groupKey },
+                                label = {
+                                    Text(text = groupTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                },
+                                secondaryLabel = {
+                                    Text(
+                                        text = "${group.completedCount} of ${group.shots.size} filmed",
+                                        maxLines = 1,
+                                    )
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (isOpen) {
+                                            Icons.Default.KeyboardArrowUp
+                                        } else {
+                                            Icons.Default.KeyboardArrowDown
+                                        },
+                                        contentDescription = if (isOpen) "Hide shots" else "Show shots",
+                                        modifier = Modifier.size(ButtonDefaults.IconSize),
+                                    )
+                                },
                                 transformation = SurfaceTransformation(transformationSpec),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .transformedHeight(this, transformationSpec)
-                                    .minimumVerticalContentPadding(ListHeaderDefaults.minimumTopListContentPadding),
-                            ) {
-                                Text(
-                                    text = "Pick a shot",
-                                    maxLines = 1,
-                                )
-                            }
+                                    .minimumVerticalContentPadding(ButtonDefaults.minimumVerticalListContentPadding),
+                            )
                         }
                     }
+                    if (!isOpen) return@forEach
 
                     itemsIndexed(
                         items = group.shots,
@@ -557,10 +714,11 @@ fun WatchScenesScreen(
                             isResume -> "Next"
                             else -> "New"
                         }
-                        val shotLabel = if (!group.groupTitle.isNullOrBlank()) {
-                            WearScriptOrder.shotLabel(scene, fallbackNumber = shotNum)
-                        } else {
-                            scene.title
+                        val shotName = scene.shotName()
+                        val shotLabel = when {
+                            group.groupTitle == null -> shotName ?: "Untitled shot"
+                            shotName == null -> "Shot $shotNum"
+                            else -> "$shotNum. $shotName"
                         }
                         TitleCard(
                             onClick = { onSelectScene(scene.id) },
@@ -617,9 +775,9 @@ fun WatchPromptScreen(
     onRecordToggle: () -> Unit,
     onCancelRecording: () -> Unit,
     onEndShoot: () -> Unit,
+    onUndoDiscard: () -> Unit = {},
+    onOpenPhone: () -> Unit = {},
 ) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val coroutineScope = rememberCoroutineScope()
@@ -630,10 +788,10 @@ fun WatchPromptScreen(
     val isRolling = isRecording || isCountingDown
     val (shotNum, shotTotal) = uiState.shotPositionInScene
 
-    // Keep the watch screen awake for the whole countdown and recording. Counted, so the
-    // framing screen closing as recording starts can't cancel it; normal sleep returns when the
-    // take stops, fails or is cancelled, or this screen is left.
-    KeepScreenOn(activity, active = isRolling)
+    // Cancel Take sits at the bottom of the list; Undo and warnings show at the top
+    LaunchedEffect(uiState.pendingDiscard, uiState.warning) {
+        if (uiState.pendingDiscard != null || uiState.warning != null) listState.scrollToItem(0)
+    }
 
     // One-handed double-pinch gesture: advances to Check Framing (Step 1) or Stops recording (Step 3)
     val interactionSource = remember { MutableInteractionSource() }
@@ -807,7 +965,7 @@ fun WatchPromptScreen(
                             if (shotTotal > 1) {
                                 append("Shot $shotNum/$shotTotal • ")
                             }
-                            append(scene?.title ?: "Shot Briefing")
+                            append(scene?.shotName() ?: scene?.parentSceneTitle ?: scene?.title ?: "Shot Briefing")
                         }
                         Text(
                             text = headerText,
@@ -816,6 +974,42 @@ fun WatchPromptScreen(
                             textAlign = TextAlign.Center,
                         )
                     }
+                }
+            }
+
+            if (uiState.pendingDiscard != null) {
+                item(key = "undo_discard") {
+                    FilledTonalButton(
+                        onClick = onUndoDiscard,
+                        label = { Text(text = "Undo", maxLines = 1) },
+                        secondaryLabel = { Text(text = "Deleting take…", maxLines = 1) },
+                        icon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = "Keep the take",
+                                modifier = Modifier.size(ButtonDefaults.IconSize),
+                            )
+                        },
+                        transformation = SurfaceTransformation(transformationSpec),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                            .minimumVerticalContentPadding(ButtonDefaults.minimumVerticalListContentPadding),
+                    )
+                }
+            }
+
+            if (uiState.warning != null) {
+                item(key = "warning") {
+                    WatchWarningCard(
+                        warning = uiState.warning,
+                        onOpenPhone = onOpenPhone,
+                        transformation = SurfaceTransformation(transformationSpec),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                            .minimumVerticalContentPadding(CardDefaults.minimumVerticalListContentPadding),
+                    )
                 }
             }
 
@@ -1081,6 +1275,7 @@ fun WatchTakeCompleteScreen(
     onNextShot: () -> Unit,
     onRequestReviewReplay: () -> Unit,
     onEndShoot: () -> Unit,
+    onOpenPhone: () -> Unit = {},
     reviewBitmapsOverride: List<ImageBitmap>? = null,
 ) {
     val listState = rememberTransformingLazyColumnState()
@@ -1222,6 +1417,20 @@ fun WatchTakeCompleteScreen(
                 }
             }
 
+            if (uiState.warning != null) {
+                item(key = "warning") {
+                    WatchWarningCard(
+                        warning = uiState.warning,
+                        onOpenPhone = onOpenPhone,
+                        transformation = SurfaceTransformation(transformationSpec),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .transformedHeight(this, transformationSpec)
+                            .minimumVerticalContentPadding(CardDefaults.minimumVerticalListContentPadding),
+                    )
+                }
+            }
+
             // On-Watch Visual Review Card (optional — Next Shot EdgeButton is always ready immediately)
             item(key = "watch_review_card") {
                 Card(
@@ -1322,7 +1531,7 @@ fun WatchTakeCompleteScreen(
                     secondaryLabel = if (hasNextInScene && nextShot != null) {
                         {
                             Text(
-                                text = nextShot.title,
+                                text = nextShot.shotName() ?: "Shot ${nextShot.shotNumber ?: (shotNum + 1)}",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1581,10 +1790,9 @@ fun WatchPreviewScreen(
     onStopPreview: () -> Unit,
     onFlipCamera: () -> Unit,
     onRecordToggle: () -> Unit,
+    onOpenPhone: () -> Unit = {},
     previewBitmapOverride: ImageBitmap? = null,
 ) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val coroutineScope = rememberCoroutineScope()
 
     val remoteState = uiState.teleprompterState
@@ -1594,9 +1802,6 @@ fun WatchPreviewScreen(
 
     var fillScreen by remember { mutableStateOf(false) }
     var showGrid by remember { mutableStateOf(true) }
-
-    // Keep watch screen awake while framing the shot
-    KeepScreenOn(activity)
 
     // Start live camera preview stream on entry / resume, stop immediately on leave / screen-off
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
@@ -1621,6 +1826,22 @@ fun WatchPreviewScreen(
         }
     }
     val displayBitmap = previewBitmapOverride ?: decodedBitmap
+
+    // Keep asking until the picture arrives, so it starts by itself once the phone app is open
+    val isWaitingForPicture = displayBitmap == null && !isRecording && !isCountingDown
+    var isPictureLate by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(isWaitingForPicture, lifecycleOwner) {
+        isPictureLate = false
+        if (!isWaitingForPicture) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            repeat(PREVIEW_RETRIES) { attempt ->
+                delay(PREVIEW_RETRY_MS.milliseconds)
+                if (attempt >= 1) isPictureLate = true
+                onStartPreview()
+            }
+        }
+    }
 
     // One-handed double-pinch gesture support for hands-free Record / Cancel from the preview
     val interactionSource = remember { MutableInteractionSource() }
@@ -1712,16 +1933,40 @@ fun WatchPreviewScreen(
                         .align(Alignment.Center)
                         .padding(horizontal = 24.dp),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    if (uiState.warning?.canOpenPhone != true) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    }
                     Text(
-                        text = uiState.connectionWarning ?: "Connecting preview…",
+                        text = uiState.warning?.text
+                            ?: if (isPictureLate) "No picture yet. You can still record." else "Connecting preview…",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (uiState.warning?.canOpenPhone == true) {
+                        CompactButton(
+                            onClick = onOpenPhone,
+                            label = { Text(text = "Open on phone", maxLines = 1) },
+                        )
+                    }
                 }
+            }
+
+            // With a picture showing, a warning (Rec did nothing) goes over the middle of it
+            if (displayBitmap != null && uiState.warning != null && !isCountingDown) {
+                Text(
+                    text = uiState.warning.text,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(horizontal = 46.dp)
+                        .background(overlayPillBg, RoundedCornerShape(12.dp))
+                        .padding(8.dp),
+                )
             }
 
             // Top compact camera & framing cue pill (clear of TimeText)
@@ -1887,6 +2132,38 @@ fun WatchPreviewScreen(
         }
     }
 }
+
+/** Says why the last tap did nothing, and offers to open VideoCrew on the phone when that would help. */
+@Composable
+private fun WatchWarningCard(
+    warning: WatchWarning,
+    onOpenPhone: () -> Unit,
+    transformation: SurfaceTransformation,
+    modifier: Modifier = Modifier,
+) {
+    val content: @Composable ColumnScope.() -> Unit = {
+        Text(
+            text = warning.text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (warning.canOpenPhone) {
+            Text(
+                text = "Tap to open on phone",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+    if (warning.canOpenPhone) {
+        OutlinedCard(onClick = onOpenPhone, transformation = transformation, modifier = modifier, content = content)
+    } else {
+        OutlinedCard(transformation = transformation, modifier = modifier, content = content)
+    }
+}
+
+private const val PREVIEW_RETRY_MS = 5_000
+private const val PREVIEW_RETRIES = 24
 
 @Composable
 private fun WearDirectionCueIcons(

@@ -31,6 +31,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.uppergrades.videoprodpro.shared.WearCommand
+import com.uppergrades.videoprodpro.shared.WearCommandResult
 import com.uppergrades.videoprodpro.ui.scenes.AiScriptStudioScreen
 import com.uppergrades.videoprodpro.ui.scenes.AssembledVideoScreen
 import com.uppergrades.videoprodpro.ui.scenes.AssemblyStudioScreen
@@ -62,6 +63,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as VideoProdProApp).container.phoneWearSyncManager.setAppVisible(true)
+    }
+
+    override fun onStop() {
+        (application as VideoProdProApp).container.phoneWearSyncManager.setAppVisible(false)
+        super.onStop()
     }
 
     /**
@@ -204,9 +215,23 @@ private fun VideoProdProNavHost() {
 
     // Auto-open or switch scenes in the phone Teleprompter when commanded from Wear OS
     LaunchedEffect(phoneWearSyncManager) {
-        phoneWearSyncManager.wearCommands.collect { command ->
+        phoneWearSyncManager.wearCommands.collect { incoming ->
+            val command = incoming.command
             val allScenes = scenesViewModel.scenes.value
-            if (allScenes.isEmpty()) return@collect
+            if (allScenes.isEmpty()) {
+                incoming.reply(WearCommandResult.BUSY)
+                return@collect
+            }
+
+            // Deleting names its own shot and take, so it works on any screen, even mid-take.
+            if (command is WearCommand.DiscardTake) {
+                val takeExists = allScenes.any { scene ->
+                    scene.id == command.sceneId && scene.takes.any { it.id == command.takeId }
+                }
+                if (takeExists) scenesViewModel.deleteTake(command.sceneId, command.takeId)
+                incoming.reply(WearCommandResult.DONE)
+                return@collect
+            }
 
             val currentRoute = navController.currentBackStackEntry?.destination?.route
             val currentSceneId = navController.currentBackStackEntry
@@ -222,27 +247,42 @@ private fun VideoProdProNavHost() {
                 is WearCommand.SelectScene -> {
                     if (allScenes.any { it.id == command.sceneId }) {
                         navigateToTeleprompter(command.sceneId)
+                        incoming.reply(WearCommandResult.DONE)
+                    } else {
+                        incoming.reply(WearCommandResult.DIFFERENT_SHOT)
                     }
                 }
                 WearCommand.NextScene -> {
                     val idx = allScenes.indexOfFirst { it.id == currentSceneId }
                     val nextIdx = if (idx >= 0) (idx + 1).coerceAtMost(allScenes.lastIndex) else 0
                     navigateToTeleprompter(allScenes[nextIdx].id)
+                    incoming.reply(WearCommandResult.DONE)
                 }
                 WearCommand.PrevScene -> {
                     val idx = allScenes.indexOfFirst { it.id == currentSceneId }
                     val prevIdx = if (idx > 0) idx - 1 else 0
                     navigateToTeleprompter(allScenes[prevIdx].id)
+                    incoming.reply(WearCommandResult.DONE)
                 }
                 WearCommand.RecordToggle,
                 WearCommand.StartPreview,
                 WearCommand.FlipCamera,
                 -> {
-                    val targetId = currentSceneId?.takeIf { id -> allScenes.any { it.id == id } }
+                    // Open the shot the watch is showing, not whichever one the phone had last
+                    val targetId = listOf(incoming.watchSceneId, currentSceneId)
+                        .firstOrNull { id -> id != null && allScenes.any { it.id == id } }
                         ?: allScenes.first().id
                     navigateToTeleprompter(targetId)
+                    incoming.reply(
+                        if (command == WearCommand.StartPreview) {
+                            WearCommandResult.DONE
+                        } else {
+                            WearCommandResult.CAMERA_OPENING
+                        },
+                    )
                 }
-                else -> Unit
+                // Nothing is being filmed or reviewed on the other screens, so there's nothing to do
+                else -> incoming.reply(WearCommandResult.DONE)
             }
         }
     }
