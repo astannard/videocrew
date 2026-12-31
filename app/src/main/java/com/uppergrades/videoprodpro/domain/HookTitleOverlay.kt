@@ -42,21 +42,58 @@ data class HookTitleColorSwatch(
     val argb: Long,
 )
 
-/** Display font family for the hook title (system families, so no font files to bundle). */
-enum class HookTitleFont(val key: String, val label: String, private val family: String) {
+/**
+ * Display font for the hook title. System families need no files; the rest are bundled
+ * Google Fonts (OFL / Apache 2.0) in `assets/fonts/`, loaded through [HookTitleFontAssets].
+ * Keys are stored in saved scenes, so never rename one.
+ */
+enum class HookTitleFont(
+    val key: String,
+    val label: String,
+    private val family: String,
+    private val assetFile: String? = null,
+) {
     HEAVY_SANS("HEAVY_SANS", "Heavy Sans", "sans-serif"),
     CONDENSED("CONDENSED", "Condensed", "sans-serif-condensed"),
     SERIF("SERIF", "Serif", "serif"),
     MONO("MONO", "Mono", "monospace"),
     CASUAL("CASUAL", "Casual", "casual"),
     SCRIPT("SCRIPT", "Script", "cursive"),
+    ANTON("ANTON", "Anton", "sans-serif-condensed", "anton.ttf"),
+    BEBAS("BEBAS", "Bebas Neue", "sans-serif-condensed", "bebasneue.ttf"),
+    ARCHIVO_BLACK("ARCHIVO_BLACK", "Archivo Black", "sans-serif", "archivoblack.ttf"),
+    POPPINS_BLACK("POPPINS_BLACK", "Poppins Black", "sans-serif", "poppins_black.ttf"),
+    RUSSO("RUSSO", "Russo One", "sans-serif", "russoone.ttf"),
+    RUBIK_MONO("RUBIK_MONO", "Rubik Mono", "monospace", "rubikmonoone.ttf"),
+    BUNGEE("BUNGEE", "Bungee", "sans-serif", "bungee.ttf"),
+    TITAN("TITAN", "Titan One", "sans-serif", "titanone.ttf"),
+    LUCKIEST("LUCKIEST", "Luckiest Guy", "casual", "luckiestguy.ttf"),
+    BANGERS("BANGERS", "Bangers", "casual", "bangers.ttf"),
+    RIGHTEOUS("RIGHTEOUS", "Righteous", "sans-serif", "righteous.ttf"),
+    BLACK_OPS("BLACK_OPS", "Black Ops", "sans-serif", "blackopsone.ttf"),
+    MONOTON("MONOTON", "Monoton", "sans-serif", "monoton.ttf"),
+    ABRIL("ABRIL", "Abril Fatface", "serif", "abrilfatface.ttf"),
+    ALFA_SLAB("ALFA_SLAB", "Alfa Slab", "serif", "alfaslabone.ttf"),
+    SHRIKHAND("SHRIKHAND", "Shrikhand", "serif", "shrikhand.ttf"),
+    LOBSTER("LOBSTER", "Lobster", "cursive", "lobster.ttf"),
+    PACIFICO("PACIFICO", "Pacifico", "cursive", "pacifico.ttf"),
+    MARKER("MARKER", "Permanent Marker", "casual", "permanentmarker.ttf"),
+    BRUSH("BRUSH", "Caveat Brush", "cursive", "caveatbrush.ttf"),
     ;
 
-    /** Heavy weight where the family supports it (API 28+), bold otherwise. */
+    /** True for fonts that ship in the app (they have one fixed weight). */
+    val isBundled: Boolean get() = assetFile != null
+
+    /**
+     * Heavy weight where the family supports it (API 28+), bold otherwise. Bundled fonts are
+     * already display weight, so they are returned as drawn; if one can't be loaded the
+     * system family stands in.
+     */
     fun typeface(weight: Int): Typeface {
+        assetFile?.let { file -> HookTitleFontAssets.load(file)?.let { return it } }
         val base = Typeface.create(family, Typeface.NORMAL)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val w = if (this == HEAVY_SANS) weight else weight.coerceAtMost(700)
+            val w = if (this == HEAVY_SANS || assetFile != null) weight else weight.coerceAtMost(700)
             Typeface.create(base, w, false)
         } else {
             Typeface.create(base, Typeface.BOLD)
@@ -66,6 +103,27 @@ enum class HookTitleFont(val key: String, val label: String, private val family:
     companion object {
         fun fromKey(key: String?): HookTitleFont =
             entries.firstOrNull { it.key.equals(key?.trim(), ignoreCase = true) } ?: HEAVY_SANS
+    }
+}
+
+/** Loads and caches the bundled title fonts. [init] is called once from the Application. */
+object HookTitleFontAssets {
+    @Volatile
+    private var assets: android.content.res.AssetManager? = null
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Typeface>()
+    private val failed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun init(context: android.content.Context) {
+        assets = context.applicationContext.assets
+    }
+
+    fun load(file: String): Typeface? {
+        cache[file]?.let { return it }
+        if (file in failed) return null
+        val manager = assets ?: return null
+        val typeface = runCatching { Typeface.createFromAsset(manager, "fonts/$file") }.getOrNull()
+        if (typeface == null) failed += file else cache[file] = typeface
+        return typeface
     }
 }
 
@@ -89,6 +147,30 @@ enum class HookTitleColorScheme(
     CHALKBOARD("CHALKBOARD", "Chalkboard", 0xFFF8FAFCL, 0xFF2F5D50L, 0xFF0F2A22L, 0xFF06140FL),
     MIDNIGHT("MIDNIGHT", "Midnight", 0xFF1E293BL, 0xFF94A3B8L, 0xFFF1F5F9L, 0xFFFFFFFFL),
     SUNSET("SUNSET", "Sunset", 0xFFFFB86BL, 0xFFE4572EL, 0xFF3B1205L, 0xFF2B0A02L),
+    PURE_WHITE("PURE_WHITE", "Pure White", 0xFFFFFFFFL, 0xFF9CA3AFL, 0xFF111827L, 0xFF050608L),
+    INK_BLACK("INK_BLACK", "Ink Black", 0xFF111111L, 0xFF4B5563L, 0xFFFFFFFFL, 0xFFF3F4F6L),
+    HAZARD("HAZARD", "Hazard Yellow", 0xFFFDE047L, 0xFF1F2937L, 0xFF0B0F17L, 0xFF050608L),
+    FIRE_TRUCK("FIRE_TRUCK", "Fire Truck", 0xFFEF4444L, 0xFF7F1D1DL, 0xFFFFFFFFL, 0xFF2A0505L),
+    OCEAN("OCEAN", "Ocean", 0xFF7DD3FCL, 0xFF0369A1L, 0xFF082F49L, 0xFF04131EL),
+    ROYAL_BLUE("ROYAL_BLUE", "Royal Blue", 0xFFFFFFFFL, 0xFF1D4ED8L, 0xFF0B1A4AL, 0xFF050B21L),
+    FOREST("FOREST", "Forest", 0xFFBBF7D0L, 0xFF15803DL, 0xFF052E16L, 0xFF021409L),
+    LIME_PUNCH("LIME_PUNCH", "Lime Punch", 0xFFBEF264L, 0xFF4D7C0FL, 0xFF1A2E05L, 0xFF0B1402L),
+    BUBBLEGUM("BUBBLEGUM", "Bubblegum", 0xFFF9A8D4L, 0xFFDB2777L, 0xFF500724L, 0xFF2A0413L),
+    HOT_PINK("HOT_PINK", "Hot Pink", 0xFFFFFFFFL, 0xFFEC4899L, 0xFF500724L, 0xFF2A0413L),
+    GRAPE("GRAPE", "Grape", 0xFFE9D5FFL, 0xFF7E22CEL, 0xFF2E1065L, 0xFF14072EL),
+    TANGERINE("TANGERINE", "Tangerine", 0xFFFDBA74L, 0xFFEA580CL, 0xFF431407L, 0xFF220A03L),
+    MINT_FRESH("MINT_FRESH", "Mint Fresh", 0xFF6EE7B7L, 0xFF0F766EL, 0xFF042F2EL, 0xFF021716L),
+    ROSE_GOLD("ROSE_GOLD", "Rose Gold", 0xFFFBCFE8L, 0xFFB76E79L, 0xFF4A2329L, 0xFF241114L),
+    COPPER("COPPER", "Copper", 0xFFFDBA8CL, 0xFF9A3412L, 0xFF3B1306L, 0xFF1E0903L),
+    ICE("ICE", "Ice", 0xFFE0F2FEL, 0xFF60A5FAL, 0xFF1E3A8AL, 0xFF0B1638L),
+    ARCADE("ARCADE", "Arcade", 0xFFFACC15L, 0xFF2563EBL, 0xFF172554L, 0xFF0A1128L),
+    RETRO_80S("RETRO_80S", "Retro 80s", 0xFFF472B6L, 0xFF06B6D4L, 0xFF1E1B4BL, 0xFF0E0C24L),
+    VINTAGE_PAPER("VINTAGE_PAPER", "Vintage Paper", 0xFFF5E6C8L, 0xFF8B5E34L, 0xFF3B2414L, 0xFF1C110AL),
+    COFFEE("COFFEE", "Coffee", 0xFFE7D3B8L, 0xFF6F4E37L, 0xFF2B1D14L, 0xFF140D09L),
+    STEEL("STEEL", "Steel", 0xFFCBD5E1L, 0xFF475569L, 0xFF0F172AL, 0xFF070B14L),
+    LAVENDER("LAVENDER", "Lavender", 0xFFDDD6FEL, 0xFF8B5CF6L, 0xFF2E1065L, 0xFF14072EL),
+    TOXIC("TOXIC", "Toxic", 0xFFA3E635L, 0xFF7C3AEDL, 0xFF1A0B3AL, 0xFF0B0518L),
+    BLOOD_ORANGE("BLOOD_ORANGE", "Blood Orange", 0xFFFB923CL, 0xFF991B1BL, 0xFF2A0505L, 0xFF140202L),
     ;
 
     fun applyTo(current: HookTitleConfig): HookTitleConfig = current.copy(
@@ -490,6 +572,24 @@ data class HookTitleConfig(
             HookTitleColorSwatch("Mint", 0xFF6EE7B7L),
             HookTitleColorSwatch("Coral", 0xFFFF7B72L),
             HookTitleColorSwatch("Charcoal", 0xFF14171DL),
+            HookTitleColorSwatch("Hazard Yellow", 0xFFFDE047L),
+            HookTitleColorSwatch("Lime", 0xFFBEF264L),
+            HookTitleColorSwatch("Sky", 0xFF7DD3FCL),
+            HookTitleColorSwatch("Ice Blue", 0xFFE0F2FEL),
+            HookTitleColorSwatch("Royal Blue", 0xFF3B82F6L),
+            HookTitleColorSwatch("Lavender", 0xFFDDD6FEL),
+            HookTitleColorSwatch("Purple", 0xFFA855F7L),
+            HookTitleColorSwatch("Pink", 0xFFF9A8D4L),
+            HookTitleColorSwatch("Hot Pink", 0xFFEC4899L),
+            HookTitleColorSwatch("Red", 0xFFEF4444L),
+            HookTitleColorSwatch("Orange", 0xFFFB923CL),
+            HookTitleColorSwatch("Peach", 0xFFFDBA74L),
+            HookTitleColorSwatch("Cream Paper", 0xFFF5E6C8L),
+            HookTitleColorSwatch("Latte", 0xFFE7D3B8L),
+            HookTitleColorSwatch("Green", 0xFF22C55EL),
+            HookTitleColorSwatch("Teal", 0xFF14B8A6L),
+            HookTitleColorSwatch("Slate", 0xFF64748BL),
+            HookTitleColorSwatch("Black", 0xFF000000L),
         )
 
         /** Relative luminance check (0..1) used to pick dark vs light contrast stroke/extrusion. */

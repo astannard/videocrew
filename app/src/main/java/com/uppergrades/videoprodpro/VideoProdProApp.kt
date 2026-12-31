@@ -86,6 +86,7 @@ class VideoProdProApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.uppergrades.videoprodpro.domain.HookTitleFontAssets.init(this)
         container = AppContainer(this)
         container.phoneWearSyncManager.start()
         container.playBillingManager.start()

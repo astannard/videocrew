@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.uppergrades.videoprodpro.domain.DetectedHorizontalLine
 import com.uppergrades.videoprodpro.domain.HookTitleColorScheme
+import com.uppergrades.videoprodpro.domain.HookTitleStyleCatalog
 import com.uppergrades.videoprodpro.domain.HookTitleConfig
 import com.uppergrades.videoprodpro.domain.HookTitleFont
 import com.uppergrades.videoprodpro.domain.HookTitleEntranceTransition
@@ -159,6 +160,7 @@ internal fun HookTitleControlsCard(
     var showCustomColorDialog by remember { mutableStateOf(false) }
     var customThemePart by remember { mutableStateOf<HookThemePart?>(null) }
     var showStyleScreen by rememberSaveable { mutableStateOf(false) }
+    var showStyleGallery by rememberSaveable { mutableStateOf(false) }
     var activeSection by rememberSaveable { mutableStateOf(HookControlSection.LOOK) }
     var dismissedDiscoveryTip by rememberSaveable { mutableStateOf(false) }
 
@@ -597,6 +599,7 @@ internal fun HookTitleControlsCard(
                         HookTitleStyleSummaryRow(
                             config = config,
                             onOpen = { showStyleScreen = true },
+                            onOpenGallery = { showStyleGallery = true },
                         )
 
                         // Text size presets + on-demand slider dock
@@ -1426,6 +1429,15 @@ internal fun HookTitleControlsCard(
             onCustomColor = { showCustomColorDialog = true },
             onEdit = onEditHookTitle,
             onPickCustomPart = { customThemePart = it },
+            onOpenGallery = { showStyleGallery = true },
+        )
+    }
+
+    if (showStyleGallery) {
+        HookTitleStyleGalleryScreen(
+            config = config,
+            onClose = { showStyleGallery = false },
+            onEdit = onEditHookTitle,
         )
     }
 
@@ -1818,8 +1830,9 @@ private fun ShadowSlider(label: String, value: Float, onChange: (Float) -> Unit)
 
 /** One-line summary of the title's look in the main card; the editing lives on [HookTitleStyleScreen]. */
 @Composable
-private fun HookTitleStyleSummaryRow(config: HookTitleConfig, onOpen: () -> Unit) {
+private fun HookTitleStyleSummaryRow(config: HookTitleConfig, onOpen: () -> Unit, onOpenGallery: () -> Unit) {
     val scheme = HookTitleColorScheme.entries.firstOrNull { it.matches(config) }
+    val galleryStyle = HookTitleStyleCatalog.matching(config)
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -1850,13 +1863,15 @@ private fun HookTitleStyleSummaryRow(config: HookTitleConfig, onOpen: () -> Unit
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "${scheme?.label ?: HookTitleConfig.colorNameFor(config.textColorArgb)} · ${config.font.label}",
+                    text = galleryStyle?.name
+                        ?: "${scheme?.label ?: HookTitleConfig.colorNameFor(config.textColorArgb)} · ${config.font.label}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = FontFamily(config.font.typeface(800)),
                 )
             }
-            TextButton(onClick = onOpen) { Text("Edit style") }
+            TextButton(onClick = onOpenGallery) { Text("Gallery") }
+            TextButton(onClick = onOpen) { Text("Edit") }
         }
     }
 }
@@ -1873,6 +1888,7 @@ private fun HookTitleStyleScreen(
     onCustomColor: () -> Unit,
     onEdit: ((HookTitleConfig) -> HookTitleConfig) -> Unit,
     onPickCustomPart: (HookThemePart) -> Unit,
+    onOpenGallery: () -> Unit,
 ) {
     Dialog(
         onDismissRequest = onClose,
@@ -1905,6 +1921,10 @@ private fun HookTitleStyleScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onOpenGallery,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("Browse the style gallery") }
                     HookTitleSchemePicker(config = config, onEdit = onEdit)
                     HookTitleFaceColorPicker(config, onUpdateColor, onCustomColor)
                     HookTitleThemeControls(
