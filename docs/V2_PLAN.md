@@ -19,7 +19,7 @@ will be added back in. Don't remove it, and keep the `drive*` fields on saved sc
 | --- | --- | --- |
 | 1 | Camera positioning guide | Helps everyone who films alone, needs no extra hardware, and its face detection is reused later |
 | 2 | Searchable style gallery | Builds on styles that already exist |
-| 3 | Layered titles | Reuses the behind-you cut-out the export already makes |
+| 3 | Layered titles: subheading at its own depth | Reuses the behind-you cut-out the export already makes |
 | 4 | Fly-at-camera exit | Small, self-contained title animation |
 | 5 | Gimbal control | Depends on hardware, and full motor control has no official Android route |
 
@@ -122,28 +122,46 @@ fine controls for outline, shadow and exact colours stay, under "Advanced".
 - Reset restores the style as it was, and version 1 projects open looking the same.
 - A free user can try any style but can't export with it.
 
-## 3. Layered titles: walk between the words
+## 3. Layered titles: a main title and a subheading at different depths
 
-Today the whole title is either in front of you or behind you. Layered titles let each line choose,
-so you can walk between the words.
+Today there is one title, and all of it is either in front of you or behind you. Version 2 adds an
+optional **subheading** that can sit at a different depth, so you can walk between the two.
 
-**Level 1: mixed layers.**
-- Each line of the title gets its own **In front** or **Behind you** setting.
-- Example: "ARE YOU" sits behind you and "EXAM READY?" floats in front; walking across the frame,
-  you pass in front of one line and behind the other.
-- Uses the existing per-frame cut-out of the person, applied per line instead of to the whole
-  title, so render time barely changes.
+**Main title.** Unchanged: the whole title is at one depth, **In front** or **Behind you**.
 
-**Level 2: text that switches as you pass.**
-- A line can start behind you and come in front (or the reverse) at a switch point.
-- The switch point is either a set time, or automatic: when your body crosses the middle of that
-  line on screen, worked out from the same cut-out.
-- This gives the "walk through the words" effect when walking side to side across the frame.
-- Needs a short hold or crossfade at the switch, so the line doesn't flicker while an edge of you
-  is right on the switch point.
+**Subheading (optional).** A second, shorter line of text, off by default.
+- **Depth:** its own **In front** / **Behind you** setting, so it can be at a different depth from
+  the main title. Example: "ARE YOU EXAM READY?" behind you and "3 tips in 60 seconds" in front;
+  walking across, you pass behind one and in front of the other.
+- **Size:** smaller than the main title by default, because it is a subheading (starting point:
+  about half the main title's text size). Size can be changed.
+- **Position, by default:** directly under the main title, on one line. If the text is too long, it
+  shrinks to fit that line rather than wrapping.
+- **Position, overridden:** its own horizontal line, either
+  - **locked to the bottom** of the frame (above the safe area for captions and app buttons), or
+  - **at a set height**, chosen by dragging it in the preview or with a height slider.
+  Once it has its own line it no longer moves when the main title moves.
+- **Style, timing and animations, by default:** copied from the main title: font, colours and
+  scheme, effects, entrance, start and end times, and exit (including walk-out exits). Changing
+  the main title changes the subheading too.
+- **Overrides:** each of these can be switched to the subheading's own setting: its own style
+  (picked from the style gallery), its own entrance, its own timing (for example appearing a
+  second after the main title), and its own exit. A "Match main title" button resets an override.
 
-**Editor.** The Hook tab gets a per-line panel: the text, In front / Behind you, and the optional
-switch point. The style gallery can include ready-made layered looks, such as "Walk-through".
+**Later in version 2 (level 2): switching as you pass.** The main title or the subheading can
+change from behind you to in front (or the reverse) at a switch point: a set time, or automatic
+when your body crosses the middle of that text, worked out from the same cut-out. It needs a short
+hold or crossfade at the switch so it doesn't flicker while an edge of you is on the switch point.
+
+**How it renders.** The export already makes a per-frame cut-out of you for behind-you titles.
+Each title is drawn as its own layer and the cut-out is applied only to the layers set to
+Behind you, so render time barely changes. When neither title is behind you, no cut-out is made.
+
+**Editor.** The Hook tab keeps the main title controls as they are, and adds a **Subheading** card
+with an on/off switch, the text, depth, size, position (Under title / Bottom / Own line), and the
+override switches for style, timing, entrance and exit. Kept off a busy main screen: the
+overrides open on the subheading's own screen, like the style gallery. The gallery can include
+ready-made title-and-subheading looks.
 
 **Later, not in version 2: real depth.** Text "placed" at a distance in the room, so walking
 towards or away from the camera takes you past it. This needs the app to judge how far away you
@@ -152,11 +170,13 @@ again, and text fixed to the floor or a wall while the camera moves would also n
 tracking.
 
 **Done when**
-- A two-line title with one line in front and one behind renders correctly as you walk across,
-  checked on a real export.
-- An automatic switch point changes layer once as you pass, without flicker, checked on a real
-  export.
-- Existing single-layer titles look exactly as before.
+- A main title behind you and a subheading in front render correctly as you walk across, checked
+  on a real export.
+- With no overrides, the subheading matches the main title's style, timing and animations, and
+  follows changes to them; each override works on its own.
+- The subheading's default, bottom and own-line positions all look right in the preview and the
+  export, and long text shrinks to fit one line.
+- Titles without a subheading look exactly as before.
 
 ## 4. Fly-at-camera exit
 
@@ -231,7 +251,7 @@ them; `GIMBAL_EYE_FRAMING_PLAN.md` has the detail.
 
 ## Release order
 
-1. **2.0:** positioning guide, style gallery, layered titles (levels 1 and 2), the fly-at-camera exit
+1. **2.0:** positioning guide, style gallery, layered titles (main title and subheading, then switching as you pass), the fly-at-camera exit
    and gimbal stage A.
 2. **2.1:** gimbal stage B, if stage A gets used.
 
@@ -247,6 +267,9 @@ Stage B also needs the Bluetooth scan permission.
 - Gimbal control is an experimental switch that only Pro users can turn on (27 December 2026).
 - Layered titles (front/behind per line, and switching as you pass) and a fly-at-camera exit are
   version 2 features (29 December 2026).
+- Layered titles are a main title at one depth plus an optional, smaller subheading with its own
+  depth and position. The subheading copies the main title's style, timing and animations unless
+  overridden (31 December 2026).
 - No gimbal model is officially supported. Gimbal control is offered as is, mainly for Andy's own use:
   built on an Osmo Mobile 6, other models may work but nothing is guaranteed (27 December 2026).
 
