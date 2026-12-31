@@ -77,7 +77,7 @@ android {
         minSdk = 33
         targetSdk = 37
         // Phone uses 100xxx; Wear OS uses 200xxx so Play Console accepts both under the same applicationId
-        versionCode = 100007
+        versionCode = 100008
         versionName = "1.0.5"
 
         buildConfigField("String", "MANAGED_AI_ENDPOINT_URL", "\"$managedAiEndpointUrl\"")
