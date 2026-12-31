@@ -112,40 +112,16 @@ data class WearUiState(
     val resumeScene: WearSceneSummary?
         get() = activeScene
 
-    /**
-     * Groups contiguous shots sharing the same [WearSceneSummary.parentSceneTitle] so Watch Home
-     * can display clean scene headers while scrolling down to pick any shot.
-     */
+    /** Every shot under its scene, in script order. */
     val sceneGroups: List<WearSceneGroup>
-        get() {
-            if (scenes.isEmpty()) return emptyList()
-            val groups = mutableListOf<WearSceneGroup>()
-            for (shot in scenes) {
-                val title = shot.parentSceneTitle?.trim()?.takeIf { it.isNotBlank() }
-                val last = groups.lastOrNull()
-                if (last != null && title != null && last.groupTitle == title) {
-                    groups[groups.lastIndex] = last.copy(shots = last.shots + shot)
-                } else {
-                    groups.add(WearSceneGroup(groupTitle = title, shots = listOf(shot)))
-                }
-            }
-            return groups
-        }
+        get() = groupShotsByScene(scenes)
 
-    /**
-     * Shots belonging to the active shot's scene (or all shots in a flat standalone list when
-     * no [WearSceneSummary.parentSceneTitle] is set).
-     */
+    private val activeGroupIndex: Int
+        get() = sceneGroups.indexOfFirst { group -> group.shots.any { it.id == activeSceneId } }
+
+    /** Shots in the active shot's scene, or its run of single shots when it has no scene. */
     val currentSceneShots: List<WearSceneSummary>
-        get() {
-            val active = activeScene ?: return emptyList()
-            val groupTitle = active.parentSceneTitle?.trim()?.takeIf { it.isNotBlank() }
-            return if (groupTitle != null) {
-                scenes.filter { it.parentSceneTitle?.trim() == groupTitle }
-            } else {
-                scenes
-            }
-        }
+        get() = sceneGroups.getOrNull(activeGroupIndex)?.shots.orEmpty()
 
     val activeSceneGroupTitle: String?
         get() = activeScene?.parentSceneTitle?.trim()?.takeIf { it.isNotBlank() }
@@ -176,14 +152,8 @@ data class WearUiState(
     /** First shot of the NEXT scene (if another scene exists after the current one). */
     val nextSceneFirstShot: WearSceneSummary?
         get() {
-            val group = currentSceneShots
-            val lastInGroup = group.lastOrNull() ?: return null
-            val lastGlobalIdx = scenes.indexOfFirst { it.id == lastInGroup.id }
-            return if (lastGlobalIdx >= 0 && lastGlobalIdx + 1 < scenes.size) {
-                scenes[lastGlobalIdx + 1]
-            } else {
-                null
-            }
+            val index = activeGroupIndex
+            return if (index < 0) null else sceneGroups.getOrNull(index + 1)?.shots?.firstOrNull()
         }
 
     val hasNextShotInScene: Boolean
@@ -233,7 +203,7 @@ class WearRemoteViewModel(
                 gateway.scenes,
                 gateway.teleprompterState,
             ) { connected, scenes, remoteState ->
-                Triple(connected, scenes, remoteState)
+                Triple(connected, groupShotsByScene(scenes).flatMap { it.shots }, remoteState)
             }.collect { (connected, scenes, remoteState) ->
                 val current = _uiState.value
                 val phoneSceneId = remoteState.activeSceneId?.takeIf { id -> scenes.any { it.id == id } }

@@ -52,6 +52,8 @@ import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GridOff
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhonelinkSetup
@@ -191,6 +193,12 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+
+    KeepScreenOnWhileFilming(
+        isRolling = uiState.teleprompterState.isRolling,
+        screen = backStack.lastOrNull(),
+        phase = uiState.teleprompterState.phase,
+    )
 
     // Wrist haptic cues on countdown ticks, recording start, and completed takes
     LaunchedEffect(
@@ -384,6 +392,31 @@ fun WearCompanionApp(viewModel: WearRemoteViewModel) {
     }
 }
 
+/**
+ * Stops the watch sleeping for the whole of a take, and for [IDLE_SCREEN_ON_MS] on the screens
+ * around it so a forgotten watch doesn't run its battery down.
+ *
+ * This is set once here, not on each screen: when one screen replaces another, the old one is
+ * removed last, so its clean-up used to switch this off just as recording began.
+ */
+@Composable
+private fun KeepScreenOnWhileFilming(isRolling: Boolean, screen: NavKey?, phase: WearRecordingPhase) {
+    val context = LocalContext.current
+    val window = remember(context) { context.findActivity()?.window }
+    val isShooting = screen is WatchPromptRoute || screen is WatchPreviewRoute || screen is WatchTakeCompleteRoute
+    LaunchedEffect(window, isRolling, isShooting, screen, phase) {
+        if (isRolling || isShooting) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (isRolling) return@LaunchedEffect
+            delay(IDLE_SCREEN_ON_MS)
+        }
+        window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+}
+
+private const val NO_OPEN_GROUP = ""
+private const val IDLE_SCREEN_ON_MS = 5 * 60_000L
+
 private fun popToScenesHome(backStack: MutableList<NavKey>) {
     while (backStack.size > 1) {
         backStack.removeLastOrNull()
@@ -403,7 +436,7 @@ private fun replaceTopWithSceneComplete(backStack: MutableList<NavKey>, sceneTit
 /**
  * Watch Home screen:
  * - Primary top hero button jumps straight back to where you left off ("Continue Shoot").
- * - Scrolling down displays shots grouped by scene so you can jump to any shot directly.
+ * - Below it, scenes are in script order, and tapping one shows its shots.
  */
 @Composable
 fun WatchScenesScreen(
@@ -417,6 +450,21 @@ fun WatchScenesScreen(
     val transformationSpec = rememberTransformationSpec()
     val resumeTarget = uiState.resumeScene
     val sceneGroups = uiState.sceneGroups
+    // Starts on the scene being filmed; tapping a scene opens it instead
+    var chosenGroupKey by rememberSaveable(resumeTarget?.id) { mutableStateOf<String?>(null) }
+    val openGroupKey = chosenGroupKey
+        ?: sceneGroups.find { group -> group.shots.any { it.id == resumeTarget?.id } }?.shots?.first()?.id
+
+    // Another scene closing above can move the list, so bring the opened scene back into view
+    LaunchedEffect(chosenGroupKey) {
+        val groupIndex = sceneGroups.indexOfFirst { it.shots.first().id == chosenGroupKey }
+        if (groupIndex < 0) return@LaunchedEffect
+        val itemsAbove = 1 + // title
+            (if (uiState.teleprompterState.isRolling) 1 else 0) +
+            (if (uiState.warning != null || !uiState.isPhoneConnected) 1 else 0) +
+            (if (resumeTarget != null) 1 else 0)
+        listState.scrollToItem(itemsAbove + groupIndex)
+    }
 
     ScreenScaffold(
         scrollState = listState,
@@ -568,7 +616,7 @@ fun WatchScenesScreen(
                         if (shotTotal > 1) {
                             append("Shot $shotNum/$shotTotal • ")
                         }
-                        append(resumeTarget.title)
+                        append(resumeTarget.shotName() ?: resumeTarget.parentSceneTitle ?: resumeTarget.title)
                     }
                     item(key = "continue_shoot_hero") {
                         Button(
@@ -603,10 +651,14 @@ fun WatchScenesScreen(
                     }
                 }
 
-                // Scroll down to pick any shot, grouped by Scene when available
-                sceneGroups.forEachIndexed { groupIdx, group ->
-                    if (!group.groupTitle.isNullOrBlank()) {
-                        item(key = "group_hdr_$groupIdx") {
+                // Scenes in script order. With more than one, only the open scene shows its shots.
+                sceneGroups.forEach { group ->
+                    val groupKey = group.shots.first().id
+                    val isOpen = sceneGroups.size == 1 || groupKey == openGroupKey
+                    val groupTitle = group.groupTitle
+                        ?: if (sceneGroups.size == 1) "Pick a shot" else "Single shots"
+                    if (sceneGroups.size == 1) {
+                        item(key = "group_$groupKey") {
                             ListSubHeader(
                                 transformation = SurfaceTransformation(transformationSpec),
                                 modifier = Modifier
@@ -614,29 +666,42 @@ fun WatchScenesScreen(
                                     .transformedHeight(this, transformationSpec)
                                     .minimumVerticalContentPadding(ListHeaderDefaults.minimumTopListContentPadding),
                             ) {
-                                Text(
-                                    text = "${group.groupTitle} (${group.completedCount}/${group.shots.size})",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Text(text = groupTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                    } else if (groupIdx == 0) {
-                        item(key = "pick_shot_subhdr") {
-                            ListSubHeader(
+                    } else {
+                        item(key = "group_$groupKey") {
+                            FilledTonalButton(
+                                onClick = { chosenGroupKey = if (isOpen) NO_OPEN_GROUP else groupKey },
+                                label = {
+                                    Text(text = groupTitle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                },
+                                secondaryLabel = {
+                                    Text(
+                                        text = "${group.completedCount} of ${group.shots.size} filmed",
+                                        maxLines = 1,
+                                    )
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (isOpen) {
+                                            Icons.Default.KeyboardArrowUp
+                                        } else {
+                                            Icons.Default.KeyboardArrowDown
+                                        },
+                                        contentDescription = if (isOpen) "Hide shots" else "Show shots",
+                                        modifier = Modifier.size(ButtonDefaults.IconSize),
+                                    )
+                                },
                                 transformation = SurfaceTransformation(transformationSpec),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .transformedHeight(this, transformationSpec)
-                                    .minimumVerticalContentPadding(ListHeaderDefaults.minimumTopListContentPadding),
-                            ) {
-                                Text(
-                                    text = "Pick a shot",
-                                    maxLines = 1,
-                                )
-                            }
+                                    .minimumVerticalContentPadding(ButtonDefaults.minimumVerticalListContentPadding),
+                            )
                         }
                     }
+                    if (!isOpen) return@forEach
 
                     itemsIndexed(
                         items = group.shots,
@@ -649,16 +714,17 @@ fun WatchScenesScreen(
                             isResume -> "Next"
                             else -> "New"
                         }
-                        val labelPrefix = if (!group.groupTitle.isNullOrBlank() || group.shots.size > 1) {
-                            "$shotNum. "
-                        } else {
-                            ""
+                        val shotName = scene.shotName()
+                        val shotLabel = when {
+                            group.groupTitle == null -> shotName ?: "Untitled shot"
+                            shotName == null -> "Shot $shotNum"
+                            else -> "$shotNum. $shotName"
                         }
                         TitleCard(
                             onClick = { onSelectScene(scene.id) },
                             title = {
                                 Text(
-                                    text = "$labelPrefix${scene.title}",
+                                    text = shotLabel,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -712,8 +778,6 @@ fun WatchPromptScreen(
     onUndoDiscard: () -> Unit = {},
     onOpenPhone: () -> Unit = {},
 ) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val listState = rememberTransformingLazyColumnState()
     val transformationSpec = rememberTransformationSpec()
     val coroutineScope = rememberCoroutineScope()
@@ -727,14 +791,6 @@ fun WatchPromptScreen(
     // Cancel Take sits at the bottom of the list; Undo and warnings show at the top
     LaunchedEffect(uiState.pendingDiscard, uiState.warning) {
         if (uiState.pendingDiscard != null || uiState.warning != null) listState.scrollToItem(0)
-    }
-
-    // Keep watch screen awake while reading directions/lines or recording
-    DisposableEffect(activity) {
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
     }
 
     // One-handed double-pinch gesture: advances to Check Framing (Step 1) or Stops recording (Step 3)
@@ -909,7 +965,7 @@ fun WatchPromptScreen(
                             if (shotTotal > 1) {
                                 append("Shot $shotNum/$shotTotal • ")
                             }
-                            append(scene?.title ?: "Shot Briefing")
+                            append(scene?.shotName() ?: scene?.parentSceneTitle ?: scene?.title ?: "Shot Briefing")
                         }
                         Text(
                             text = headerText,
@@ -1475,7 +1531,7 @@ fun WatchTakeCompleteScreen(
                     secondaryLabel = if (hasNextInScene && nextShot != null) {
                         {
                             Text(
-                                text = nextShot.title,
+                                text = nextShot.shotName() ?: "Shot ${nextShot.shotNumber ?: (shotNum + 1)}",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1737,8 +1793,6 @@ fun WatchPreviewScreen(
     onOpenPhone: () -> Unit = {},
     previewBitmapOverride: ImageBitmap? = null,
 ) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findActivity() }
     val coroutineScope = rememberCoroutineScope()
 
     val remoteState = uiState.teleprompterState
@@ -1748,14 +1802,6 @@ fun WatchPreviewScreen(
 
     var fillScreen by remember { mutableStateOf(false) }
     var showGrid by remember { mutableStateOf(true) }
-
-    // Keep watch screen awake while framing the shot
-    DisposableEffect(activity) {
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
 
     // Start live camera preview stream on entry / resume, stop immediately on leave / screen-off
     LifecycleEventEffect(Lifecycle.Event.ON_START) {

@@ -54,8 +54,8 @@ android {
         minSdk = 30
         targetSdk = 37
         // Wear OS uses 200xxx so Play Console accepts both Phone (100xxx) and Wear bundles
-        versionCode = 200002
-        versionName = "1.0.1"
+        versionCode = 200003
+        versionName = "1.0.2"
     }
 
     signingConfigs {
