@@ -160,6 +160,50 @@ class WearRemoteViewModelTest {
     }
 
     @Test
+    fun outOfOrderShotsDriveContinueAndNextShotInScriptOrder() = runTest {
+        fun shot(id: String, scene: String, number: Int, takes: Int = 0) = WearSceneSummary(
+            id = id,
+            title = "$scene · Shot $number",
+            spokenScript = "",
+            takeCount = takes,
+            parentSceneTitle = scene,
+            shotNumber = number,
+            totalShotsInScene = 3,
+        )
+        val gateway = FakeWearRemoteGateway()
+        gateway.scenes.value = listOf(
+            // Scene order comes from where each scene first appears in the phone's list;
+            // the shots themselves arrive shuffled and interleaved.
+            shot("a3", "Scene A", 3),
+            shot("b2", "Scene B", 2),
+            shot("b1", "Scene B", 1),
+            shot("a2", "Scene A", 2),
+            shot("b3", "Scene B", 3),
+            shot("a1", "Scene A", 1, takes = 1),
+        )
+        val viewModel = WearRemoteViewModel(gateway)
+        advanceUntilIdle()
+
+        val state = viewModel.uiState.value
+        assertThat(state.scenes.map { it.id }).containsExactly("a1", "a2", "a3", "b1", "b2", "b3").inOrder()
+        assertThat(state.sceneGroups.map { it.groupTitle }).containsExactly("Scene A", "Scene B").inOrder()
+        // Continue Shoot: the first unfilmed shot in script order
+        assertThat(state.resumeScene?.id).isEqualTo("a2")
+        assertThat(state.shotPositionInScene).isEqualTo(2 to 3)
+
+        assertThat(viewModel.advanceToNextShotInScene()).isEqualTo("a3")
+        advanceUntilIdle()
+        assertThat(viewModel.advanceToNextShotInScene()).isNull()
+        assertThat(viewModel.uiState.value.nextSceneFirstShot?.id).isEqualTo("b1")
+        assertThat(viewModel.startNextScene()).isEqualTo("b1")
+        advanceUntilIdle()
+        assertThat(viewModel.advanceToNextShotInScene()).isEqualTo("b2")
+        advanceUntilIdle()
+        assertThat(viewModel.uiState.value.currentSceneShots.map { it.id })
+            .containsExactly("b1", "b2", "b3").inOrder()
+    }
+
+    @Test
     fun reviewAndRetakeDiscardAndKeepClearReviewAndSendCommands() = runTest {
         val gateway = FakeWearRemoteGateway()
         gateway.scenes.value = sampleScenes

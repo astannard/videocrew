@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -468,7 +467,16 @@ fun WatchScenesScreen(
                         if (shotTotal > 1) {
                             append("Shot $shotNum/$shotTotal • ")
                         }
-                        append(resumeTarget.title)
+                        append(
+                            if (shotTotal > 1) {
+                                WearScriptOrder.distinctShotLabel(
+                                    resumeTarget.title,
+                                    resumeTarget.parentSceneTitle,
+                                ) ?: resumeTarget.parentSceneTitle?.trim() ?: resumeTarget.title
+                            } else {
+                                resumeTarget.title
+                            },
+                        )
                     }
                     item(key = "continue_shoot_hero") {
                         Button(
@@ -549,16 +557,16 @@ fun WatchScenesScreen(
                             isResume -> "Next"
                             else -> "New"
                         }
-                        val labelPrefix = if (!group.groupTitle.isNullOrBlank() || group.shots.size > 1) {
-                            "$shotNum. "
+                        val shotLabel = if (!group.groupTitle.isNullOrBlank()) {
+                            WearScriptOrder.shotLabel(scene, fallbackNumber = shotNum)
                         } else {
-                            ""
+                            scene.title
                         }
                         TitleCard(
                             onClick = { onSelectScene(scene.id) },
                             title = {
                                 Text(
-                                    text = "$labelPrefix${scene.title}",
+                                    text = shotLabel,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -622,13 +630,10 @@ fun WatchPromptScreen(
     val isRolling = isRecording || isCountingDown
     val (shotNum, shotTotal) = uiState.shotPositionInScene
 
-    // Keep watch screen awake while reading directions/lines or recording
-    DisposableEffect(activity) {
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
+    // Keep the watch screen awake for the whole countdown and recording. Counted, so the
+    // framing screen closing as recording starts can't cancel it; normal sleep returns when the
+    // take stops, fails or is cancelled, or this screen is left.
+    KeepScreenOn(activity, active = isRolling)
 
     // One-handed double-pinch gesture: advances to Check Framing (Step 1) or Stops recording (Step 3)
     val interactionSource = remember { MutableInteractionSource() }
@@ -1591,12 +1596,7 @@ fun WatchPreviewScreen(
     var showGrid by remember { mutableStateOf(true) }
 
     // Keep watch screen awake while framing the shot
-    DisposableEffect(activity) {
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
+    KeepScreenOn(activity)
 
     // Start live camera preview stream on entry / resume, stop immediately on leave / screen-off
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
