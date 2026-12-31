@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -62,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -547,77 +549,90 @@ private fun AssembledVideoPlayerContent(
                             }
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(
-                            onClick = onExportToPhotos,
-                            enabled = !isExportedToPhotos,
-                            modifier = Modifier.weight(1.25f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (isExportedToPhotos) {
-                                    Icons.Default.CheckCircle
-                                } else {
-                                    Icons.Default.PhotoLibrary
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = if (isExportedToPhotos) StudioTertiary else Color.Unspecified,
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (isExportedToPhotos) "Saved" else "Save Video",
-                                maxLines = 1,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onShare,
-                            modifier = Modifier.weight(0.95f),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Share", maxLines = 1)
-                        }
-                        if (hasCaptionsFile) {
-                            OutlinedButton(
-                                onClick = { showCaptionsExportSheet = true },
-                                modifier = Modifier.weight(1.05f),
+                    // The full labels need about 330dp at the default text size. When they
+                    // won't fit on one line, Save Video gets a row of its own.
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stackSave = maxWidth < 330.dp * LocalDensity.current.fontScale
+                        val saveButton: @Composable (Modifier) -> Unit = { modifier ->
+                            Button(
+                                onClick = onExportToPhotos,
+                                enabled = !isExportedToPhotos,
+                                modifier = modifier,
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Subtitles,
-                                    contentDescription = "Export captions file",
+                                    imageVector = if (isExportedToPhotos) {
+                                        Icons.Default.CheckCircle
+                                    } else {
+                                        Icons.Default.PhotoLibrary
+                                    },
+                                    contentDescription = null,
                                     modifier = Modifier.size(18.dp),
+                                    tint = if (isExportedToPhotos) StudioTertiary else Color.Unspecified,
                                 )
-                                Spacer(Modifier.width(4.dp))
-                                Text("Captions", maxLines = 1)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isExportedToPhotos) "Saved" else "Save Video",
+                                    maxLines = 1,
+                                )
                             }
-                        } else if (onTweakAndReassemble != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    player.pause()
-                                    onTweakAndReassemble()
-                                },
-                                modifier = Modifier.weight(1.05f),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (stackSave) saveButton(Modifier.fillMaxWidth())
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Subtitles,
-                                    contentDescription = "Add captions to this video",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("Captions", maxLines = 1)
+                                if (!stackSave) saveButton(Modifier.weight(1.25f))
+                                OutlinedButton(
+                                    onClick = onShare,
+                                    modifier = Modifier.weight(0.95f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Share", maxLines = 1)
+                                }
+                                if (hasCaptionsFile) {
+                                    OutlinedButton(
+                                        onClick = { showCaptionsExportSheet = true },
+                                        modifier = Modifier.weight(1.05f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Subtitles,
+                                            contentDescription = "Export captions file",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Captions", maxLines = 1)
+                                    }
+                                } else if (onTweakAndReassemble != null) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            player.pause()
+                                            onTweakAndReassemble()
+                                        },
+                                        modifier = Modifier.weight(1.05f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Subtitles,
+                                            contentDescription = "Add captions to this video",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Captions", maxLines = 1)
+                                    }
+                                }
                             }
                         }
                     }
